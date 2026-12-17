@@ -1,7 +1,8 @@
 # Install on Windows
 
-You need Windows 11 (Windows 10 22H2 works on a best-effort basis) and PowerShell. WSL is not
-needed. One command does the rest, and it asks before it installs anything.
+**Want the Desktop app first?** Download the Windows 11 x64 NSIS installer and `SHA256SUMS` from the [README Desktop install section](../README.md#desktop-app), verify it with `Get-FileHash -Algorithm SHA256`, confirm Git 2.31+ (`git --version`), and run the installer (SmartScreen may warn because it is unsigned). Then follow the [first-run setup](../README.md#desktop-app-path-set-up-your-team) to open a project, apply rules, and ask your agent to start.
+
+Use this guide when you also want the **Python source CLI**. You need Windows 11 (Windows 10 22H2 works on a best-effort basis) and PowerShell. WSL is not needed. One command does the rest, and it asks before it installs anything.
 
 ## 1. Choose how to install
 

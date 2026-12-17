@@ -28,79 +28,48 @@
 
 <a name="v171-스킬플러그인과-github-인기-저장소"></a>
 
-[첫 프로젝트 설정](#데스크톱-앱-경로-팀-구성하기) · [데스크톱 설치](#데스크톱-앱) · [프로젝트 도구](#프로젝트-도구-설정하기) · [스킬 관리](#데스크톱에서-스킬-찾기-설치-갱신) · [플러그인 관리](docs/ko/release-history.md#v171-스킬플러그인과-github-인기-저장소) · [릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.15) · [체크섬](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.15/SHA256SUMS) · [소스 CLI](#소스-cli)
+[데스크톱 설치](#데스크톱-앱) · [첫 설정과 에이전트 요청](#데스크톱-앱-경로-팀-구성하기) · [v1.7.15 새 기능](#v1715의-새-기능) · [프로젝트 도구](#프로젝트-도구-설정하기) · [스킬 관리](#데스크톱에서-스킬-찾기-설치-갱신) · [플러그인 관리](docs/ko/release-history.md#v171-스킬플러그인과-github-인기-저장소) · [릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.15) · [체크섬](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.15/SHA256SUMS) · [소스 CLI](#소스-cli)
+
+## 설치
+
+### 데스크톱 앱
+
+[Git 2.31 이상](https://git-scm.com/downloads)이 `PATH`에 등록돼 있어야 하며(`git --version`으로 확인), 내 컴퓨터에 로컬 Git 저장소가 필요합니다.
+
+1. **다운로드와 체크섬 검증.** [v1.7.15 다운로드](#open-agent-harness-oah)에서 설치 파일과 [`SHA256SUMS`](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.15/SHA256SUMS)를 받고, 실행 전에 반드시 체크섬을 확인하세요.
+   - **macOS (Apple Silicon, macOS 13+)** — 터미널에서 `shasum -a 256 OAH_1.7.15_aarch64.dmg`를 실행해 `SHA256SUMS`와 일치하는지 확인합니다.
+   - **Windows (Windows 11 x64)** — PowerShell에서 `Get-FileHash -Algorithm SHA256 .\OAH_1.7.15_x64-setup.exe`를 실행해 `SHA256SUMS`와 일치하는지 확인합니다.
+2. **설치 후 처음 실행하기.**
+   - **macOS.** 검증한 DMG를 열고 OAH를 **응용 프로그램** 폴더로 옮긴 뒤 실행합니다. 앱은 ad hoc 서명(Apple 미공증) 상태이므로 처음 실행이 막힐 수 있습니다. 이 경우 **시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기**를 눌러 확인하세요. 이 Mac은 OAH에 대한 선택을 기억합니다. [앱 열기에 관한 Apple 안내](https://support.apple.com/ko-kr/102445)
+   - **Windows.** 검증한 NSIS 설치 파일(`OAH_1.7.15_x64-setup.exe`)을 실행합니다. 서명되지 않은 설치 파일이므로 Microsoft Defender SmartScreen 경고(“Windows의 PC 보호” / 알 수 없는 앱)가 표시될 수 있습니다. `SHA256SUMS` 해시 일치를 확인한 뒤 **추가 정보(More info) → 실행(Run anyway)**을 누르세요(조직 정책에 따라 설치가 제한될 수 있습니다). 실행 시 2.31 미만의 Git이 감지되면 OAH가 설치된 버전과 필요한 버전을 안내한 뒤 종료하므로 Git for Windows를 업데이트하고 다시 열어 주세요.
+
+이미 OAH를 사용 중이면 **설정 → 일반 → 앱 업데이트 확인**에서 **설치 후 다시 시작**을 누르세요. OAH가 배포 서명을 검증한 뒤 업데이트를 설치합니다. v1.2.0 이전 버전을 사용 중이면 최신 설치 파일을 받으세요. Python 소스 CLI가 필요하면 [소스 CLI](#소스-cli)([macOS 안내](docs/ko/install-macos.md) · [Windows 안내](docs/ko/install-windows.md))를 참고하세요.
+
+## 처음 실행하기
+
+### 데스크톱 앱 경로: 팀 구성하기
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desktop-v1.7.11/start-dark-ko.jpg">
   <img src="docs/assets/desktop-v1.7.11/start-ko.jpg" alt="OAH 데스크톱 시작 화면. 프로젝트 열기, 첫 설정 세 단계, 예제 서점 프로젝트를 이어서 열 수 있는 카드가 보입니다." width="960">
 </picture>
 
-예제 프로젝트를 연 OAH 데스크톱 v1.7.11 화면을 보며 따라 할 수 있습니다. [첫 프로젝트 설정 안내](#데스크톱-앱-경로-팀-구성하기)
+**설정 → 일반**에서 앱 언어와 테마를 고른 뒤, 아래 네 단계를 따라 프로젝트를 연결하고 에이전트와 작업을 시작하세요.
 
-## v1.7.14의 새 기능
-
-- macOS와 Windows에서 **설정 → 일반**의 CLI 설치 기능을 사용하면 앱에 포함된 `oah` 명령을 새 터미널에서 쓸 수 있습니다.
-- 프로젝트별 도구와 연결은 **프로젝트 설정**에서 관리하고, 데스크톱 업데이트는 **설정 → 일반**에서 확인할 수 있습니다.
-- Windows에서는 업데이트를 적용하기 전에 번들 CLI(`oah.exe`)가 실행 중인지 확인합니다.
-
-<a name="릴리스-기록"></a>
-<a name="v1711-데스크톱-작업-흐름"></a>
-
-[이전 릴리스 주요 변경 사항](docs/ko/release-history.md) · [업데이트 예정](#업데이트-예정) · [GitHub Releases에서 전체 버전 보기](https://github.com/KenSuh/open-agent-harness/releases)
-
-<details>
-<summary>v0.4.0 릴리스 기록 링크</summary>
-
-## v0.4.0의 새 기능
-
-당시 추가된 기능과 `OAH_SKILLS_BUDGET_EXCEEDED` 오류는 [v0.4.0 릴리스 기록](docs/ko/release-history.md#v040의-새-기능)에서 확인할 수 있습니다. 현재 규칙은 [일반 작업과 관리 입장](docs/ko/skills-and-capabilities.md#일반-작업과-관리-입장)을 참고하세요.
-
-</details>
-
-## 설치
-
-### 데스크톱 앱
-
-DMG는 macOS 13 이상을 실행하는 Apple Silicon Mac용이다. NSIS 설치 파일은 Windows 11 x64용이다.
-[v1.7.15 다운로드](#open-agent-harness-oah)에서 설치 파일과 `SHA256SUMS`를 받는다. macOS에서는 `shasum -a 256`,
-PowerShell에서는 `Get-FileHash -Algorithm SHA256`으로 받은 파일을 검사한다. 체크섬이 일치하면 파일을 연다.
-
-- **macOS.** 검증한 DMG를 열고 OAH를 응용 프로그램 폴더로 옮긴 뒤 실행한다. macOS가 처음 실행을
-  막으면 **시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기**를 누르고 확인한다. 이 Mac은 OAH에
-  대한 선택을 기억할 수 있다. [앱 열기에 관한 Apple 안내](https://support.apple.com/ko-kr/102445)
-- **Windows.** 설치 파일을 실행한다. 서명되지 않은 설치 파일이므로 Microsoft Defender SmartScreen이 경고할 수 있고,
-  조직 정책에 따라 설치가 제한될 수 있다.
-
-OAH를 사용 중이면 **설정 → 일반**에서 **앱 업데이트 확인**을 누른다. 새 버전이 있으면 **설치 후 다시 시작**을 선택한다.
-OAH가 배포 서명을 검증한 뒤 업데이트를 설치한다. v1.2.0 이전 버전을 사용 중이면 최신 설치 파일을 받는다.
-
-[OAH 데스크톱에서 첫 프로젝트 열기](#데스크톱-앱-경로-팀-구성하기)
-
-## 처음 실행하기
-
-### 데스크톱 앱 경로: 팀 구성하기
-
-[Git 2.31 이상](https://git-scm.com/downloads)을 설치해 PATH에 등록하고, 내 컴퓨터에 Git 작업 폴더를 준비하세요.
-터미널에서 `git --version`을 실행해 설치를 확인할 수 있습니다.
-Windows에서 이전 버전의 Git을 감지하면 OAH는 설치된 버전과 필요한 버전을 안내한 뒤 종료합니다.
-Git for Windows를 업데이트하고 OAH를 다시 여세요.
-
-**설정 → 일반**에서 앱 언어와 테마를 고릅니다.
-
-1. **프로젝트를 엽니다.** **시작 → 프로젝트 열기…**에서 이 컴퓨터의 Git 작업 폴더를 고릅니다. 최근 프로젝트는
-   **이 프로젝트 이어서 하기**나 **기억된 프로젝트**에서 열 수 있습니다.
-2. **에이전트와 로그인을 확인합니다.** **첫 설정**에는 이 프로젝트에서 필요한 에이전트와 조치가 표시됩니다.
+1. **OAH 데스크톱에서 프로젝트 열기.** **시작 → 프로젝트 열기…**에서 이 컴퓨터의 Git 작업 폴더를 고릅니다. 최근 프로젝트는 **이 프로젝트 이어서 하기**나 **기억된 프로젝트**에서 열 수 있습니다.
+2. **에이전트와 로그인 확인하기.** **첫 설정**에는 이 프로젝트에서 필요한 에이전트와 조치가 표시됩니다.
    **상세보기**에서 로그인 방법을 확인하세요. 필요한 에이전트가 없으면 설치한 뒤 다시 확인하거나 배정을 바꿀 수
    있습니다. **모든 에이전트**에서 각 도구의 기능 8개와 이 컴퓨터에서 확인한 결과를 볼 수 있습니다.
    **OpenCode** 카드에서는 저장된 연결과 기본 모델을 확인할 수 있습니다. 이때 OpenCode 백그라운드 서비스가 시작될 수 있습니다.
 
    [![OAH 데스크톱 첫 설정의 에이전트와 로그인 단계. 배정된 에이전트와 로그인 상태, 필요한 조치가 보입니다.](docs/assets/desktop-v1.7.11/first-setup-ko.jpg)](docs/assets/desktop-v1.7.11/first-setup-ko.jpg)
 
-3. **프로젝트 규칙을 확인합니다.** **다음: 프로젝트 규칙**에서 바뀔 파일과 단계 배정을 살펴보고 **규칙 적용** 또는
-   **나중에 하기**를 고릅니다. 커밋하기 전에 작업 폴더의 변경 내용을 확인하세요. Gemini CLI를 설치한 뒤
-   `GEMINI.md`가 없다면 에이전트를 다시 확인하고 규칙 미리 보기를 엽니다.
-4. **준비 상태를 봅니다.** **준비 결과**에서 위키와 영향 지도의 상태를 확인하고 **다음 할 일 보기**를 누릅니다.
-   구현에 배정한 도구에서 같은 프로젝트를 열어 작은 변경을 요청하고, 리뷰에 배정한 도구에서 변경 내용을 확인해 보세요.
+3. **프로젝트 규칙 적용하기.** **다음: 프로젝트 규칙**에서 바뀔 파일(`AGENTS.md`, `.oah/config.toml` 및 에이전트 지침 파일)과 단계 배정을 살펴보고 **규칙 적용** 또는 **나중에 하기**를 고릅니다. 커밋하기 전에 작업 폴더의 변경 내용을 확인하세요. Gemini CLI를 설치한 뒤 `GEMINI.md`가 없다면 에이전트를 다시 확인하고 규칙 미리 보기를 엽니다.
+4. **아무 에이전트나 열어 스킬·MCP·플러그인 설치와 프로젝트 설정 요청하기.** **준비 결과**에서 위키와 영향 지도의 상태를 확인하고 **다음 할 일 보기**를 누릅니다. 그다음 평소 사용하는 에이전트(**Claude Code**, **Codex**, **Antigravity** 등) 아무거나 열고 같은 프로젝트에서 아래 프롬프트를 그대로 붙여넣으세요. 적용된 OAH 규칙이 에이전트의 다음 단계를 자동으로 안내합니다.
+   - *원샷 설치·설정 (스킬 · MCP · 플러그인 · 규칙)* — “이 프로젝트의 OAH 규칙과 `AGENTS.md`를 읽고, 이 컴퓨터와 프로젝트에 빠진 OAH 기본 스킬, 권장 선택 MCP(`context-mode`, Aside 등), 필요한 플러그인, 프로젝트 규칙을 한 번에 점검해서 설치·설정해 줘. 전역 설치나 설정 변경 전에는 먼저 내 확인을 받아 줘.”
+   - *기능 구현·수정 시작* — “로그인 기능을 oah로 만들어 줘.”
+   - *리뷰와 검사 통과 확인* — “리뷰 끝났어? 게이트 다 통과했어?”
+   - *결과 확인 후 반영* — “이 버전을 반영해 줘.” (결과와 검사를 직접 확인한 뒤 요청하세요.)
 
 **담당을 바꾸려면 팀워크플로우를 엽니다.** **프로젝트 문답형 설계**에서 대화할 에이전트를 고르고 **기능별 작업 흐름**에서
 설계·패킷, 구현, 리뷰, 수정 담당을 배정합니다. **기본 역할 배정**이나 **조사와 구현**은 미리 확인한 뒤 적용할 수 있습니다.
@@ -213,6 +182,27 @@ Antigravity가 설치돼 있으면 워크플로 에이전트로 선택할 수 �
 
 기술별 스킬 검색과 툴킷 관리는 [Python 소스 CLI](#cli에서-스킬-확인하고-고르기)를 쓴다.
 
+## v1.7.15의 새 기능
+
+- 내장 Rust CLI에서 프로젝트 초기화, 설계 작업, 리스와 작업 완료, 스킬과 소스 관리를 지원하는 범위를 넓혔습니다.
+- macOS와 Windows의 OAH 데스크톱에서 Wiki 인덱스, Impact Map, Jev 기기 설정을 네이티브 코드로 처리합니다.
+- `oah land`와 관리형 `oah skills read --run`은 Python 호환 경로를 사용합니다. Python 3.11 이상 환경에 같은 버전의 OAH Python 패키지를 설치하고, `OPEN_AGENT_HARNESS_PYTHON`에 해당 Python 실행 파일의 절대 경로를 지정하세요.
+- **설정 → 일반**에서 동봉 `oah` CLI를 `PATH`에 설치하고, **프로젝트 설정**에서 프로젝트별 도구와 연결을 관리하며, **설정 → 일반**에서 데스크톱 업데이트를 확인할 수 있습니다(Windows에서는 `oah.exe` 실행 여부를 먼저 확인).
+
+<a name="릴리스-기록"></a>
+<a name="v1711-데스크톱-작업-흐름"></a>
+
+[이전 릴리스 주요 변경 사항](docs/ko/release-history.md) · [업데이트 예정](#업데이트-예정) · [GitHub Releases에서 전체 버전 보기](https://github.com/KenSuh/open-agent-harness/releases)
+
+<details>
+<summary>v0.4.0 릴리스 기록 링크</summary>
+
+## v0.4.0의 새 기능
+
+당시 추가된 기능과 `OAH_SKILLS_BUDGET_EXCEEDED` 오류는 [v0.4.0 릴리스 기록](docs/ko/release-history.md#v040의-새-기능)에서 확인할 수 있습니다. 현재 규칙은 [일반 작업과 관리 입장](docs/ko/skills-and-capabilities.md#일반-작업과-관리-입장)을 참고하세요.
+
+</details>
+
 ## 소스 CLI로 작업하기
 
 ### 소스 CLI
@@ -302,10 +292,7 @@ v1.7.0에는 워커에게 스킬을 전달하는 데 필요한 검증된 호스�
 단계에 배정할 수 있다. **에이전트**에는 스킬과 규칙에 쓸 수 있는 Cursor도 표시된다. 내 컴퓨터에서 쓸 수 있는
 도구 중에서 고른다.
 
-데스크톱 동봉 도구는 `doctor`, `sections show`, `rules check`, `rules sync`를 제공한다. Python 소스 CLI는
-구현, 리뷰, 수정 단계의 배정을 읽는다. 소스 CLI의 `oah call`은 Claude Code와 Codex CLI를 직접 실행한다. 다른 에이전트는
-각 도구에서 실행한다. 소스 CLI의 `oah review`는 Codex를 쓰며, 자동 수정 명령인 `oah fix`를 쓰려면
-수정 역할에 Codex를 배정해야 한다.
+동봉된 네이티브 CLI는 `init`, `doctor`, `sections`, `rules`, 설계 작업, 리스와 작업 완료, 스킬과 소스 관리를 처리하며, `oah land`와 관리형 `oah skills read --run`은 Python 호환 경로를 사용한다. Python 소스 CLI는 구현, 리뷰, 수정 단계의 배정을 읽는다. 소스 CLI의 `oah call`은 Claude Code와 Codex CLI를 직접 실행한다. 다른 에이전트는 각 도구에서 실행한다. 소스 CLI의 `oah review`는 Codex를 쓰며, 자동 수정 명령인 `oah fix`를 쓰려면 수정 역할에 Codex를 배정해야 한다.
 
 ## oah가 챙겨 주는 일
 
@@ -361,7 +348,7 @@ v1.7.0에는 워커에게 스킬을 전달하는 데 필요한 검증된 호스�
 
 #### Rust로 단계적 전환
 
-Cargo 워크스페이스에는 공용 Rust 라이브러리 `oah-core`와 네이티브 CLI인 `oah-cli`가 있습니다. 네이티브 CLI는 `doctor`, `sections`, `rules`, `skills`의 일부 명령 등을 지원합니다. 전체 소스 CLI는 아직 Python으로 동작합니다. Tauri로 만든 데스크톱 앱에는 네이티브 CLI와 함께, 빌드 도구 버전을 고정해 실행 파일로 만든 Python 프로젝트 도구 실행기가 들어 있습니다.
+Cargo 워크스페이스에는 공용 Rust 라이브러리 `oah-core`와 네이티브 CLI인 `oah-cli`가 있습니다. v1.7.15 기준으로 데스크톱은 Wiki 인덱스, Impact Map, Jev 기기 설정을 네이티브 코드로 처리하고, 내장 Rust CLI는 프로젝트 초기화, `doctor`, `sections`, `rules`, 설계 작업, 리스와 작업 완료, 스킬과 소스 관리의 상당 부분을 담당합니다. 아직 전환하지 않은 명령(`oah land`와 관리형 `oah skills read --run` 등)은 Python 호환 경로(`OPEN_AGENT_HARNESS_PYTHON`)를 사용합니다.
 
 명령을 작은 묶음으로 나눠 기존 동작을 유지하면서 Rust로 옮길 계획입니다. 전환 기간에는 아직 옮기지 않은 명령을 Python으로 실행할 수 있게 합니다.
 

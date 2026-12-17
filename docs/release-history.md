@@ -4,6 +4,12 @@
 
 [README and current downloads](../README.md) · [Full release index on GitHub Releases](https://github.com/KenSuh/open-agent-harness/releases)
 
+## Bundled CLI setup and Project Settings in v1.7.14
+
+- Install the bundled `oah` command from **Settings → General** on macOS and Windows. Open a new terminal to use it.
+- Manage project-specific tools and connections in **Project Settings**. Check for Desktop updates from **Settings → General**.
+- On Windows, OAH checks whether its bundled CLI (`oah.exe`) is running before applying an update. [Full v1.7.14 release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.14)
+
 ## Desktop setup and Bridge diagnostics in v1.7.13
 
 - Install starter skills from **Home** for Claude Code or Codex. Install the Orca skills separately when you need them.

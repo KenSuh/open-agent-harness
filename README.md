@@ -28,69 +28,35 @@
 
 <a name="skills-plugins-and-github-trending-in-v171"></a>
 
-[Set up your first project](#desktop-app-path-set-up-your-team) · [Install the desktop app](#desktop-app) · [Project tools](#configure-project-tools) · [Manage skills](#find-install-and-update-skills-in-desktop) · [Manage plugins](docs/release-history.md#skills-plugins-and-github-trending-in-v171) · [Release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.15) · [Checksums](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.15/SHA256SUMS) · [Source CLI](#source-cli)
+[Install Desktop](#desktop-app) · [Set up & ask your agent](#desktop-app-path-set-up-your-team) · [What's new in v1.7.15](#whats-new-in-v1715) · [Project tools](#configure-project-tools) · [Manage skills](#find-install-and-update-skills-in-desktop) · [Manage plugins](docs/release-history.md#skills-plugins-and-github-trending-in-v171) · [Release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.15) · [Checksums](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.15/SHA256SUMS) · [Source CLI](#source-cli)
+
+## Install
+
+### Desktop app
+
+Have [Git 2.31 or later](https://git-scm.com/downloads) on your `PATH` (`git --version`) and a local checkout of a Git repository.
+
+1. **Download and verify.** Get the installer and [`SHA256SUMS`](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.15/SHA256SUMS) from the [v1.7.15 downloads](#open-agent-harness-oah). Verify the file before opening it:
+   - **macOS (Apple silicon, macOS 13+):** run `shasum -a 256 OAH_1.7.15_aarch64.dmg` and confirm it matches `SHA256SUMS`.
+   - **Windows (Windows 11 x64):** run `Get-FileHash -Algorithm SHA256 .\OAH_1.7.15_x64-setup.exe` in PowerShell and confirm it matches `SHA256SUMS`.
+2. **Install and open for the first time.**
+   - **macOS.** Open the verified DMG, drag OAH into **Applications**, and launch it. Because the app is ad hoc signed (not Apple-notarized), macOS may block the first launch — open **System Settings → Privacy & Security → Open Anyway** and confirm. macOS remembers this choice for OAH on this Mac. [Apple’s guide to opening apps](https://support.apple.com/en-us/102445)
+   - **Windows.** Run the verified NSIS installer (`OAH_1.7.15_x64-setup.exe`). Because it is unsigned, Microsoft Defender SmartScreen may warn ("Windows protected your PC") — after confirming the SHA-256 hash matches `SHA256SUMS`, choose **More info → Run anyway** (organization policies may still restrict unsigned installers). If OAH detects Git older than 2.31 on launch, it shows the installed and required versions before closing — update Git for Windows and reopen OAH.
+
+Already using OAH? Open **Settings → General → Check for app updates**, then choose **Install and restart**. OAH verifies the release signature before installing. For versions before v1.2.0, use the current installer. Need the Python source CLI instead? See [Source CLI](#source-cli) ([macOS guide](docs/install-macos.md) · [Windows guide](docs/install-windows.md)).
+
+## First run
+
+### Desktop app path: set up your team
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desktop-v1.7.11/start-dark-en.jpg">
   <img src="docs/assets/desktop-v1.7.11/start-en.jpg" alt="OAH Desktop Home with Open Project, three first-setup steps and a card to continue the example bookstore project." width="960">
 </picture>
 
-[Follow the first-project guide](#desktop-app-path-set-up-your-team) with OAH Desktop v1.7.11 screenshots of an example workspace.
+Choose the app language and theme under **Settings → General → Preferences**. Then follow four quick steps to connect your project and start working with your agent:
 
-## What's new in v1.7.14
-
-- Install the bundled `oah` command from **Settings → General** on macOS and Windows. Open a new terminal to use it.
-- Manage project-specific tools and connections in **Project Settings**. Check for Desktop updates from **Settings → General**.
-- On Windows, OAH checks whether its bundled CLI (`oah.exe`) is running before applying an update.
-
-<a name="release-history"></a>
-<a name="desktop-workflow-in-v1711"></a>
-
-[Earlier release highlights](docs/release-history.md) · [Upcoming updates](#upcoming-updates) · [Full release index on GitHub Releases](https://github.com/KenSuh/open-agent-harness/releases)
-
-<details>
-<summary>Link to the archived v0.4.0 release notes</summary>
-
-## New in v0.4.0
-
-See the [v0.4.0 release history](docs/release-history.md#new-in-v040) for the original features and the historical `OAH_SKILLS_BUDGET_EXCEEDED` error. See the [current admission rules](docs/skills-and-capabilities.md#ordinary-work-and-managed-admission) for today's behavior.
-
-</details>
-
-## Install
-
-### Desktop app
-
-The DMG supports Apple silicon Macs running macOS 13 or later. The NSIS installer supports Windows 11 x64.
-Get the installer and `SHA256SUMS` from the [v1.7.15 downloads](#open-agent-harness-oah). Check the downloaded
-file with `shasum -a 256` on macOS or `Get-FileHash -Algorithm SHA256` in PowerShell. Open it only after the
-digest matches the corresponding entry.
-
-- **macOS.** Open the verified DMG and drag OAH into Applications. Try opening OAH there. If macOS
-  blocks the first launch, open **System Settings → Privacy & Security → Open Anyway** and confirm.
-  macOS can remember this choice for OAH on this Mac. [Apple’s guide to opening apps](https://support.apple.com/en-us/102445)
-- **Windows.** Run the installer. The installer is unsigned, so Microsoft Defender SmartScreen may warn and
-  your organization’s policy may restrict installation.
-
-Already using OAH? In **Settings → General**, choose **Check for app updates**. When an update is available,
-choose **Install and restart**. OAH verifies the release signature before installing. For versions before
-v1.2.0, use the current installer.
-
-[Open your first project in OAH Desktop](#desktop-app-path-set-up-your-team)
-
-## First run
-
-### Desktop app path: set up your team
-
-Have [Git 2.31 or later](https://git-scm.com/downloads) on your PATH and a local checkout of a Git repository.
-Run `git --version` in a terminal to check your installation.
-On Windows, if OAH detects an older Git version, it shows the installed and required versions before closing.
-Update Git for Windows and reopen OAH.
-
-Choose the app language and theme under **Settings → General → Preferences**.
-
-1. **Open a project.** On **Home**, choose **Open Project…** and pick a local Git worktree. To reopen a recent
-   worktree, choose **Continue This Project** or expand **Remembered projects**.
+1. **Open your project in OAH Desktop.** On **Home**, choose **Open Project…** and pick a local Git worktree. To reopen a recent worktree, choose **Continue This Project** or expand **Remembered projects**.
 2. **Check agents and sign-in.** **First setup** shows the agents assigned to this project and what needs attention.
    Use **Details** for sign-in guidance. If an agent is missing, install it and rescan, or change its assignment.
    The **Agents** page shows all eight capabilities and which OAH could verify on this computer. From the
@@ -99,12 +65,13 @@ Choose the app language and theme under **Settings → General → Preferences**
 
    [![First setup in OAH Desktop showing the assigned agents, their login status and setup actions.](docs/assets/desktop-v1.7.11/first-setup-en.jpg)](docs/assets/desktop-v1.7.11/first-setup-en.jpg)
 
-3. **Review the project rules.** Choose **Next: Project Rules**. Review the files OAH would write and the stage
-   assignments, then choose **Apply Rules** or **Later**. Review the worktree changes before committing them.
+3. **Apply project rules.** Choose **Next: Project Rules**. Review the files OAH would write (`AGENTS.md`, `.oah/config.toml`, and agent instruction files) and the stage assignments, then choose **Apply Rules** or **Later**. Review the worktree changes before committing them.
    If `GEMINI.md` is missing after you install Gemini CLI, rescan agents and review the rules again.
-4. **See what is ready.** **Preparation result** lists the Wiki and Impact Map outcomes. Choose **See Next Step**
-   to return to that project and open the action it needs. Open the project in your implementation agent's own
-   tool to try a small change, then review the diff with your assigned reviewer.
+4. **Ask any agent to install skills, MCPs, plugins, and finish setup.** **Preparation result** shows the Wiki and Impact Map status — choose **See Next Step** to see what is ready. Then open the same project in **any agent you use** (**Claude Code**, **Codex**, **Antigravity**, etc.) and paste the setup prompt below (OAH's applied rules guide the agent automatically):
+   - *One-shot install & setup (skills · MCP · plugins · rules):* “Read this project's OAH rules and `AGENTS.md`. Check what is missing on this computer and in this project, then install and configure the OAH starter skills, recommended optional MCP servers (such as `context-mode` or Aside), required plugins, and project rules — asking for my confirmation before any global install or settings change.”
+   - *Start a feature or fix:* “Build login with oah.”
+   - *Check review and gates:* “Is the review done? Did all the gates pass?”
+   - *Land after inspecting the result:* “Land this version.”
 
 **Change the assignments in Team Workflow.** Pick a conversation agent for **Project guided design**, then
 assign feature design and packets, implementation, review and fixes under **Feature workflow**. You can preview
@@ -219,6 +186,27 @@ The bundled native CLI lists local skill folders with `oah skills list`. Use `--
 
 For search by technology and toolkit management, use the [Python source CLI](#inspect-and-choose-skills-in-the-cli).
 
+## What's new in v1.7.15
+
+- The bundled Rust CLI handles more of project initialization, design tasks, leases and finish, and skill and source management.
+- On macOS and Windows, OAH Desktop handles Wiki indexing, Impact Map, and device-level Jev settings in native code.
+- `oah land` and managed `oah skills read --run` use the Python compatibility path. Install the matching OAH Python package in a Python 3.11 or newer environment and set `OPEN_AGENT_HARNESS_PYTHON` to that environment's Python executable path.
+- Install the bundled `oah` command to `PATH` from **Settings → General**, manage project-specific tools in **Project Settings**, and check for Desktop updates from **Settings → General** (with Windows checks for a running `oah.exe`).
+
+<a name="release-history"></a>
+<a name="desktop-workflow-in-v1711"></a>
+
+[Earlier release highlights](docs/release-history.md) · [Upcoming updates](#upcoming-updates) · [Full release index on GitHub Releases](https://github.com/KenSuh/open-agent-harness/releases)
+
+<details>
+<summary>Link to the archived v0.4.0 release notes</summary>
+
+## New in v0.4.0
+
+See the [v0.4.0 release history](docs/release-history.md#new-in-v040) for the original features and the historical `OAH_SKILLS_BUDGET_EXCEEDED` error. See the [current admission rules](docs/skills-and-capabilities.md#ordinary-work-and-managed-admission) for today's behavior.
+
+</details>
+
 ## Work with the source CLI
 
 ### Source CLI
@@ -308,10 +296,7 @@ tool to work through the stage you assigned.
 The desktop app offers **Claude Code, Codex, Gemini CLI, Copilot CLI, OpenCode and Antigravity** as workflow
 choices. **Agents** also lists Cursor for skills and rules. Choose from the tools available on your machine.
 
-The Desktop helper provides `doctor`, `sections show`, `rules check` and `rules sync`. The Python source CLI
-reads the build, review and fix assignments. Its `oah call` command directly launches Claude Code and Codex CLI.
-Use other assigned agents in their own tools. The source CLI's `oah review` uses Codex, and automatic
-`oah fix` requires Codex as the fix agent.
+The bundled native CLI handles `init`, `doctor`, `sections`, `rules`, design tasks, leases and finish, and skill and source management, while `oah land` and managed `oah skills read --run` use the Python compatibility path. The Python source CLI reads the build, review and fix assignments. Its `oah call` command directly launches Claude Code and Codex CLI. Use other assigned agents in their own tools. The source CLI's `oah review` uses Codex, and automatic `oah fix` requires Codex as the fix agent.
 
 ## What oah does for you
 
@@ -369,7 +354,7 @@ Plans can change as the tools change. See the [project plan](docs/PLAN.md) and [
 
 #### Gradual Rust migration
 
-The existing Cargo workspace includes the shared Rust library `oah-core` and the native `oah-cli`. Native commands include `doctor`, `sections`, `rules`, and selected `skills` operations. The full source CLI still runs on Python. Tauri Desktop bundles the native CLI alongside a Python project-tools runner frozen with a pinned build toolchain.
+The existing Cargo workspace includes the shared Rust library `oah-core` and the native `oah-cli`. As of v1.7.15, Desktop handles Wiki indexing, Impact Map, and device-level Jev settings in native code, and the bundled Rust CLI covers much of project initialization, `doctor`, `sections`, `rules`, design tasks, leases and finish, and skill and source management. Commands not yet cut over (such as `oah land` and managed `oah skills read --run`) use the Python compatibility path (`OPEN_AGENT_HARNESS_PYTHON`).
 
 We plan to move commands to Rust in small groups while preserving their behavior. Commands still in Python will have a fallback during the transition.
 

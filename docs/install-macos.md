@@ -1,7 +1,8 @@
 # Install on macOS
 
-You need macOS 13 or newer and a Terminal window. One command does the rest, and it asks before it
-installs anything.
+**Want the Desktop app first?** Download the Apple silicon DMG (`macOS 13+`) and `SHA256SUMS` from the [README Desktop install section](../README.md#desktop-app), verify it with `shasum -a 256`, drag OAH into **Applications**, and allow the first launch in **System Settings → Privacy & Security → Open Anyway**. Then follow the [first-run setup](../README.md#desktop-app-path-set-up-your-team) to open a project, apply rules, and ask your agent to start.
+
+Use this guide when you also want the **Python source CLI**. You need macOS 13 or newer and a Terminal window. One command does the rest, and it asks before it installs anything.
 
 ## 1. Choose how to install
 
