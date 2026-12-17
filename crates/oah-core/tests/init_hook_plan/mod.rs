@@ -81,6 +81,7 @@ impl Fixture {
             .current_dir(&self.repo)
             .env_clear()
             .envs(self.env.vars())
+            .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
             .args(args)
             .output()
             .unwrap();
@@ -136,28 +137,41 @@ enum Entry {
 }
 
 fn snapshot(path: &Path) -> Entry {
-    let info = fs::symlink_metadata(path).unwrap();
+    let info = fs::symlink_metadata(path)
+        .unwrap_or_else(|error| panic!("symlink_metadata {path:?}: {error}"));
     if info.is_symlink() {
-        return Entry::Link(fs::read_link(path).unwrap());
+        return Entry::Link(
+            fs::read_link(path).unwrap_or_else(|error| panic!("read_link {path:?}: {error}")),
+        );
     }
     #[cfg(windows)]
     if junction::exists(path).unwrap_or(false) {
-        return Entry::Link(junction::get_target(path).unwrap());
+        return Entry::Link(
+            junction::get_target(path)
+                .unwrap_or_else(|error| panic!("junction target {path:?}: {error}")),
+        );
     }
-    let mtime = info.modified().unwrap();
+    let mtime = info
+        .modified()
+        .unwrap_or_else(|error| panic!("modified time {path:?}: {error}"));
     if info.is_dir() {
         Entry::Directory(
             mtime,
             fs::read_dir(path)
-                .unwrap()
+                .unwrap_or_else(|error| panic!("read_dir {path:?}: {error}"))
                 .map(|entry| {
-                    let entry = entry.unwrap();
+                    let entry = entry.unwrap_or_else(|error| {
+                        panic!("read directory entry in {path:?}: {error}")
+                    });
                     (PathBuf::from(entry.file_name()), snapshot(&entry.path()))
                 })
                 .collect(),
         )
     } else {
-        Entry::File(mtime, fs::read(path).unwrap())
+        Entry::File(
+            mtime,
+            fs::read(path).unwrap_or_else(|error| panic!("read {path:?}: {error}")),
+        )
     }
 }
 
