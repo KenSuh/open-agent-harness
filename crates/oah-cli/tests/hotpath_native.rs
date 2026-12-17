@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(any(target_os = "macos", windows))]
+use serde_json::json;
 
 fn private_tempdir() -> tempfile::TempDir {
     if cfg!(windows) {
