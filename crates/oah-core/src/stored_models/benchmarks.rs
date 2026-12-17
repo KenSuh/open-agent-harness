@@ -44,10 +44,8 @@ fn min_tasks() -> usize {
 }
 
 pub(super) static PACKAGED: LazyLock<Benchmark> = LazyLock::new(|| {
-    serde_json::from_str(include_str!(
-        "../../../../src/oah/templates/engines/benchmarks.json"
-    ))
-    .expect("packaged release benchmark data")
+    serde_json::from_str(include_str!("../../templates/engines/benchmarks.json"))
+        .expect("packaged release benchmark data")
 });
 
 #[derive(Clone, Default)]

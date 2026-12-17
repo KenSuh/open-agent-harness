@@ -284,10 +284,8 @@ mod tests {
 
     #[test]
     fn starter_payload_matches_the_catalog_pin() {
-        let toolkit: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../src/oah/templates/toolkit/upstreams.json"
-        ))
-        .unwrap();
+        let toolkit: serde_json::Value =
+            serde_json::from_str(include_str!("../../templates/toolkit/upstreams.json")).unwrap();
         let pack = toolkit["bundled"]
             .as_array()
             .unwrap()

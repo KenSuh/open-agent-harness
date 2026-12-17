@@ -740,7 +740,7 @@ describe("Team Workflow in two levels: project guided design, then the feature w
       "Use the installed, reviewed `grilling` skill if you have it.",
       "Grilling method: map the decisions as a design tree",
       "`oah design --help`",
-      "`python -m oah design --help`",
+      "Settings → General → Terminal command",
       "Show me one question at a time, even when several decisions are open or the skill groups them into a round",
       "roles and access rules (RBAC/ABAC)",
       "`oah design coverage <project> <design> --next`",
@@ -833,7 +833,8 @@ describe("Team Workflow in two levels: project guided design, then the feature w
     expect(text("[data-design-skills]")).toContain("For another agent, add the reviewed skill through its own install path");
     await click(document.querySelector<HTMLButtonElement>('[data-design-copy="start"]')!);
     expect(copied).toHaveLength(1);
-    expect(copied[0]).toContain("`python -m oah design --help`");
+    expect(copied[0]).toContain("`oah design --help`");
+    expect(copied[0]).not.toContain("python -m oah");
   });
 
   it("shows the requests to copy by hand when the clipboard is not available", async () => {

@@ -26,8 +26,7 @@ use crate::{Coded, wiki};
 
 const REGISTRY: &str = ".oah/designs/";
 const README: &str = ".oah/designs/README.md";
-const TEMPLATE: &[u8] =
-    include_bytes!("../../../../../src/oah/templates/design/registry-readme.md");
+const TEMPLATE: &[u8] = include_bytes!("../../../templates/design/registry-readme.md");
 const DESIGN_ERROR: &str = "does not verify (DesignError)";
 const GIT_ERROR: &str = "does not verify (ValueError)";
 const NO_PAGE_BASELINE: &str = "no reliable start baseline or not an oah project page";

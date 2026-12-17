@@ -12,12 +12,11 @@
 프로젝트 전체의 범위, 권한, 데이터 모델, DB와 언어를 정한 뒤 기능 설계와 패킷을 구현 담당에게
 넘긴다. 데스크톱 앱 **팀 워크플로**의 **프로젝트 문답형 설계**에서 이번 대화에 쓸 에이전트를 고른다.
 **시작 요청 복사** 또는 **이어 가기 요청 복사**를 누른 뒤 해당 에이전트의 프로젝트 세션에 붙여 넣는다.
-에이전트가 Git 작업 폴더와 Python 소스 CLI([macOS](install-macos.md), [Windows](install-windows.md))를
+에이전트가 Git 작업 폴더와 네이티브 `oah` CLI([macOS](install-macos.md), [Windows](install-windows.md))를
 사용할 수 있게 한다. 설계를 보관할 브랜치를 열고, 새 프로젝트에서는 `oah init`을 실행한다.
 이미 초기화한 프로젝트에서는 `oah rules sync`를 실행한다.
-세션에서 `oah design --help`로 명령을 확인한다. 데스크톱 CLI가 먼저 실행된다면 소스 CLI를 설치한
-Python 환경에서 `python -m oah design --help`로 확인한다. 아래 단계의 명령에도 같은
-`python -m oah`를 사용한다.
+세션에서 `oah design --help`로 네이티브 `oah` CLI가 `PATH`에 있는지 확인한다(아직 없다면 OAH 데스크톱의
+**설정 → 일반 → 터미널 명령**에서 설치한다).
 
 시작과 이어 가기 요청은 모두 `grilling` 방식으로 문답한다. 검토한 스킬이 설치되어 있으면
 그 스킬을 쓰고, 없으면 요청에 포함된 문답 방식을 따른다. 다른 스킬을 참고하려면 **탐색**에서
@@ -313,7 +312,7 @@ Claude Code init 이벤트여야 한다. 세션 ID가 있고, 작업 디렉터�
 Codex 로컬 프로필의 `[[skills.config]]`에서 경로나 이름으로 스킬을 끌 수 있다.
 선택된 플러그인 스킬이 실행 전에 바뀌거나 꺼지면 호출을 다시 준비한다.
 
-**플러그인 상태는 에이전트 프로필에 따른다.** 프로젝트에서 Python 소스 CLI의
+**플러그인 상태는 에이전트 프로필에 따른다.** 프로젝트에서 네이티브 `oah` CLI의
 `oah capabilities show --engine claude` 또는 `oah capabilities show --engine codex`로 설치·활성
 상태를 확인한다. Codex 후보는 활성 설정에 연결된 로컬 버전을 하나로 식별할 수 있어야 한다.
 `[skills] codex_plugin_cache`를 켜면 점검용 캐시 사본도 조회할 수 있다. 설치, 선택, 사용은
@@ -362,7 +361,7 @@ Codex 로컬 프로필의 `[[skills.config]]`에서 경로나 이름으로 스�
 `--json`은 두 커밋과 라이선스, 설치 게이트 결과를 보여 준다.
 확인은 검토 저장소까지 읽기 전용이다. 업데이트를 적용하려면 데스크톱에서 검토하고 확인한다.
 
-Python 소스 CLI의 `oah skills update --check`는 툴킷 캐시를 확인하고 MCP 템플릿의 새 버전을 알려 준다.
+`oah skills update --check`는 툴킷 캐시를 확인하고 MCP 템플릿의 새 버전을 알려 준다.
 `--project` 또는 `--global`을 붙이면 해당 범위에 툴킷 카탈로그로 설치한 사본을 확인한다.
 
 **Remove…**를 누르면 대상 폴더와 이 경로를 공유하는 에이전트가 나온다. **Remove for all agents**를

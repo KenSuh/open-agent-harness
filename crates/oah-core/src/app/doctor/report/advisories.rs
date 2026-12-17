@@ -189,10 +189,9 @@ struct McpNotice {
 }
 
 fn mcp_notices(state: &Path) -> Option<Vec<McpNotice>> {
-    let pins: Catalog = serde_json::from_str(include_str!(
-        "../../../../../../src/oah/templates/toolkit/upstreams.json"
-    ))
-    .expect("release MCP catalog");
+    let pins: Catalog =
+        serde_json::from_str(include_str!("../../../../templates/toolkit/upstreams.json"))
+            .expect("release MCP catalog");
     let raw = read_record(&state.join("toolkit/updates.jsonl"), MCP_LOG_LIMIT).ok()??;
     let lines = raw.strip_suffix(b"\n")?;
     let mut latest = HashMap::new();

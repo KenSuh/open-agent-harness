@@ -272,11 +272,9 @@ pub fn dispatch(argv: &[OsString]) -> Option<ExitCode> {
         if argv.len() == 1 {
             return None;
         }
-        Some(crate::source_compat::dispatch(argv).unwrap_or_else(|| {
-            let (code, message) = oah_core::project_tools::NATIVE_IMPACT_UNAVAILABLE;
-            emit(io::stderr(), format_args!("{code}: {message}\n"));
-            ExitCode::from(super::ENVIRONMENT)
-        }))
+        let (code, message) = oah_core::project_tools::NATIVE_IMPACT_UNAVAILABLE;
+        emit(io::stderr(), format_args!("{code}: {message}\n"));
+        Some(ExitCode::from(super::ENVIRONMENT))
     }
 }
 

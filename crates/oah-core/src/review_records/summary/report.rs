@@ -22,7 +22,7 @@ use crate::review_records::digest;
 
 const SEVERITIES: [&str; 4] = ["P0", "P1", "P2", "P3"];
 const GATE_SUMMARY: &str = "GATES.summary.md";
-const TEMPLATE: &str = include_str!("../../../../../src/oah/templates/review/summary.md");
+const TEMPLATE: &str = include_str!("../../../templates/review/summary.md");
 const DEFAULT_CRITICAL: &[&str] = &[
     ".github/workflows/**",
     "**/AGENTS.md",

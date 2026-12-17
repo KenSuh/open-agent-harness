@@ -19,16 +19,16 @@
 
 **OAH 데스크톱에서 프로젝트에 맞는 AI 개발팀을 구성하세요.** Git 프로젝트를 열고 첫 설정을 따라가면 프로젝트 준비 상태, 에이전트별 작업 범위, 증거가 남은 검사를 한곳에서 확인할 수 있습니다.
 
-**OAH 데스크톱 v1.7.15 다운로드**
+**OAH 데스크톱 v1.8.0 다운로드**
 
 <p>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.15/OAH_1.7.15_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="macOS 13 이상 Apple Silicon Mac용 OAH 다운로드"></a>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.15/OAH_1.7.15_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Windows 11 x64용 OAH 다운로드"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.0/OAH_1.8.0_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="macOS 13 이상 Apple Silicon Mac용 OAH 다운로드"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.0/OAH_1.8.0_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Windows 11 x64용 OAH 다운로드"></a>
 </p>
 
 <a name="v171-스킬플러그인과-github-인기-저장소"></a>
 
-[데스크톱 설치](#데스크톱-앱) · [첫 설정과 에이전트 요청](#데스크톱-앱-경로-팀-구성하기) · [v1.7.15 새 기능](#v1715의-새-기능) · [프로젝트 도구](#프로젝트-도구-설정하기) · [스킬 관리](#데스크톱에서-스킬-찾기-설치-갱신) · [플러그인 관리](docs/ko/release-history.md#v171-스킬플러그인과-github-인기-저장소) · [릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.15) · [체크섬](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.15/SHA256SUMS) · [소스 CLI](#소스-cli)
+[데스크톱 설치](#데스크톱-앱) · [첫 설정과 에이전트 요청](#데스크톱-앱-경로-팀-구성하기) · [v1.8.0 새 기능](#v180의-새-기능) · [계층 탐색 vs. grep](#계층-탐색-vs-단순-grep전체-읽기) · [프로젝트 도구](#프로젝트-도구-설정하기) · [스킬 관리](#데스크톱에서-스킬-찾기-설치-갱신) · [플러그인 관리](docs/ko/release-history.md#v171-스킬플러그인과-github-인기-저장소) · [릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.8.0) · [체크섬](https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.0/SHA256SUMS) · [네이티브 CLI](#소스-cli)
 
 ## 설치
 
@@ -36,14 +36,14 @@
 
 [Git 2.31 이상](https://git-scm.com/downloads)이 `PATH`에 등록돼 있어야 하며(`git --version`으로 확인), 내 컴퓨터에 로컬 Git 저장소가 필요합니다.
 
-1. **다운로드와 체크섬 검증.** [v1.7.15 다운로드](#open-agent-harness-oah)에서 설치 파일과 [`SHA256SUMS`](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.15/SHA256SUMS)를 받고, 실행 전에 반드시 체크섬을 확인하세요.
-   - **macOS (Apple Silicon, macOS 13+)** — 터미널에서 `shasum -a 256 OAH_1.7.15_aarch64.dmg`를 실행해 `SHA256SUMS`와 일치하는지 확인합니다.
-   - **Windows (Windows 11 x64)** — PowerShell에서 `Get-FileHash -Algorithm SHA256 .\OAH_1.7.15_x64-setup.exe`를 실행해 `SHA256SUMS`와 일치하는지 확인합니다.
+1. **다운로드와 체크섬 검증.** [v1.8.0 다운로드](#open-agent-harness-oah)에서 설치 파일과 [`SHA256SUMS`](https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.0/SHA256SUMS)를 받고, 실행 전에 반드시 체크섬을 확인하세요.
+   - **macOS (Apple Silicon, macOS 13+)** — 터미널에서 `shasum -a 256 OAH_1.8.0_aarch64.dmg`를 실행해 `SHA256SUMS`와 일치하는지 확인합니다.
+   - **Windows (Windows 11 x64)** — PowerShell에서 `Get-FileHash -Algorithm SHA256 .\OAH_1.8.0_x64-setup.exe`를 실행해 `SHA256SUMS`와 일치하는지 확인합니다.
 2. **설치 후 처음 실행하기.**
    - **macOS.** 검증한 DMG를 열고 OAH를 **응용 프로그램** 폴더로 옮긴 뒤 실행합니다. 앱은 ad hoc 서명(Apple 미공증) 상태이므로 처음 실행이 막힐 수 있습니다. 이 경우 **시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기**를 눌러 확인하세요. 이 Mac은 OAH에 대한 선택을 기억합니다. [앱 열기에 관한 Apple 안내](https://support.apple.com/ko-kr/102445)
-   - **Windows.** 검증한 NSIS 설치 파일(`OAH_1.7.15_x64-setup.exe`)을 실행합니다. 서명되지 않은 설치 파일이므로 Microsoft Defender SmartScreen 경고(“Windows의 PC 보호” / 알 수 없는 앱)가 표시될 수 있습니다. `SHA256SUMS` 해시 일치를 확인한 뒤 **추가 정보(More info) → 실행(Run anyway)**을 누르세요(조직 정책에 따라 설치가 제한될 수 있습니다). 실행 시 2.31 미만의 Git이 감지되면 OAH가 설치된 버전과 필요한 버전을 안내한 뒤 종료하므로 Git for Windows를 업데이트하고 다시 열어 주세요.
+   - **Windows.** 검증한 NSIS 설치 파일(`OAH_1.8.0_x64-setup.exe`)을 실행합니다. 서명되지 않은 설치 파일이므로 Microsoft Defender SmartScreen 경고(“Windows의 PC 보호” / 알 수 없는 앱)가 표시될 수 있습니다. `SHA256SUMS` 해시 일치를 확인한 뒤 **추가 정보(More info) → 실행(Run anyway)**을 누르세요(조직 정책에 따라 설치가 제한될 수 있습니다). 실행 시 2.31 미만의 Git이 감지되면 OAH가 설치된 버전과 필요한 버전을 안내한 뒤 종료하므로 Git for Windows를 업데이트하고 다시 열어 주세요.
 
-이미 OAH를 사용 중이면 **설정 → 일반 → 앱 업데이트 확인**에서 **설치 후 다시 시작**을 누르세요. OAH가 배포 서명을 검증한 뒤 업데이트를 설치합니다. v1.2.0 이전 버전을 사용 중이면 최신 설치 파일을 받으세요. Python 소스 CLI가 필요하면 [소스 CLI](#소스-cli)([macOS 안내](docs/ko/install-macos.md) · [Windows 안내](docs/ko/install-windows.md))를 참고하세요.
+이미 OAH를 사용 중이면 **설정 → 일반 → 앱 업데이트 확인**에서 **설치 후 다시 시작**을 누르세요. OAH가 배포 서명을 검증한 뒤 업데이트를 설치합니다. v1.2.0 이전 버전을 사용 중이면 최신 설치 파일을 받으세요. 터미널에서 네이티브 CLI를 직접 쓰려면 [네이티브 CLI](#소스-cli)([macOS 안내](docs/ko/install-macos.md) · [Windows 안내](docs/ko/install-windows.md))를 참고하세요.
 
 ## 처음 실행하기
 
@@ -122,10 +122,15 @@ Antigravity가 설치돼 있으면 워크플로 에이전트로 선택할 수 �
   **노트 경로 보기**에서 저장된 위치를 확인하세요. 원문은 그대로 보관됩니다.
 
   [![위키 통합 결과. 새로 저장한 노트 한 개, 재사용한 노트 한 개와 고르지 않은 문서를 보여 줍니다.](docs/assets/desktop-v1.7.11/wiki-import-ko.jpg)](docs/assets/desktop-v1.7.11/wiki-import-ko.jpg)
-- **영향 지도.** 첫 커밋이 있는 작업 폴더라면 준비 과정이 지도를 만들거나 새로 고친다. 일반 폴더에는 영향 지도가 없다.
-  체크아웃이 바뀌면 **영향 지도 새로 고침**을 누른다. 이미 Graphify 파일이 있다면 선택 기능인 **Graphify 확인**으로 현재 체크아웃과 맞는지 볼 수 있다.
-  영향을 받는 파일과 검사는 Python 소스 CLI에서 `oah impact`로 조회한다.
+- **위키 연결지도.** 프로젝트 상단에서 **위키 그래프**를 열어 프로젝트 노트 사이의 연결 관계를 시각적으로 탐색하고, 노트를 검색하며 각 연결의 근거를 확인한다.
+
+  [![OAH 데스크톱의 위키 연결지도 화면. 프로젝트 노트 간 링크와 연결 근거를 보여 줍니다.](docs/assets/desktop-v1.7.16/wiki-graph-ko.jpg)](docs/assets/desktop-v1.7.16/wiki-graph-ko.jpg)
+- **영향 지도와 DB 영향지도.** 첫 커밋이 있는 작업 폴더라면 준비 과정이 지도를 만들거나 새로 고친다. 일반 폴더에는 영향 지도가 없다.
+  체크아웃이 바뀌면 **영향 지도 새로 고침**을 누른다. 프로젝트 상단에서 **DB 연결 지도**를 열면 SQL 테이블, 루틴, 권한, 트리거의 연결 관계를 시각적으로 확인할 수 있다. 이미 Graphify 파일이 있다면 선택 기능인 **Graphify 확인**으로 현재 체크아웃과 맞는지 볼 수 있다.
+  macOS, Linux, Windows 전 플랫폼에서 네이티브 `oah impact`로 영향을 받는 파일, DB 객체와 검사를 조회한다.
   특정 Git 리비전에서 TypeScript 함수가 어디서 호출되는지 확인하려면 [직접 호출 위치 조회](docs/ko/commands.md#typescript-직접-호출-위치-찾기)를 사용한다.
+
+  [![OAH 데스크톱의 DB 영향지도 화면. SQL 테이블, 루틴, 연결 관계와 근거를 보여 줍니다.](docs/assets/desktop-v1.7.16/db-map-ko.jpg)](docs/assets/desktop-v1.7.16/db-map-ko.jpg)
 - **Jev.** **설정 → Jev**에서 API 키를 저장하고 연결과 이 기기의 자동 사용을 설정합니다.
   **프로젝트 설정 → Jev**에서 프로젝트 설정을 편집하고 승인된 기능을 확인합니다.
   [키와 승인 설정](docs/ko/keys.md)
@@ -140,8 +145,8 @@ Antigravity가 설치돼 있으면 워크플로 에이전트로 선택할 수 �
 [![OAH 데스크톱 작업 중 화면. 고치는 파일, 바로 이어진 1차 영향, 한 다리 건너 이어진 2차 영향과 다른 세션의 범위가 보입니다.](docs/assets/desktop-v1.7.11/working-ko.jpg)](docs/assets/desktop-v1.7.11/working-ko.jpg)
 
 **검증**에서 **게이트별**, **세션별**, **실패가 있을 때**를 고릅니다. **증거**를 열면 결과와 원장을 확인할 수
-있습니다. 통과 증거가 기록된 검사만 통과로 집계됩니다. 리스와 검사 결과를 자동으로 따라가려면 Python 소스 CLI와
-승인된 게이트 도구가 필요합니다.
+있습니다. 통과 증거가 기록된 검사만 통과로 집계됩니다. 리스와 검사 결과 자동 추적은 동봉 네이티브 `oah` CLI와
+승인된 게이트 도구로 바로 동작합니다.
 
 [![OAH 데스크톱 검증 화면. 진행 막대, 원장별 게이트, 세션, 기록된 증거를 여는 버튼이 보입니다.](docs/assets/desktop-v1.7.11/verification-ko.jpg)](docs/assets/desktop-v1.7.11/verification-ko.jpg)
 
@@ -176,18 +181,48 @@ Antigravity가 설치돼 있으면 워크플로 에이전트로 선택할 수 �
    **Check for update**로 갱신을 확인할 수 있다. **Remove…**에서는 대상 폴더와 사용하는 에이전트를 확인한 뒤
    폴더를 복구 위치로 옮길 수 있다.
 
-**스킬 관리**의 **Manage skills with the source CLI**를 펼치면 같은 일을 하는 Python 소스 CLI 명령이 나온다.
+**스킬 관리**에서 같은 일을 하는 네이티브 `oah` CLI 명령을 확인할 수 있다.
 동봉된 네이티브 CLI에서는 `oah skills list`로 로컬 스킬 폴더를 확인할 수 있다. `--json`을 붙이면 해당 위치를 공유하는
 에이전트가 있을 때 `compatible_agents`도 나타난다. [기존 스킬 관리 안내](docs/ko/skills-and-capabilities.md#이미-설치한-스킬-관리)
 
-기술별 스킬 검색과 툴킷 관리는 [Python 소스 CLI](#cli에서-스킬-확인하고-고르기)를 쓴다.
+기술별 스킬 검색과 툴킷 관리는 [네이티브 `oah` CLI](#cli에서-스킬-확인하고-고르기)를 쓴다.
 
-## v1.7.15의 새 기능
+## v1.8.0의 새 기능
 
-- 내장 Rust CLI에서 프로젝트 초기화, 설계 작업, 리스와 작업 완료, 스킬과 소스 관리를 지원하는 범위를 넓혔습니다.
-- macOS와 Windows의 OAH 데스크톱에서 Wiki 인덱스, Impact Map, Jev 기기 설정을 네이티브 코드로 처리합니다.
-- `oah land`와 관리형 `oah skills read --run`은 Python 호환 경로를 사용합니다. Python 3.11 이상 환경에 같은 버전의 OAH Python 패키지를 설치하고, `OPEN_AGENT_HARNESS_PYTHON`에 해당 Python 실행 파일의 절대 경로를 지정하세요.
-- **설정 → 일반**에서 동봉 `oah` CLI를 `PATH`에 설치하고, **프로젝트 설정**에서 프로젝트별 도구와 연결을 관리하며, **설정 → 일반**에서 데스크톱 업데이트를 확인할 수 있습니다(Windows에서는 `oah.exe` 실행 여부를 먼저 확인).
+> [!TIP]
+> **v1.8.0은 Python 런타임이 전혀 필요 없는 100% Pure Rust입니다.** OAH 데스크톱을 설치하거나 `oah-cli`를 한 번 빌드하면 macOS, Linux, Windows 어디서나 모든 네이티브 워크플로 명령을 바로 실행할 수 있습니다.
+
+| 영역 | v1.8.0 주요 변경 |
+|---|---|
+| **100% Pure Rust CLI & 데스크톱** | `oah-core`, `oah-cli`, `oah-desktop` 전반의 네이티브 Rust 전환을 완료했습니다. `src/oah/`, `pyproject.toml`, `source_compat` 릴레이를 제거하고 모든 템플릿을 `crates/oah-core/templates/`로 옮겼습니다. |
+| **전 플랫폼 네이티브 `oah impact`** | 영향 지도 생성, 증분 갱신, 영향 파일·DB·호출 위치 조회를 macOS, Linux, Windows에서 네이티브 Rust로 실행합니다. |
+| **자동 추론 강도 상한 `high`** | 자동 난이도 판정 기반 추론 강도의 상한을 `high`로 제한해 지연과 비용을 안정적으로 관리하며, 사용자 명시 설정은 그대로 존중합니다. |
+| **`context-mode` 옵션 A stdio MCP** | `oah context-mode` 네이티브 설정으로 stdio MCP 서버를 등록해 대용량 로그와 테스트 출력을 에이전트 컨텍스트 밖에서 검색합니다. |
+| **위키 연결지도 & DB 영향지도** | 데스크톱 상단에서 바로 여는 **위키 그래프**와 **DB 연결 지도**로 노트 링크와 SQL 테이블·루틴·권한·트리거의 근거를 탐색합니다. |
+
+## 계층 탐색 vs. 단순 grep·전체 읽기
+
+단순 `grep`이나 저장소 전체 읽기는 무관한 일치 결과로 컨텍스트 토큰을 소모하면서도, 의미 기반 의사결정·파일 간 호출 체인·하위 SQL 의존성을 놓치기 쉽습니다. OAH는 두 가지 3계층 탐색 파이프라인으로 에이전트가 꼭 필요한 노트·호출부·검사만 정확히 읽도록 안내합니다.
+
+### 1. 위키 계층 탐색 (`gbrain` 의미 검색 → `Graphify` 지식 그래프 → 큐레이션 위키 롤오버)
+
+[![3계층 위키 탐색 깊이 그래프. 하단 gbrain 의미 벡터 그리드, 중단 Graphify 지식 그래프 링크, 상단 강조된 큐레이션 위키 노트를 보여 줍니다.](docs/assets/desktop-v1.8.0/wiki-search-depth-graph.jpg)](docs/assets/desktop-v1.8.0/wiki-search-depth-graph.jpg)
+
+| 계층 | 역할 | 단순 grep·전체 읽기 대비 장점 |
+|---|---|---|
+| **1. `gbrain` 의미 검색** | 커밋된 노트를 로컬 임베딩(`bge-m3:latest`)으로 검색 | 용어나 파일 이름이 바뀌어도 의미 기반으로 과거 결정을 찾아냅니다. |
+| **2. `Graphify` 지식 그래프** | 노트 간 링크, 커뮤니티, 최단 경로를 따라 관계 탐색 | 무관한 문서를 열지 않고도 여러 단계로 이어진 제약과 설계 배경을 파악합니다. |
+| **3. 큐레이션 위키 롤오버** | 인용된 원문 마크다운 노트(`index.md`, `log.md`, 결정 노트)만 직접 읽기 | 세션이 바뀌어도 핵심 근거만 간결하게 유지해 오래된 대화 로그를 다시 읽지 않습니다. |
+
+### 2. 코드·DB 영향 지도 탐색 (영향 파일 → TS 직접 호출 위치 → DB 영향 지도)
+
+[![3계층 코드·DB 영향 탐색 깊이 그래프. 상단 변경된 소스 모듈, 중단 TypeScript 직접 호출 위치 그래프, 하단 하위 SQL 테이블·루틴·트리거를 보여 줍니다.](docs/assets/desktop-v1.8.0/code-impact-depth-graph.jpg)](docs/assets/desktop-v1.8.0/code-impact-depth-graph.jpg)
+
+| 계층 | 역할 | 단순 grep·전체 읽기 대비 장점 |
+|---|---|---|
+| **1. 영향 파일·게이트 (`oah impact`)** | 변경 경로를 `pin`, `exec`, `link`, `mention` 의존 대상으로 매핑 | 전체를 무작정 다시 돌리지 않고 정확히 재실행할 테스트·워크플로·게이트를 뽑아 줍니다. |
+| **2. TypeScript 직접 호출 위치 (`--call-sites`)** | 지정 Git 리비전에서 컴파일러 기반으로 심볼 호출부 추적 | 주석·문자열·동명이인 메서드를 걸러 내고 실제 호출 위치만 남깁니다. |
+| **3. DB 영향 지도 (`db_table:` / `db_routine:`)** | 마이그레이션과 코드 전반의 SQL 테이블·루틴·권한·트리거 추적 | 텍스트 검색으로 놓치기 쉬운 스키마·RLS·저장 프로시저 연쇄 영향을 잡아냅니다. |
 
 <a name="릴리스-기록"></a>
 <a name="v1711-데스크톱-작업-흐름"></a>
@@ -203,25 +238,20 @@ Antigravity가 설치돼 있으면 워크플로 에이전트로 선택할 수 �
 
 </details>
 
-## 소스 CLI로 작업하기
+## CLI로 작업하기
 
 ### 소스 CLI
 
-프로젝트 초기 설정, 스킬, 전체 작업 흐름에는 소스 CLI를 쓴다. Git과 Python 3.11 이상이 필요하다.
-설치 프로그램은 필요한 도구를 확인하고 빠진 도구를 설치하기 전에 묻는다.
+OAH 데스크톱의 **설정 → 일반 → 터미널 명령 → 'oah' CLI를 PATH에 설치**에서 동봉된 네이티브 Rust `oah` CLI를 바로 설치하거나, Rust(`cargo build --release -p oah-cli`)로 소스에서 빌드할 수 있다. 실행 시 Git 2.31 이상만 있으면 되며 Python 런타임은 필요 없다.
 
-- **macOS.** [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.15/install.sh)를 받아 `SHA256SUMS`와 대조한 뒤, 파일을 받은 폴더에서 `bash ./install.sh`를 실행한다. [macOS CLI 설치 안내](docs/ko/install-macos.md)
-- **Windows.** [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.15/install.ps1)를 받아 `SHA256SUMS`와 대조한 뒤, 파일을 받은 폴더에서 `powershell -ExecutionPolicy Bypass -File .\install.ps1`을 실행한다. [Windows CLI 설치 안내](docs/ko/install-windows.md)
-
-[macOS용 소스 압축 파일](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.15/open-agent-harness-v1.7.15.tar.gz)
-또는 [Windows용 소스 압축 파일](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.15/open-agent-harness-v1.7.15.zip)을
-검증해서 풀고 `install/` 안의 해당 설치 프로그램을 실행해도 된다. `--dry-run`(Windows에서는 `-DryRun`)을 붙이면 진행 단계를 미리 볼 수 있다.
+- **macOS.** [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.0/install.sh) 또는 [v1.8.0 릴리스](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.8.0)에서 받는다. [macOS CLI 설치 안내](docs/ko/install-macos.md)
+- **Windows.** [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.0/install.ps1) 또는 [v1.8.0 릴리스](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.8.0)에서 받는다. [Windows CLI 설치 안내](docs/ko/install-windows.md)
 
 그다음 새 터미널을 열어 버전을 확인한다.
 
 ```console
 $ oah --version
-oah 1.7.15
+oah 1.8.0
 ```
 
 ### 다른 경로: 별도 프로젝트에서 소스 CLI 초기화하기
@@ -240,8 +270,7 @@ oah 1.7.15
 
 ### CLI에서 스킬 확인하고 고르기
 
-다음 명령은 Git 프로젝트 폴더에서 전체 기능을 제공하는 [Python 소스 CLI](#소스-cli)로 실행한다.
-데스크톱 앱에는 별도 동봉 도구가 있다. 설계가 없어도 내장 목록에서 기술별로 스킬을 찾을 수 있다.
+다음 명령은 Git 프로젝트 폴더에서 네이티브 [`oah` CLI](#소스-cli)로 실행한다. 설계가 없어도 내장 목록에서 기술별로 스킬을 찾을 수 있다.
 
 ```sh
 oah skills find --tech database=postgresql --provider seed
@@ -292,11 +321,11 @@ v1.7.0에는 워커에게 스킬을 전달하는 데 필요한 검증된 호스�
 단계에 배정할 수 있다. **에이전트**에는 스킬과 규칙에 쓸 수 있는 Cursor도 표시된다. 내 컴퓨터에서 쓸 수 있는
 도구 중에서 고른다.
 
-동봉된 네이티브 CLI는 `init`, `doctor`, `sections`, `rules`, 설계 작업, 리스와 작업 완료, 스킬과 소스 관리를 처리하며, `oah land`와 관리형 `oah skills read --run`은 Python 호환 경로를 사용한다. Python 소스 CLI는 구현, 리뷰, 수정 단계의 배정을 읽는다. 소스 CLI의 `oah call`은 Claude Code와 Codex CLI를 직접 실행한다. 다른 에이전트는 각 도구에서 실행한다. 소스 CLI의 `oah review`는 Codex를 쓰며, 자동 수정 명령인 `oah fix`를 쓰려면 수정 역할에 Codex를 배정해야 한다.
+네이티브 Rust CLI는 Python 런타임 없이 `init`, `doctor`, `sections`, `rules`, `impact`, `wiki`, `context-mode`, `bridge`, 설계 작업, 리스와 작업 완료, 게이트, 패킷, 스킬과 소스 관리를 직접 처리한다. 다른 에이전트는 각 도구에서 실행한다.
 
 ## oah가 챙겨 주는 일
 
-프로젝트 도구와 Python 소스 CLI를 사용해 변경이 어떤 파일, 검사, 결정에 영향을 주는지 확인한다.
+데스크톱 프로젝트 도구와 네이티브 Rust `oah` CLI로 변경이 어떤 파일, 검사, 결정에 영향을 주는지 확인한다.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/features-ko-dark.svg">
@@ -331,7 +360,7 @@ v1.7.0에는 워커에게 스킬을 전달하는 데 필요한 검증된 호스�
 
 “리뷰 끝났어?”, “게이트 다 통과했어?”라고 물어본다. 결과를 살피고 확인한 뒤 프로젝트의 기본 브랜치에
 반영한다. [CLI 작업 흐름](docs/ko/how-it-works.md)에서 내부 명령을 볼 수 있다.
-선택한 에이전트에서 Python 소스 CLI를 사용해 [안내형 설계 대화](docs/ko/skills-and-capabilities.md#안내형-설계)를
+선택한 에이전트에서 네이티브 `oah` CLI를 사용해 [안내형 설계 대화](docs/ko/skills-and-capabilities.md#안내형-설계)를
 시작하거나 이어갈 수 있다.
 
 ## 로드맵
@@ -346,11 +375,9 @@ v1.7.0에는 워커에게 스킬을 전달하는 데 필요한 검증된 호스�
 
 <a name="예정-작업"></a>
 
-#### Rust로 단계적 전환
+#### Pure Rust 아키텍처 (v1.8.0 전환 완료)
 
-Cargo 워크스페이스에는 공용 Rust 라이브러리 `oah-core`와 네이티브 CLI인 `oah-cli`가 있습니다. v1.7.15 기준으로 데스크톱은 Wiki 인덱스, Impact Map, Jev 기기 설정을 네이티브 코드로 처리하고, 내장 Rust CLI는 프로젝트 초기화, `doctor`, `sections`, `rules`, 설계 작업, 리스와 작업 완료, 스킬과 소스 관리의 상당 부분을 담당합니다. 아직 전환하지 않은 명령(`oah land`와 관리형 `oah skills read --run` 등)은 Python 호환 경로(`OPEN_AGENT_HARNESS_PYTHON`)를 사용합니다.
-
-명령을 작은 묶음으로 나눠 기존 동작을 유지하면서 Rust로 옮길 계획입니다. 전환 기간에는 아직 옮기지 않은 명령을 Python으로 실행할 수 있게 합니다.
+v1.8.0부터 OAH CLI(`oah-cli`), 공용 라이브러리(`oah-core`), OAH 데스크톱(`oah-desktop`)은 100% Pure Rust로 동작합니다. 레거시 `src/oah/` Python 패키지, `pyproject.toml`, `source_compat` Python 릴레이를 제거하고 모든 템플릿을 `crates/oah-core/templates/`로 옮겼습니다.
 
 <details>
 <summary>전환 단계와 설계에서 결정할 사항</summary>

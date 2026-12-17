@@ -13,10 +13,7 @@ Setup offers each one, says what it adds, and installs or changes nothing until 
 
 ## 1. Install the app
 
-Run `python -m oah.setup` (or `oah init`). Each missing app shows up as `optional` with its official
-install command, and it asks before running it. `--yes` never installs these apps: one is installed only
-when you answer `y` for it, or when you name it, as in `python -m oah.setup --with orca,aside`. You can
-also install by hand.
+Run `oah init` (or install each optional app directly using the official commands below). Missing apps show up as `optional` in `oah doctor`, and `--yes` never installs companion apps without your explicit selection.
 
 **Orca**
 
@@ -39,10 +36,10 @@ whose short name is also "orca".
 
 ## 2. Connect the apps
 
-After installing, run this inside your project folder:
+After installing, connect companion apps in your project with `oah init` (or `oah context-mode on` for `context-mode` Option A MCP):
 
 ```bash
-python -m oah.setup.companions
+oah init
 ```
 
 Add `--app orca` or `--app aside` to set up only one app, or `--dry-run` to only see the plan.

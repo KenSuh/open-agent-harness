@@ -63,13 +63,12 @@ fn design_stage_uses_only_a_current_permitted_excerpt_and_a_decisive_reply() {
     }
     fs::write(
         root.join("docs/wiki/index.md"),
-        include_str!("../../../../../src/oah/templates/wiki/index.md"),
+        include_str!("../../../templates/wiki/index.md"),
     )
     .unwrap();
     fs::write(
         root.join("docs/wiki/log.md"),
-        include_str!("../../../../../src/oah/templates/wiki/log.md")
-            .replace("{{date}}", "2026-01-01"),
+        include_str!("../../../templates/wiki/log.md").replace("{{date}}", "2026-01-01"),
     )
     .unwrap();
     let project = locate_project(&env, &root).unwrap();

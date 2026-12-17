@@ -49,6 +49,13 @@ fn native(err: Errno) -> PublishError {
     }
 }
 
+fn rename_native(err: Errno) -> PublishError {
+    match err {
+        Errno::INVAL => PublishError::Unsupported,
+        other => native(other),
+    }
+}
+
 fn object_id_from_statx(stat: &Statx) -> Result<ObjectId> {
     let required = StatxFlags::BASIC_STATS | StatxFlags::BTIME;
     if !StatxFlags::from_bits_retain(stat.stx_mask).contains(required) || stat.stx_ino == 0 {
@@ -173,7 +180,8 @@ pub(super) fn rename_new(
     if identity(&source)? != *expected {
         return Err(PublishError::Changed);
     }
-    rx::renameat_with(dir.file(), name, dest.file(), to, RenameFlags::NOREPLACE).map_err(native)?;
+    rx::renameat_with(dir.file(), name, dest.file(), to, RenameFlags::NOREPLACE)
+        .map_err(rename_native)?;
     let landed = open_dir(dest, to.as_ref()).and_then(|file| identity(&file));
     if !landed.is_ok_and(|id| id == *expected) {
         return Err(PublishError::MovedUnverified {
@@ -191,17 +199,24 @@ pub(super) fn permissions(file: &File) -> Result<u32> {
     Ok(file.metadata()?.mode() & 0o7777)
 }
 
-pub(super) fn plain_payload(file: &File) -> Result<()> {
-    // Allow only the kernel-managed SELinux MAC label; refuse user xattrs,
-    // extended POSIX ACLs, file capabilities, and any other attached metadata.
-    const SYSTEM_SELINUX: &[u8] = b"security.selinux\0";
-    let mut names = [0u8; SYSTEM_SELINUX.len()];
-    match rx::flistxattr(file, &mut names[..]) {
-        Ok(0) | Err(Errno::NOTSUP) => Ok(()),
+const SYSTEM_SELINUX: &[u8] = b"security.selinux\0";
+
+fn classify_flistxattr(result: std::result::Result<usize, Errno>, names: &[u8]) -> Result<()> {
+    // Allow only an empty xattr list or the sole kernel-managed SELinux MAC label;
+    // separate `Errno::NOTSUP` into `Unsupported` and refuse user xattrs, extended
+    // POSIX ACLs, file capabilities, and any other attached metadata.
+    match result {
+        Ok(0) => Ok(()),
         Ok(n) if names.get(..n) == Some(SYSTEM_SELINUX) => Ok(()),
+        Err(Errno::NOTSUP) => Err(PublishError::Unsupported),
         Ok(_) | Err(Errno::RANGE) => Err(PublishError::Changed),
         Err(err) => Err(native(err)),
     }
+}
+
+pub(super) fn plain_payload(file: &File) -> Result<()> {
+    let mut names = [0u8; SYSTEM_SELINUX.len()];
+    classify_flistxattr(rx::flistxattr(file, &mut names[..]), &names)
 }
 
 pub(super) fn remove_file(dir: &Dir, name: &str, file: &File) -> Result<()> {
@@ -343,7 +358,7 @@ pub(super) fn install_file(dir: &Dir, staged: &str, file: &File, name: &str) -> 
         return Err(PublishError::Changed);
     }
     rx::renameat_with(dir.file(), staged, dir.file(), name, RenameFlags::NOREPLACE)
-        .map_err(native)?;
+        .map_err(rename_native)?;
     if !is_entry(dir, name, file).is_ok_and(|same| same) {
         return Err(PublishError::MovedUnverified {
             path: dir.path().join(name),
@@ -366,7 +381,7 @@ pub(super) fn exchange_file(
     }
     let swap = || {
         rx::renameat_with(dir.file(), staged, dir.file(), name, RenameFlags::EXCHANGE)
-            .map_err(native)
+            .map_err(rename_native)
     };
     swap()?;
     let landed = |entry: &str, file: &File| is_entry(dir, entry, file).is_ok_and(|same| same);
@@ -431,5 +446,40 @@ mod tests {
         ] {
             assert!(!is_supported_local_fs(unsupported), "{unsupported:#x}");
         }
+    }
+
+    #[test]
+    fn plain_payload_separates_notsup_from_empty_and_sole_selinux() {
+        assert!(classify_flistxattr(Ok(0), b"").is_ok());
+        assert!(classify_flistxattr(Ok(SYSTEM_SELINUX.len()), SYSTEM_SELINUX).is_ok());
+        assert!(matches!(
+            classify_flistxattr(Err(Errno::NOTSUP), b""),
+            Err(PublishError::Unsupported)
+        ));
+        assert!(matches!(
+            classify_flistxattr(Err(Errno::RANGE), b""),
+            Err(PublishError::Changed)
+        ));
+        assert!(matches!(
+            classify_flistxattr(Ok(9), b"user.foo\0"),
+            Err(PublishError::Changed)
+        ));
+    }
+
+    #[test]
+    fn rename_native_maps_inval_to_unsupported_without_widening_native() {
+        assert!(matches!(
+            rename_native(Errno::INVAL),
+            PublishError::Unsupported
+        ));
+        assert!(matches!(
+            rename_native(Errno::XDEV),
+            PublishError::Unsupported
+        ));
+        assert!(matches!(
+            rename_native(Errno::LOOP),
+            PublishError::UnsafePath
+        ));
+        assert!(matches!(native(Errno::INVAL), PublishError::Io(_)));
     }
 }

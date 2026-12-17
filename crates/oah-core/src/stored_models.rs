@@ -43,10 +43,7 @@ pub(crate) fn packaged_model_names() -> Option<impl Iterator<Item = &'static str
     }
     static NORMALIZATION: std::sync::LazyLock<Option<Normalization>> =
         std::sync::LazyLock::new(|| {
-            serde_json::from_str(include_str!(
-                "../../../src/oah/templates/engines/normalization.json"
-            ))
-            .ok()
+            serde_json::from_str(include_str!("../templates/engines/normalization.json")).ok()
         });
     Some(
         families::packaged_names()

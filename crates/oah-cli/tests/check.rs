@@ -864,7 +864,7 @@ fn json_invalid_file_and_invalid_expectation_do_not_pass() {
 
 #[cfg(any(unix, windows))]
 fn generated_check_line() -> &'static str {
-    include_str!("../../../src/oah/templates/gates/GATES.md")
+    include_str!("../../oah-core/templates/gates/GATES.md")
         .lines()
         .find_map(|line| line.strip_prefix("  CHECK: "))
         .unwrap()

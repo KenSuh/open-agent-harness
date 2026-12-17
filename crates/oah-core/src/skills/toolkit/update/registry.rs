@@ -232,7 +232,7 @@ pub(super) fn check(entry: &Mcp, query: &mut impl FnMut(&str) -> Answer) -> Upda
                     "you: when you choose to, change {package}@{pin} to {package}@{latest} in your MCP config (.mcp.json, ~/.claude.json or .codex/config.toml); oah never edits it"
                 ),
                 format!(
-                    "kit maintainer: bump {}, the catalog mcp entry in src/oah/templates/toolkit/upstreams.json and its docs/toolkit.md row to {latest}",
+                    "kit maintainer: bump {}, the catalog mcp entry in crates/oah-core/templates/toolkit/upstreams.json and its docs/toolkit.md row to {latest}",
                     entry.templates.join(" and ")
                 ),
             ];

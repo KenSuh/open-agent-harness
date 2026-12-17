@@ -56,7 +56,9 @@ fn finish_hotpath_runs_natively_and_bypasses_source_compat() {
     };
 
     let started = oah(
-        &["start", "--task", "t1", "--agent", "codex", "--scope", "src"],
+        &[
+            "start", "--task", "t1", "--agent", "codex", "--scope", "src",
+        ],
         true,
     );
     assert!(started.status.success(), "{started:?}");
@@ -102,10 +104,12 @@ fn finish_hotpath_runs_natively_and_bypasses_source_compat() {
             .contains("OAH_LEASE_NOT_FOUND")
     );
 
-    // Compatibility boundary: retained Design transport history refuses natively
-    // without OPEN_AGENT_HARNESS_PYTHON and hands off only when opted in.
+    // Malformed Design transport history refuses natively with EXIT_REFUSED (1)
+    // regardless of OPEN_AGENT_HARNESS_PYTHON.
     let started_t2 = oah(
-        &["start", "--task", "t2", "--agent", "codex", "--scope", "src"],
+        &[
+            "start", "--task", "t2", "--agent", "codex", "--scope", "src",
+        ],
         true,
     );
     assert!(started_t2.status.success(), "{started_t2:?}");
@@ -126,14 +130,14 @@ fn finish_hotpath_runs_natively_and_bypasses_source_compat() {
         ],
         false,
     );
-    assert_eq!(native_refusal.status.code(), Some(69), "{native_refusal:?}");
+    assert_eq!(native_refusal.status.code(), Some(1), "{native_refusal:?}");
     assert!(
         String::from_utf8(native_refusal.stderr)
             .unwrap()
             .contains("OAH_DESIGN_TRANSPORT_HISTORY_UNKNOWN")
     );
 
-    let compat_handoff = oah(
+    let with_env = oah(
         &[
             "finish",
             "--task",
@@ -145,11 +149,11 @@ fn finish_hotpath_runs_natively_and_bypasses_source_compat() {
         ],
         true,
     );
-    assert_eq!(compat_handoff.status.code(), Some(69), "{compat_handoff:?}");
+    assert_eq!(with_env.status.code(), Some(1), "{with_env:?}");
     assert!(
-        String::from_utf8(compat_handoff.stderr)
+        String::from_utf8(with_env.stderr)
             .unwrap()
-            .contains("OAH_SOURCE_PYTHON_INVALID")
+            .contains("OAH_DESIGN_TRANSPORT_HISTORY_UNKNOWN")
     );
 }
 

@@ -31,9 +31,13 @@ const BUNDLE_LIMIT: u64 = 4 * 1024 * 1024;
 pub(super) enum AcknowledgedCheck {
     Clean,
     Problem(&'static str),
-    #[cfg(windows)]
-    UnsupportedWindows,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Unverified(&'static str),
 }
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) const WINDOWS_RETAINED_UNVERIFIED: &str =
+    "retained Design transport acknowledgment identities cannot be verified natively on Windows";
 
 #[cfg(windows)]
 pub(super) fn check_acknowledged(
@@ -41,11 +45,9 @@ pub(super) fn check_acknowledged(
     _manifest: &str,
     _acknowledged: &Value,
 ) -> AcknowledgedCheck {
-    // Windows retained-acknowledgment verification depends on _WindowsIO / _WindowsSecurity
-    // (NtCreateFile, NtQueryDirectoryFile, GetFileInformationByHandleEx x4, GetSecurityInfo,
-    // and canonical ACE/SID security-descriptor digesting). Hand off to the Windows-verified
-    // compatibility path until a native Windows NTFS implementation is validated on Windows.
-    AcknowledgedCheck::UnsupportedWindows
+    // Fail closed: Windows NTFS identity/security-descriptor verification is not yet implemented
+    // natively, so an ack-retained observation must never exempt paths or allow finish.
+    AcknowledgedCheck::Unverified(WINDOWS_RETAINED_UNVERIFIED)
 }
 
 #[cfg(unix)]

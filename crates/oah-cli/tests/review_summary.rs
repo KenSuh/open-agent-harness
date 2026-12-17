@@ -558,8 +558,8 @@ fn routes_only_summary_and_help_natively() {
         assert_eq!(f.oah(&args("unborn", true), override_python).0, 1);
     }
     let (exit, _, stderr) = f.oah(&["review", "--task", TASK], true);
-    assert_eq!(exit, 69);
-    assert!(stderr.starts_with("OAH_SOURCE_PYTHON_INVALID:"));
+    assert_eq!(exit, 2);
+    assert!(!stderr.is_empty());
     assert_eq!(snapshot(f.root.parent().unwrap()), before);
 }
 

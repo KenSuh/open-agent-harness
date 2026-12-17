@@ -137,7 +137,7 @@ fn aside() -> Vec<CompanionFact> {
         )];
     }
     let installer = if cfg!(windows) {
-        include_str!("../../../../../src/oah/templates/companions/aside-cli-install.ps1")
+        include_str!("../../../templates/companions/aside-cli-install.ps1")
             .trim()
             .replace("\r\n", "\n")
     } else {

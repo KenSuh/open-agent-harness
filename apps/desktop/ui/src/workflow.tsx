@@ -1695,7 +1695,7 @@ function exploreInstalls(agent: AgentId): agent is ProjectSkillEngine {
 /** Steps shared by both requests, written once. Grilling is required every time; its method travels with the request. */
 const STEP_GRILLING: MessageId = "Run this design as a Grilling interview every time. Use the installed, reviewed `grilling` skill if you have it. If you do not, use the Grilling method in the next step as written: do not search for the skill or open an unreviewed copy. Never skip the interview or go ahead without it.";
 const STEP_GRILLING_METHOD: MessageId = "Grilling method: map the decisions as a design tree, where each decision branches into the decisions that depend on it. Ask only about decisions whose prerequisites are already settled, and give your recommended answer with each question, worded so that \"yes\" accepts it. Look up facts yourself in the project files and local tools instead of asking me; the decisions are mine. Recompute the open decisions after each answer. The interview ends only when every branch has been visited and I confirm that we share the same understanding; do not act on it before then.";
-const STEP_CLI: MessageId = "Check `oah design --help`. If the oah command has no design command (the Desktop copy does not), try `python -m oah design --help` in the Python source CLI environment and use that prefix for every oah command in this session. If neither works, tell me how to get the source CLI and wait.";
+const STEP_CLI: MessageId = "Check `oah design --help`. If the `oah` command is not on PATH, install the bundled native CLI from OAH Desktop (Settings → General → Terminal command) and wait before continuing.";
 const STEP_CLI_GUIDANCE: MessageId = "Whenever an `oah design` command says which design records to read or when to save, follow it.";
 const STEP_REFERENCES: MessageId = "Optional external references or other reviewed skills are separate from Grilling: suggest them when helpful, and let me choose whether to use them.";
 const STEP_ONE_AT_A_TIME: MessageId = "Show me one question at a time, even when several decisions are open or the skill groups them into a round, and wait for my answer before the next.";
@@ -1828,10 +1828,9 @@ function ProjectDesign({ agents, onOpenExplore }: { agents: readonly AgentStatus
         <p>{t("The agent needs:")}</p>
         <ul>
           <li>
-            {rich(t("The design command from the Python source CLI. {check} should answer. The Desktop copy of {command} does not include it, so the agent may use {fallback} in the source environment."), {
+            {rich(t("The native {command} CLI. {check} should answer. Install the bundled CLI from Settings → General → Terminal command if it is not yet on PATH."), {
               command: <code translate="no">oah</code>,
               check: <code translate="no">oah design --help</code>,
-              fallback: <code translate="no">python -m oah design --help</code>,
             })}
           </li>
         </ul>

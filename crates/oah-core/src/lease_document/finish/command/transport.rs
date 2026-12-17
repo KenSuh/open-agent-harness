@@ -94,22 +94,45 @@ impl FinishTransportCheck {
         task: &str,
     ) -> Result<(), FinishCommandError> {
         for (location, manifest, fact) in &self.acknowledged {
-            match retained::check_acknowledged(root, manifest, fact) {
-                retained::AcknowledgedCheck::Clean => {}
-                retained::AcknowledgedCheck::Problem(why) => {
-                    return Err(refuse(
-                        TRANSPORT_CHANGED,
-                        task,
-                        &format!("{location}: {why}"),
-                    ));
-                }
-                #[cfg(windows)]
-                retained::AcknowledgedCheck::UnsupportedWindows => {
-                    return Err(windows_acknowledged_compat());
-                }
-            }
+            recheck_acknowledged_outcome(
+                task,
+                location,
+                retained::check_acknowledged(root, manifest, fact),
+            )?;
         }
         Ok(())
+    }
+}
+
+fn recheck_acknowledged_outcome(
+    task: &str,
+    location: &str,
+    check: retained::AcknowledgedCheck,
+) -> Result<(), FinishCommandError> {
+    match check {
+        retained::AcknowledgedCheck::Clean => Ok(()),
+        retained::AcknowledgedCheck::Problem(why) => Err(refuse(
+            TRANSPORT_CHANGED,
+            task,
+            &format!("{location}: {why}"),
+        )),
+        retained::AcknowledgedCheck::Unverified(why) => Err(refuse(
+            TRANSPORT_HISTORY_UNKNOWN,
+            task,
+            &format!("{location}: {why}"),
+        )),
+    }
+}
+
+fn origin_check_for_acknowledged(check: retained::AcknowledgedCheck) -> Option<OriginCheck> {
+    match check {
+        retained::AcknowledgedCheck::Clean => None,
+        retained::AcknowledgedCheck::Problem(why) => {
+            Some(OriginCheck::new(CheckState::IntegrityFailed, why))
+        }
+        retained::AcknowledgedCheck::Unverified(why) => {
+            Some(OriginCheck::new(CheckState::Unknown, why))
+        }
     }
 }
 
@@ -899,15 +922,12 @@ fn verify_transport_origin(
             }
         }
         VerifyExpect::Acknowledged(acknowledged) => {
-            match retained::check_acknowledged(root, manifest, acknowledged) {
-                retained::AcknowledgedCheck::Clean => {}
-                retained::AcknowledgedCheck::Problem(why) => {
-                    return Ok(OriginCheck::new(CheckState::IntegrityFailed, why));
-                }
-                #[cfg(windows)]
-                retained::AcknowledgedCheck::UnsupportedWindows => {
-                    return Err(windows_acknowledged_compat());
-                }
+            if let Some(failed) = origin_check_for_acknowledged(retained::check_acknowledged(
+                root,
+                manifest,
+                acknowledged,
+            )) {
+                return Ok(failed);
             }
         }
     }
@@ -915,14 +935,6 @@ fn verify_transport_origin(
     Ok(OriginCheck::new(
         CheckState::Clean,
         "no commit or index entry holds the design data",
-    ))
-}
-
-#[cfg(windows)]
-fn windows_acknowledged_compat() -> FinishCommandError {
-    FinishCommandError::Compatibility(LeaseWriteError::new(
-        TRANSPORT_HISTORY_UNKNOWN,
-        "rechecking retained Design transport acknowledgments on Windows requires the released Python finish guard; set OPEN_AGENT_HARNESS_PYTHON to its console interpreter",
     ))
 }
 

@@ -13,9 +13,7 @@
 
 ## 1. 앱 설치하기
 
-`python -m oah.setup`(또는 `oah init`)을 실행한다. 없는 앱은 공식 설치 명령과 함께 `optional`로 나오고,
-실행하기 전에 먼저 묻는다. `--yes`는 이 앱들을 설치하지 않는다. 그 앱에 `y`라고 답하거나
-`python -m oah.setup --with orca,aside`처럼 앱 이름을 직접 지정할 때만 설치한다. 직접 설치해도 된다.
+`oah init`을 실행하거나 아래 공식 명령으로 필요한 선택 앱을 직접 설치한다. 없는 앱은 `oah doctor`에 `optional`로 표시되며, 명시적 동의 없이 자동으로 설치하지 않는다.
 
 **Orca**
 
@@ -38,10 +36,10 @@ macOS에서는 반드시 전체 이름 `stablyai/orca/orca`를 쓴다. Homebrew�
 
 ## 2. 앱 연결하기
 
-설치한 뒤 프로젝트 폴더 안에서 아래 명령을 실행한다.
+설치한 뒤 프로젝트 폴더 안에서 `oah init`(또는 `context-mode` 옵션 A MCP용 `oah context-mode on`)을 실행한다.
 
 ```bash
-python -m oah.setup.companions
+oah init
 ```
 
 한 앱만 설정하려면 `--app orca`나 `--app aside`를 붙인다. 계획만 보려면 `--dry-run`을 붙인다. 이 명령은

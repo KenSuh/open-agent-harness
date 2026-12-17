@@ -17,23 +17,22 @@ const CONFIG: &str = ".oah/config.toml";
 const GITIGNORE: &str = ".gitignore";
 const UNLAZY: &str = ".agents/skills/unlazy";
 const GUIDE: &str = "wiki-guide.md";
-const TEMPLATE_README: &str =
-    include_str!("../../../../src/oah/templates/init/templates-readme.md");
-const GRAPHIFYIGNORE: &str = include_str!("../../../../src/oah/templates/init/graphifyignore.txt");
-const PACKET: &str = include_str!("../../../../src/oah/templates/packet/PACKET.md");
-const GATES: &str = include_str!("../../../../src/oah/templates/gates/GATES.md");
+const TEMPLATE_README: &str = include_str!("../../templates/init/templates-readme.md");
+const GRAPHIFYIGNORE: &str = include_str!("../../templates/init/graphifyignore.txt");
+const PACKET: &str = include_str!("../../templates/packet/PACKET.md");
+const GATES: &str = include_str!("../../templates/gates/GATES.md");
 const OBSIDIAN_FILES: [(&str, &str); 3] = [
     (
         ".obsidian/app.json",
-        include_str!("../../../../src/oah/templates/obsidian/app.json"),
+        include_str!("../../templates/obsidian/app.json"),
     ),
     (
         ".obsidian/core-plugins.json",
-        include_str!("../../../../src/oah/templates/obsidian/core-plugins.json"),
+        include_str!("../../templates/obsidian/core-plugins.json"),
     ),
     (
         ".obsidian/templates.json",
-        include_str!("../../../../src/oah/templates/obsidian/templates.json"),
+        include_str!("../../templates/obsidian/templates.json"),
     ),
 ];
 

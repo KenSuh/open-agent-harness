@@ -13,12 +13,11 @@ Use guided design to agree on a project's scope, access rules, data model, datab
 handing feature designs and packets to the implementation team. In Desktop, open **Team Workflow** and
 choose the agent under **Project guided design** for this conversation. Select **Copy start request** or
 **Copy resume request**, then paste it in the agent's project session.
-Give the agent access to the Git worktree and the Python source CLI
+Give the agent access to the Git worktree and the native `oah` CLI
 ([macOS](install-macos.md), [Windows](install-windows.md)). Open the branch that will keep the design,
 then run `oah init` for a new project or `oah rules sync` in an initialized project.
-Use `oah design --help` to check the command in that session. If `oah` resolves to the Desktop CLI, use
-`python -m oah design --help` from the Python environment where you installed the source CLI. In the steps
-below, use that same `python -m oah` prefix for each command.
+Use `oah design --help` to check that the native `oah` CLI is on `PATH` (install it from OAH Desktop under
+**Settings → General → Terminal command** if needed).
 
 Both requests require a `grilling` interview. The agent uses the reviewed skill when installed, or
 follows the method included in the request. Review other skill folders in **Explore** if you want to
@@ -357,7 +356,7 @@ Codex's local profile can exclude a skill by path or name in `[[skills.config]]`
 If a selected plugin skill changes or is disabled before launch, prepare the call again.
 
 **Plugin state is local to the engine profile.** Run `oah capabilities show --engine claude` or
-`oah capabilities show --engine codex` in the project with the Python source CLI. The output lists
+`oah capabilities show --engine codex` in the project with the native `oah` CLI. The output lists
 installation and enablement evidence. A Codex candidate needs an enabled configuration entry and a single
 identifiable local version. The opt-in `[skills] codex_plugin_cache` setting still exposes cached copies
 for inspection. Installation, selection and runtime use are separate observations. Supported Claude
@@ -410,7 +409,7 @@ project license list for a project copy and OAH's default list for a user copy. 
 the license and the review gate. The check is read-only,
 including the review store. Use Desktop to review and confirm an update you want to apply.
 
-The Python source CLI's `oah skills update --check` checks the toolkit cache and reports MCP template notices.
+`oah skills update --check` checks the toolkit cache and reports MCP template notices.
 With `--project` or `--global`, it checks copies installed from the toolkit catalog in that scope.
 
 Choose **Remove…** to see the folder and the agents it serves. **Remove for all agents** moves the shared

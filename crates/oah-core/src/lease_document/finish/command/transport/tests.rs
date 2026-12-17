@@ -1088,3 +1088,29 @@ fn missing_delivery_refuses_and_later_whole_inline_delivery_passes_with_transpor
         })
     );
 }
+
+#[test]
+fn unverified_windows_retained_check_fails_closed_natively_in_both_paths() {
+    let check = retained::AcknowledgedCheck::Unverified(retained::WINDOWS_RETAINED_UNVERIFIED);
+    let origin = origin_check_for_acknowledged(check).expect("unverified must not pass");
+    assert!(origin.state == CheckState::Unknown);
+    assert_eq!(origin.why, retained::WINDOWS_RETAINED_UNVERIFIED);
+
+    let recheck = recheck_acknowledged_outcome(
+        "task",
+        "run r1 of task task",
+        retained::AcknowledgedCheck::Unverified(retained::WINDOWS_RETAINED_UNVERIFIED),
+    )
+    .expect_err("recheck must refuse unverified retained acknowledgments");
+    match &recheck {
+        FinishCommandError::Lease(err) => {
+            assert_eq!(err.code(), TRANSPORT_HISTORY_UNKNOWN);
+            assert!(
+                err.message()
+                    .contains(retained::WINDOWS_RETAINED_UNVERIFIED)
+            );
+            assert!(!err.message().contains("OPEN_AGENT_HARNESS_PYTHON"));
+        }
+        other => panic!("expected native Lease refusal, got {other:?}"),
+    }
+}

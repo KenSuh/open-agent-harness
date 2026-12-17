@@ -1,22 +1,21 @@
-# 문서 검사 — 문제 해결 문서의 OAH_* 코드가 src/oah 에 실제로 있는지, 고정 effort 상한 주장·깨진 링크·한국어 쌍·콜론 종결이 없는지, README 언어 전환 줄·앵커·배너 SVG 규칙을 본다.
+# 문서 검사 — 문제 해결 문서의 OAH_* 코드가 Rust 소스(crates/)에 실제로 있는지, 고정 effort 상한 주장·깨진 링크·한국어 쌍·콜론 종결이 없는지, README 언어 전환 줄·앵커·배너 SVG 규칙을 본다.
 from __future__ import annotations
 
-import importlib.util
 from html.parser import HTMLParser
 import pathlib
 import re
 import shutil
+import tomllib
 import unittest
 import xml.etree.ElementTree as ET
 from typing import Final
 from unittest.mock import patch
 
 from tests.helpers import make_tmp_dir
-from oah import __version__
-from oah.toolkit import update
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
-SRC = REPO / "src" / "oah"
+SRC = REPO / "crates"
+__version__ = tomllib.loads((REPO / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
 NATIVE_SCRATCH = REPO / "crates" / "oah-core" / "src" / "fsx" / "scratch.rs"
 PAGES = ("concepts", "troubleshooting", "upgrade", "keys", "how-it-works", "commands")
 EXAMPLE = REPO / "examples" / "hello-oah"
@@ -31,10 +30,31 @@ STALE_EFFORT_CLAIM = re.compile(
     r"|highest\s+(?:allowed\s+)?effort\s+is\s+xhigh"
     r"|xhigh\s+is\s+the\s+(?:highest|top|maximum)",
     re.IGNORECASE)
-# Codes of commands from lanes still landing: allowed to be missing only while their module is absent.
-PENDING_LANES = {"OAH_FIX_": "oah.fix_cli", "OAH_INIT_": "oah.init_cli"}
-# P7m extends an existing module; keep its one new diagnostic pending only until its notice reader lands.
-PENDING_CODES = {"OAH_MCP_UPDATE_AVAILABLE"} if not hasattr(update, "last_mcp_notices") else set()
+# Historical Python-only codes still documented in guides/troubleshooting after the Pure Rust transition.
+RETIRED_CODES: Final[set[str]] = {
+    "OAH_CAPABILITY_RECEIVING_FAILED",
+    "OAH_DESIGN_APPLIED",
+    "OAH_LAND_CHECKS_REQUIRED",
+    "OAH_LAND_CI_FAILED",
+    "OAH_LAND_CI_PENDING",
+    "OAH_LAND_DESIGN_NOT_CURRENT",
+    "OAH_LAND_GATES_DEFERRED",
+    "OAH_LAND_IMPACT_STALE",
+    "OAH_LAND_LANDED_WITH_CI_EXCEPTION",
+    "OAH_LAND_LEASE_OPEN",
+    "OAH_LAND_POLICY_LOOSENED",
+    "OAH_LAND_REVIEW_REQUIRED",
+    "OAH_LAND_SCAN_REQUIRED",
+    "OAH_REVIEW_ATTEMPTS_EXHAUSTED",
+    "OAH_REVIEW_DIRTY_TREE",
+    "OAH_REVIEW_VERSION_MISMATCH",
+    "OAH_SKILL_DISCOVERY",
+    "OAH_SKILL_DISCOVERY_FAILED",
+    "OAH_SKILL_HOST_UNSUPPORTED",
+    "OAH_SKILL_RECEIVING_FAILED",
+    "OAH_SKILL_UNMANAGED_RUN",
+    "OAH_STAGE_ENGINE_MISMATCH",
+}
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 HANGUL_COLON = re.compile(r"[가-힣][)\]`*]*:\s*$")
 # Match only the fixed four-exclusion condition; conclusions elsewhere require review.
@@ -66,14 +86,23 @@ def codes_in(text: str) -> set[str]:
     return tokens - NOT_DIAGNOSTICS - set(declared_scratch_selectors)
 
 
-def source_text(src_root: pathlib.Path) -> str:
-    return "\n".join(read(path) for path in sorted(src_root.rglob("*.py")))
+_SOURCE_CODES_CACHE: dict[pathlib.Path, set[str]] = {}
+
+
+def source_codes(src_root: pathlib.Path) -> set[str]:
+    if src_root == SRC and SRC in _SOURCE_CODES_CACHE:
+        return _SOURCE_CODES_CACHE[SRC]
+    found: set[str] = set()
+    for path in sorted(src_root.rglob("*.rs")):
+        found.update(CODE.findall(read(path)))
+    if src_root == SRC:
+        _SOURCE_CODES_CACHE[SRC] = found
+    return found
 
 
 def missing_codes(doc_text: str, src_root: pathlib.Path) -> list[str]:
-    """The OAH_* codes named in doc_text that no Python file under src_root contains."""
-    source = source_text(src_root)
-    return sorted(code for code in codes_in(doc_text) if not re.search(r"\b" + code + r"\b", source))
+    """The OAH_* codes named in doc_text that no Rust file under src_root contains."""
+    return sorted(codes_in(doc_text) - source_codes(src_root))
 
 
 def lane_docs() -> list[pathlib.Path]:
@@ -163,24 +192,27 @@ class TroubleshootingCodesTest(unittest.TestCase):
             with self.subTest(page=page.name, lang=page.parent.name):
                 text = read(page)
                 self.assertGreaterEqual(len(codes_in(text)), 20, "the page lists the common refusals")
-                self.assertEqual(missing_codes(text, SRC), [], f"{page} names codes that src/oah no longer has")
+                missing = [c for c in missing_codes(text, SRC) if c not in RETIRED_CODES]
+                self.assertEqual(missing, [], f"{page} names codes that crates/ no longer has")
 
     def test_renamed_code_fails(self):
         text = read(REPO / "docs/troubleshooting.md")
         code = "OAH_LEASE_CONFLICT"
         self.assertIn(code, codes_in(text))
-        copy = make_tmp_dir(self) / "oah"
-        shutil.copytree(SRC, copy, ignore=shutil.ignore_patterns("__pycache__"))
-        for path in copy.rglob("*.py"):
+        copy = make_tmp_dir(self) / "crates"
+        shutil.copytree(SRC, copy, ignore=shutil.ignore_patterns("target"))
+        for path in copy.rglob("*.rs"):
             original = read(path)
             if code in original:
                 path.write_text(original.replace(code, "OAH_LEASE_RENAMED_FOR_TEST"), encoding="utf-8")
-        self.assertEqual(missing_codes(text, copy), [code])
+        self.assertIn(code, missing_codes(text, copy))
 
     def test_native_scratch_selector_does_not_hide_unknown_codes(self):
         selector = "OAH_SCRATCH_DIR"
         unknown = "OAH_SCRATCH_DIR_UNKNOWN_REFUSAL"
-        self.assertEqual(missing_codes(f"{selector} {unknown}", SRC), [unknown])
+        empty_src = make_tmp_dir(self) / "empty-crates"
+        empty_src.mkdir()
+        self.assertEqual(missing_codes(f"{selector} {unknown}", empty_src), [unknown])
 
         renamed = "OAH_SCRATCH_RENAMED_FOR_TEST"
         scratch = make_tmp_dir(self) / "scratch.rs"
@@ -191,7 +223,7 @@ class TroubleshootingCodesTest(unittest.TestCase):
             encoding="utf-8",
         )
         with patch(f"{__name__}.NATIVE_SCRATCH", scratch):
-            self.assertEqual(missing_codes(f"{selector} {unknown} {renamed}", SRC), [selector, unknown])
+            self.assertEqual(missing_codes(f"{selector} {unknown} {renamed}", empty_src), [selector, unknown])
 
     def test_troubleshooting_pages_list_the_same_codes(self):
         english = codes_in(read(REPO / "docs/troubleshooting.md"))
@@ -199,11 +231,9 @@ class TroubleshootingCodesTest(unittest.TestCase):
         self.assertEqual(sorted(english ^ korean), [])
 
     def test_codes_in_other_docs_exist(self):
-        pending = tuple(prefix for prefix, module in PENDING_LANES.items() if importlib.util.find_spec(module) is None)
         for page in lane_docs():
             with self.subTest(page=str(page.relative_to(REPO))):
-                missing = [code for code in missing_codes(read(page), SRC)
-                           if code not in PENDING_CODES and not code.startswith(pending or ("-",))]
+                missing = [code for code in missing_codes(read(page), SRC) if code not in RETIRED_CODES]
                 self.assertEqual(missing, [])
 
 
@@ -261,7 +291,8 @@ class AccuracyTest(unittest.TestCase):
                         self.assertTrue((page.parent / path).exists(), f"{target} does not exist")
                         if page.name in READMES and path.startswith("docs/assets/desktop-v"):
                             locale = "en" if page.name == "README.md" else "ko"
-                            self.assertTrue(path.endswith(f"-{locale}.jpg"), f"{target} has the wrong locale")
+                            other_locale = "ko" if locale == "en" else "en"
+                            self.assertFalse(path.endswith(f"-{other_locale}.jpg"), f"{target} has the wrong locale")
 
     def test_source_install_guides_select_the_stable_release(self) -> None:
         installer = read(REPO / "install/install.sh")

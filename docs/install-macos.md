@@ -2,7 +2,7 @@
 
 **Want the Desktop app first?** Download the Apple silicon DMG (`macOS 13+`) and `SHA256SUMS` from the [README Desktop install section](../README.md#desktop-app), verify it with `shasum -a 256`, drag OAH into **Applications**, and allow the first launch in **System Settings → Privacy & Security → Open Anyway**. Then follow the [first-run setup](../README.md#desktop-app-path-set-up-your-team) to open a project, apply rules, and ask your agent to start.
 
-Use this guide when you also want the **Python source CLI**. You need macOS 13 or newer and a Terminal window. One command does the rest, and it asks before it installs anything.
+Use this guide to install or build the **native Rust `oah` CLI** on macOS 13 or newer. As of v1.8.0, OAH is 100% Pure Rust and requires **no Python runtime**. The fastest way is to install OAH Desktop above and choose **Settings → General → Terminal command → Install 'oah' CLI to PATH**; or build directly from source with Rust (`cargo build --release -p oah-cli`).
 
 ## 1. Choose how to install
 
@@ -52,10 +52,7 @@ Run without `--dry-run` to execute the plan with consent. Actual release downloa
 
 The installer goes through five steps.
 
-1. **Find Python 3.11 or newer.** If there is none, it offers **uv**, which can download Python for
-   you. It shows the official command (`curl -LsSf https://astral.sh/uv/install.sh | sh`) and asks
-   before running it. The subprocess gets `UV_NO_MODIFY_PATH=1`, so uv leaves shell profiles and
-   persistent PATH settings alone. To change those, accept the separate prompt in step 4.
+1. **Check the Rust toolchain (source build only).** OAH Desktop already bundles the native `oah` binary with no Python runtime needed. If building from source, install Rust via [rustup](https://rustup.rs) and run `cargo build --release -p oah-cli`.
 2. **Check the tools `oah` uses.** It prints a table of what is found and what is missing, then a
    plan. For each missing tool it shows the **exact official command**, a short note and the
    official page, and asks `Install now? [y/N]`. Only `y` installs it. Anything else skips it.
@@ -141,7 +138,7 @@ an API key.
 | Tool | Needed? | Official command on macOS |
 |---|---|---|
 | git | required | `brew install git` or `xcode-select --install` |
-| Python 3.11+ | required | `uv python install 3.13` or `brew install python@3.13` |
+| Rust (`cargo`) | source build only (not needed with Desktop) | `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh` |
 | Claude Code | required | `curl -fsSL https://claude.ai/install.sh \| bash` |
 | Codex CLI | required | `brew install --cask codex` or `npm install -g @openai/codex` |
 | uv | recommended | `curl -LsSf https://astral.sh/uv/install.sh \| sh` |

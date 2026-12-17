@@ -1,6 +1,5 @@
 // oah 명령줄 진입점: clap 으로 인자를 읽어 --version, doctor, sections, rules, project-tools, skills, status, 옛 hook 답을 핵심 작업에 넘기고 종료 코드를 정한다.
 mod cmd;
-mod source_compat;
 mod wait;
 mod worker_run;
 
@@ -138,9 +137,6 @@ fn main() -> ExitCode {
         return status;
     }
     if let Some(status) = worker_run::dispatch(&args[1..], entered) {
-        return status;
-    }
-    if let Some(status) = source_compat::dispatch(&args[1..]) {
         return status;
     }
     if let Some(status) = cmd::call::help(&args[1..]) {

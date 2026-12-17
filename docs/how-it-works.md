@@ -8,7 +8,7 @@ use git and pull requests and want production-grade review discipline on their o
 first of all for people dissatisfied with AI coding results or setting up their first harness. The released
 version still expects familiarity with git and pull requests.
 
-It runs on Python 3.11+ with the standard library only, natively on macOS and Windows, without WSL.
+It is a native Pure Rust binary (`oah-core` + `oah-cli` + OAH Desktop) with no Python runtime dependency, running natively on macOS, Linux (CLI), and Windows without WSL.
 It drives Claude Code and Codex and keeps their work records; you install and sign in to those engines yourself.
 
 ## How the parts fit
@@ -76,7 +76,7 @@ The difficulty and model-selection features described above ship in v0.3.0. v0.4
 design sources and skills, all behind their own switch ([Design sources](design-sources.md#optional-judgements),
 [Jev in these steps](skills-and-capabilities.md#jev-in-these-steps)), and pauses Jev after repeated outages
 ([Jev judges difficulty](concepts.md#jev-judges-difficulty)). Start or resume a project design conversation in
-your chosen agent with the Python source CLI. [Guided design walkthrough](skills-and-capabilities.md#guided-design)
+your chosen agent with the native `oah` CLI. [Guided design walkthrough](skills-and-capabilities.md#guided-design)
 
 ## Strengths
 
@@ -208,8 +208,8 @@ refusal.
 
 | | Requirement | Needed for |
 |---|---|---|
-| OS | **macOS 13+** or **Windows 11**, natively; no WSL. Windows 10 22H2 is best effort. Linux is not yet supported. | everything |
-| Runtime | **Python 3.11+**. No third-party Python packages at runtime. | everything |
+| OS | **macOS 13+** or **Windows 11** natively (no WSL) for Desktop + CLI, plus **Linux** for the native Rust CLI (`oah impact`, leases, rules, gates, wiki). Windows 10 22H2 is best effort. | everything |
+| Runtime | **Pure Rust native binary**. No Python runtime required. | everything |
 | Version control | **git**, and a remote such as a GitHub repository | everything |
 | Engines | **Claude Code** and **Codex CLI**, installed and signed in by you | implementation, review and correction |
 | Gates | **unlazy**, which needs **Node.js** | gates and the Stop hook |
@@ -244,17 +244,16 @@ the way of your work or of a newer model, the project treats that as a design pr
 
 ## Development
 
-Run the tests with Python 3.11, and again with the newest Python you have. Point `TMPDIR` at the git-ignored
-`.tmp/` folder so every test write stays inside the checkout. Create the folder first: Python ignores a
-`TMPDIR` that does not exist.
+Run the Rust checks, UI tests, and repository docs/privacy tests before opening a pull request:
 
 ```sh
-mkdir -p .tmp/test-tmp
-TMPDIR="$PWD/.tmp/test-tmp" python3.11 -m unittest discover -s tests -t .
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --exclude oah-desktop -- -D warnings
+cargo test --workspace --exclude oah-desktop
+python3 -m unittest tests/test_docs.py tests/test_privacy_scan.py
 ```
 
-- **CI** runs the tests on macOS and Windows for every pull request to `main`. Pull requests that change only
-  documentation skip the tests.
+- **CI** runs Rust formatting, Clippy, workspace tests, Desktop UI checks, and docs/privacy checks on pull requests to `main`.
 - **Secret scan.** A separate workflow runs gitleaks over the full history and the privacy scan on every pull
   request and every push, documentation included. Any finding fails it.
 - **Before every push**, run the privacy scan with gitleaks required. It must print `PRIVACY_SCAN_CLEAN`:

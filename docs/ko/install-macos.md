@@ -2,7 +2,7 @@
 
 **데스크톱 앱부터 설치하려면** [README 데스크톱 설치 안내](../../README.ko.md#데스크톱-앱)에서 Apple Silicon용 DMG(`macOS 13+`)와 `SHA256SUMS`를 받아 `shasum -a 256`으로 검증한 뒤 **응용 프로그램** 폴더로 옮겨 실행하세요. 처음 실행이 막히면 **시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기**에서 허용한 다음 [처음 실행하기](../../README.ko.md#데스크톱-앱-경로-팀-구성하기)를 따라 프로젝트를 열고 에이전트에게 요청하면 됩니다.
 
-아래 안내는 **Python 소스 CLI**를 함께 설치할 때 사용합니다. macOS 13 이상과 터미널 창만 있으면 된다. 명령 하나가 나머지를 진행하고 무엇이든 설치하기 전에 먼저 묻는다.
+아래 안내는 macOS 13 이상에서 **네이티브 Rust `oah` CLI**를 설치하거나 소스에서 빌드할 때 사용한다. v1.8.0부터 OAH는 100% Pure Rust이며 **Python 런타임이 필요 없다**. 가장 빠른 방법은 위 OAH 데스크톱을 설치한 뒤 **설정 → 일반 → 터미널 명령 → 'oah' CLI를 PATH에 설치**를 고르는 것이며, 소스에서 직접 빌드(`cargo build --release -p oah-cli`)할 수도 있다.
 
 ## 1. 설치 방법 고르기
 
@@ -51,10 +51,7 @@ bash install/install.sh
 
 설치는 다섯 단계로 진행된다.
 
-1. **Python 3.11 이상을 찾는다.** 없으면 **uv**를 권한다. uv는 Python을 대신 내려받아 준다. 설치
-   프로그램은 공식 명령(`curl -LsSf https://astral.sh/uv/install.sh | sh`)을 보여 주고 실행하기 전에
-   묻는다. 하위 프로세스에 `UV_NO_MODIFY_PATH=1`을 주므로 uv는 셸 프로필이나 영구 PATH 설정을 고치지
-   않는다. 이를 바꾸려면 4단계의 별도 질문에 동의한다.
+1. **Rust 툴체인 확인(소스 빌드 시에만).** OAH 데스크톱은 Python 런타임 없이 바로 동작하는 네이티브 `oah` 바이너리를 함께 싣고 있다. 소스에서 직접 빌드하려면 [rustup](https://rustup.rs)으로 Rust를 설치한 뒤 `cargo build --release -p oah-cli`를 실행한다.
 2. **`oah`가 쓰는 도구를 확인한다.** 찾은 도구와 없는 도구를 표로 보여 주고 설치 계획을 이어서 보여 준다.
    빠진 도구마다 **공식 설치 명령을 그대로** 보여 준다. 짧은 안내와 공식 페이지도 함께 보여 주고
    `Install now? [y/N]`라고 묻는다. `y`를 입력해야만 설치하고 다른 답은 건너뛴다. 비밀번호가 필요한
@@ -140,7 +137,7 @@ Claude Code를 쓰려면 Pro, Max, Team, Enterprise 또는 Console 계정이 있
 | 도구 | 필요 여부 | macOS 공식 명령 |
 |---|---|---|
 | git | 필수 | `brew install git` 또는 `xcode-select --install` |
-| Python 3.11+ | 필수 | `uv python install 3.13` 또는 `brew install python@3.13` |
+| Rust (`cargo`) | 소스 빌드 전용(데스크톱 사용 시 불필요) | `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh` |
 | Claude Code | 필수 | `curl -fsSL https://claude.ai/install.sh \| bash` |
 | Codex CLI | 필수 | `brew install --cask codex` 또는 `npm install -g @openai/codex` |
 | uv | 권장 | `curl -LsSf https://astral.sh/uv/install.sh \| sh` |

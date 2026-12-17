@@ -103,11 +103,11 @@ const GUIDE_TITLE: &str = "How this wiki works";
 const SETUP_VERSION: &str = "oah-wiki-setup/v1";
 
 // The source CLI's templates, so both write the same wiki.
-const INDEX_MD: &str = include_str!("../../../../src/oah/templates/wiki/index.md");
-const LOG_MD: &str = include_str!("../../../../src/oah/templates/wiki/log.md");
-const GUIDE_MD: &str = include_str!("../../../../src/oah/templates/wiki/guide.md");
-const NOTE_MD: &str = include_str!("../../../../src/oah/templates/wiki/note.md");
-const DECISION_MD: &str = include_str!("../../../../src/oah/templates/wiki/decision.md");
+const INDEX_MD: &str = include_str!("../../templates/wiki/index.md");
+const LOG_MD: &str = include_str!("../../templates/wiki/log.md");
+const GUIDE_MD: &str = include_str!("../../templates/wiki/guide.md");
+const NOTE_MD: &str = include_str!("../../templates/wiki/note.md");
+const DECISION_MD: &str = include_str!("../../templates/wiki/decision.md");
 
 /// A refusal or a file-system problem. Every path in it is relative to the project.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

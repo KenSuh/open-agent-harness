@@ -109,9 +109,9 @@ fn native_call_help_is_discoverable_without_python_or_state() {
         .env("OPEN_AGENT_HARNESS_PYTHON", fixture.path().join("python3"))
         .args(["call", "--help"])
         .output()
-        .expect("run oah compatibility help");
-    assert_eq!(out.status.code(), Some(69), "{out:?}");
-    assert!(out.stderr.starts_with(b"OAH_SOURCE_PYTHON_INVALID:"));
+        .expect("run oah native help");
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
     assert_eq!(fixture.path().read_dir().unwrap().count(), 0);
 }
 

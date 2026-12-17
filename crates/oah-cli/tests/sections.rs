@@ -299,30 +299,9 @@ fn rules_check_writes_nothing_and_rules_sync_makes_it_clean() {
 }
 
 #[test]
-fn source_and_native_korean_blocks_are_checked_by_both_clis() {
+fn native_korean_blocks_sync_and_check_cleanly() {
     let machine = Machine::new();
     let work = machine.work();
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src");
-    let python3 = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-        .map(|folder| folder.join("python3"))
-        .find(|path| path.is_file())
-        .expect("Python 3.11+ is on PATH for source CLI conformance");
-    let python = |args: &[&str]| {
-        Command::new(&python3)
-            .args(["-B", "-m", "oah", "rules"])
-            .args(args)
-            .env_clear()
-            .env("PYTHONPATH", &source)
-            .env("PATH", machine.root.join("bin"))
-            .env("HOME", machine.root.join("home"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CEILING_DIRECTORIES", &machine.root)
-            .current_dir(&work)
-            .output()
-            .unwrap_or_else(|error| {
-                panic!("Python 3.11+ is needed for source CLI conformance: {error}")
-            })
-    };
     let checked = |run: Output| {
         assert!(
             run.status.success(),
@@ -342,21 +321,24 @@ fn source_and_native_korean_blocks_are_checked_by_both_clis() {
     );
     fs::create_dir(work.join(".oah")).unwrap();
     fs::write(work.join(".oah/rules.local.md"), "팀 규칙을 보존한다.\n").unwrap();
-    checked(python(&["sync", "--lang", "ko"]));
+    checked(machine.oah(&["rules", "sync", "--lang", "ko"]));
     checked(machine.oah(&["rules", "check"]));
     fs::write(
         work.join("AGENTS.md"),
         "<!-- OAH:RULES:BEGIN v1 -->\n<!-- oah rules lang=ko; seed -->\n<!-- OAH:RULES:END -->\n",
     )
     .unwrap();
-    fs::write(work.join(".oah/config.toml"),
-        "[sections]\norder = ['plan', 'verify', 'build']\n[sections.plan]\nskills = ['plan-skill']\n[sections.verify]\nlabel = '검증 | 검토'\nindependent_of = ['build']\n[stages]\nplan = 'codex'\nverify = 'gemini'\n").unwrap();
+    fs::write(
+        work.join(".oah/config.toml"),
+        "[sections]\norder = ['plan', 'verify', 'build']\n[sections.plan]\nskills = ['plan-skill']\n[sections.verify]\nlabel = '검증 | 검토'\nindependent_of = ['build']\n[stages]\nplan = 'codex'\nverify = 'gemini'\n",
+    )
+    .unwrap();
     checked(machine.oah(&["rules", "sync", "--json"]));
-    checked(python(&["check"]));
+    checked(machine.oah(&["rules", "check"]));
     let path = work.join("AGENTS.md");
     let native = fs::read_to_string(&path).unwrap();
+    assert!(native.contains("팀 규칙을 보존한다."));
     fs::write(&path, native.replacen("Gemini CLI", "Codex", 1)).unwrap();
-    assert_eq!(python(&["check"]).status.code(), Some(1));
     assert_eq!(machine.oah(&["rules", "check"]).status.code(), Some(1));
 }
 

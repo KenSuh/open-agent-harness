@@ -15,8 +15,8 @@ use super::{Wiki, WikiError, fsx_error, lint, os_error, posix};
 use crate::fsx;
 use crate::intent::{python_repr, python_space};
 
-const NOTE: &str = include_str!("../../../../src/oah/templates/wiki/note.md");
-const DECISION: &str = include_str!("../../../../src/oah/templates/wiki/decision.md");
+const NOTE: &str = include_str!("../../templates/wiki/note.md");
+const DECISION: &str = include_str!("../../templates/wiki/decision.md");
 static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}_.-]+").unwrap());
 static HYPHENS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-{2,}").unwrap());
 

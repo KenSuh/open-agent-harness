@@ -4,6 +4,12 @@
 
 [README and current downloads](../README.md) · [Full release index on GitHub Releases](https://github.com/KenSuh/open-agent-harness/releases)
 
+## Native CLI expansion and Desktop tools in v1.7.15
+
+- The bundled Rust CLI expanded native coverage across project initialization, design tasks, leases and finish, and skill and source management.
+- On macOS and Windows, OAH Desktop handled Wiki indexing, Impact Map, and device-level Jev settings in native code.
+- Install the bundled `oah` command to `PATH` from **Settings → General**, manage project-specific tools in **Project Settings**, and check for Desktop updates from **Settings → General** (with Windows checks for a running `oah.exe`). [Full v1.7.15 release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.15)
+
 ## Bundled CLI setup and Project Settings in v1.7.14
 
 - Install the bundled `oah` command from **Settings → General** on macOS and Windows. Open a new terminal to use it.
