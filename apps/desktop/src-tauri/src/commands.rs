@@ -14,6 +14,7 @@ pub mod bridge;
 pub(crate) mod cli_path;
 pub(crate) mod discovery;
 pub(crate) mod graph;
+pub mod supervisor;
 pub mod wiki;
 
 use std::path::Path;

@@ -1,0 +1,473 @@
+/* 한국어: Supervisor 실시간 화면 스타일 — 데몬 상태 필, 반응형 워커 테이블, 워치독 알림 피드, 점검 드로어, 종료 확인 대화상자. */
+
+.sup {
+  display: grid;
+  gap: 20px;
+}
+
+/* ── Daemon header bar ── */
+.sup-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  padding: 14px 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.sup-head-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  min-width: 0;
+}
+
+.sup-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 11px;
+  border-radius: 99px;
+  font-size: 13px;
+  font-weight: 650;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.sup-pill::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.sup-pill[data-state="running"] {
+  border-color: var(--good);
+  color: var(--good);
+}
+
+.sup-pill[data-state="running"]::before {
+  background: var(--good);
+}
+
+.sup-pill[data-state="stopped"] {
+  border-color: var(--border);
+  color: var(--muted);
+}
+
+.sup-pill[data-state="disabled"] {
+  border-color: var(--danger);
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.sup-pill[data-state="disabled"]::before {
+  background: var(--danger);
+}
+
+.sup-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.sup-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sup-btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.sup-btn-danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.sup-btn-danger:hover:not(:disabled) {
+  background: var(--danger-bg);
+}
+
+/* ── Disabled / error banners ── */
+.sup-banner {
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  font-size: 13.5px;
+}
+
+.sup-banner[data-tone="error"] {
+  border-color: var(--danger);
+  background: var(--danger-bg);
+}
+
+.sup-banner p {
+  margin: 4px 0 0;
+}
+
+/* ── Sections ── */
+.sup-section {
+  display: grid;
+  gap: 10px;
+}
+
+.sup-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.sup-section-head h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.sup-count {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+/* ── Workers responsive table ── */
+.sup-table-wrap {
+  overflow: auto;
+  max-inline-size: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  container-type: inline-size;
+}
+
+.sup-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 13.5px;
+  text-align: left;
+}
+
+.sup-table caption {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.sup-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  background: var(--bg);
+}
+
+.sup-table th,
+.sup-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.sup-table thead th {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.sup-table tbody tr:last-child th,
+.sup-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.sup-table tbody th {
+  font-weight: 600;
+  background: var(--surface);
+}
+
+.sup-worker-cell {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sup-worker-task {
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.sup-worker-id {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.sup-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 99px;
+  font-size: 12px;
+  font-weight: 620;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  white-space: nowrap;
+}
+
+.sup-badge[data-tone="good"] {
+  border-color: var(--good);
+  color: var(--good);
+}
+
+.sup-badge[data-tone="warn"] {
+  background: var(--warn-bg);
+  border-color: var(--border);
+}
+
+.sup-badge[data-tone="danger"] {
+  background: var(--danger-bg);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.sup-badge[data-tone="muted"] {
+  color: var(--muted);
+}
+
+.sup-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+@container (width < 680px) {
+  .sup-table,
+  .sup-table thead,
+  .sup-table tbody,
+  .sup-table tr,
+  .sup-table th,
+  .sup-table td {
+    display: block;
+  }
+
+  .sup-table thead {
+    display: none;
+  }
+
+  .sup-table tbody tr {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .sup-table tbody th,
+  .sup-table tbody td {
+    padding: 4px 0;
+    border-bottom: 0;
+  }
+
+  .sup-table tbody td[data-label]::before {
+    content: attr(data-label) ": ";
+    font-weight: 600;
+    color: var(--muted);
+  }
+}
+
+/* ── Live Watchdog alerts feed ── */
+.sup-alerts {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sup-alert {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.sup-alert[data-severity="warn"] {
+  border-left: 3px solid var(--muted);
+  background: var(--warn-bg);
+}
+
+.sup-alert[data-severity="error"],
+.sup-alert[data-severity="critical"] {
+  border-left: 3px solid var(--danger);
+  background: var(--danger-bg);
+}
+
+.sup-alert[data-acked="true"] {
+  opacity: 0.72;
+}
+
+.sup-alert-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.sup-alert-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.sup-alert-summary {
+  margin: 0;
+  font-size: 13.5px;
+}
+
+.sup-alert-action {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.sup-alert-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ── Worker inspect drawer ── */
+.sup-drawer {
+  display: grid;
+  gap: 14px;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.sup-drawer-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.sup-drawer-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.sup-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 14px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.sup-facts dt {
+  color: var(--muted);
+}
+
+.sup-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.sup-tail {
+  margin: 0;
+  max-height: 240px;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.sup-tail-stderr {
+  color: var(--danger);
+}
+
+/* ── Native modal confirmation dialog ── */
+.sup-dialog {
+  max-width: 460px;
+  width: calc(100% - 32px);
+  padding: 18px 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.sup-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+.sup-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.sup-dialog h1 {
+  margin: 0 0 8px;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.sup-dialog p {
+  margin: 0 0 14px;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+
+.sup-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.sup-empty {
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  color: var(--muted);
+  font-size: 13.5px;
+}

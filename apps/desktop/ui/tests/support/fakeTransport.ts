@@ -65,6 +65,7 @@ import type { JevAction, JevActionReq, JevDeviceInput, JevDeviceReply, JevReply,
 import type { GraphOpenReq, ScanChanged, Transport } from "../../src/transport/types";
 import type { OpenRecentReq, ProjectActivityReq, RecentProjectDto } from "../../src/projectActivity";
 import type { GithubTrendingDto, GithubTrendingReq, PluginApplyReq, PluginListDto } from "../../src/pluginContract";
+import type { SupervisorEvent, SupervisorStatusDto } from "../../src/supervisorContract";
 import appInfo from "../../../../../crates/oah-core/tests/dto_samples/app/app_info.json";
 import settings from "../../../../../crates/oah-core/tests/dto_samples/app/settings.json";
 import project from "../../../../../crates/oah-core/tests/dto_samples/project/git_legacy.json";
@@ -393,6 +394,10 @@ export interface FakeTransport extends Transport {
   trendingRequests: GithubTrendingReq[];
   /** Every repository `open_github_repository` was asked to open, in order. */
   openedRepositories: string[];
+  /** Current Supervisor status returned by `supervisorStatus` without an override. */
+  supervisorState: SupervisorStatusDto;
+  emitSupervisorEvent(event: SupervisorEvent): void;
+  emitSupervisorChanged(): void;
 }
 
 /** An empty but successful plugin read: the agent answered and reports no plugins. */
@@ -490,6 +495,8 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
   let scanSink: ((change: ScanChanged) => void) | null = null;
   let probeSink: ((event: TaskEvent<AgentStatusDto[]>) => void) | null = null;
   let agentsSink: ((change: AgentsChangedDto) => void) | null = null;
+  const supervisorEventSinks = new Set<(event: SupervisorEvent) => void>();
+  const supervisorChangedSinks = new Set<() => void>();
   const reviewSinks: Array<(event: TaskEvent<ReviewResultDto>) => void> = [];
   const discoverySinks: Array<(event: TaskEvent<SkillCandidatesDto>) => void> = [];
   // What the destinations probe reads, like core: the reviews that finished and the project that is open.
@@ -971,6 +978,68 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
     },
     emitNotice: (notice) => noticeSink?.(notice),
     emitScan: (change) => scanSink?.(change),
+    supervisorState: {
+      state: "stopped",
+      disabled_code: null,
+      disabled_reason: null,
+      auto_start: true,
+      idle_shutdown_secs: 1800,
+      daemon: null,
+      workers: [],
+      recent_alerts: [],
+    },
+    async supervisorStatus(req) {
+      fake.calls.push("supervisor_status");
+      return fake.override.supervisorStatus ? fake.override.supervisorStatus(req) : fake.supervisorState;
+    },
+    async supervisorEvents(req) {
+      fake.calls.push("supervisor_events");
+      return fake.override.supervisorEvents
+        ? fake.override.supervisorEvents(req)
+        : { next_seq: req?.since_seq ?? 0, timed_out: false, events: [] };
+    },
+    async supervisorInspectWorker(req) {
+      fake.calls.push(`supervisor_inspect_worker:${req.worker_id}`);
+      if (fake.override.supervisorInspectWorker) return fake.override.supervisorInspectWorker(req);
+      throw { code: "OAH_SUP_WORKER_NOT_FOUND", message: `Unknown worker ${req.worker_id}`, hint: null };
+    },
+    async supervisorKillWorker(req) {
+      fake.calls.push(`supervisor_kill_worker:${req.worker_id}`);
+      if (fake.override.supervisorKillWorker) return fake.override.supervisorKillWorker(req);
+      throw { code: "OAH_SUP_WORKER_NOT_FOUND", message: `Unknown worker ${req.worker_id}`, hint: null };
+    },
+    async supervisorAckAlert(req) {
+      fake.calls.push(`supervisor_ack_alert:${req.seq}`);
+      return fake.override.supervisorAckAlert ? fake.override.supervisorAckAlert(req) : { seq: req.seq, acked: true };
+    },
+    async supervisorStart() {
+      fake.calls.push("supervisor_start");
+      return fake.override.supervisorStart ? fake.override.supervisorStart() : fake.supervisorState;
+    },
+    async supervisorStop(req) {
+      fake.calls.push("supervisor_stop");
+      return fake.override.supervisorStop
+        ? fake.override.supervisorStop(req)
+        : { stopped: true, draining: false, active_workers: 0 };
+    },
+    async onSupervisorEvent(handler) {
+      supervisorEventSinks.add(handler);
+      return () => {
+        supervisorEventSinks.delete(handler);
+      };
+    },
+    async onSupervisorChanged(handler) {
+      supervisorChangedSinks.add(handler);
+      return () => {
+        supervisorChangedSinks.delete(handler);
+      };
+    },
+    emitSupervisorEvent: (event) => {
+      for (const sink of supervisorEventSinks) sink(event);
+    },
+    emitSupervisorChanged: () => {
+      for (const sink of supervisorChangedSinks) sink();
+    },
   };
   return fake;
 }
