@@ -3,7 +3,10 @@ use std::fmt::Write;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde_json::{Value, json};
 
-use super::{Offer, Request, admission::Checked};
+use super::{
+    Offer, Request,
+    admission::{Authority, Checked},
+};
 use crate::init::INTENT_FOOTER;
 use crate::review::json::{canonical, sha256_hex};
 use crate::skills::selection::Selection;
@@ -40,17 +43,17 @@ pub(super) fn canary(run: &str) -> String {
     )
 }
 
-pub(super) fn identities(checked: &Checked, message_hash: &str) -> Value {
+pub(super) fn identities(task: &Value, target: &Value, message_hash: &str) -> Value {
     let budget = budget_profile();
     let prep = digest(&json!({
-        "operation": "dispatch", "task": checked.identity, "design": null,
-        "target": checked.target, "budget_profile": budget, "bundle": null,
+        "operation": "dispatch", "task": task, "design": null,
+        "target": target, "budget_profile": budget, "bundle": null,
     }));
     let pack = digest(
         &json!({"prep_id": prep, "bundle": null, "capabilities": null, "message": message_hash}),
     );
     json!({
-        "task": checked.identity, "design": null, "target": checked.target, "bundle_id": null,
+        "task": task, "design": null, "target": target, "bundle_id": null,
         "budget_profile": budget, "prep_id": prep, "pack_id": pack,
     })
 }
@@ -68,7 +71,8 @@ pub(super) fn records(
     let token = canary(run);
     let message = prompt(request, checked, run, &token)?;
     let message_hash = sha(message.as_bytes());
-    let mut record = identities(checked, &message_hash);
+    let authority = &checked.authority;
+    let mut record = identities(&authority.identity, &authority.target, &message_hash);
     record.as_object_mut()?.extend(json!({
         "version": 1, "run": run,
         "message": {"bytes": message.len(), "sha256": message_hash}, "canary_sha256": sha(token.as_bytes()),
@@ -78,7 +82,7 @@ pub(super) fn records(
     record["id"] = digest(&record).into();
     record["state"] = "offered".into();
     record["settlement"] = Value::Null;
-    let warnings = checked.warnings.clone();
+    let warnings = authority.warnings.clone();
     let result = result(request, checked, run, now);
     let skills = skills_record(checked);
     Some((
@@ -92,18 +96,77 @@ pub(super) fn records(
     ))
 }
 
-pub(super) fn skills_record(checked: &Checked) -> Value {
+fn skills_record(checked: &Checked) -> Value {
     let mut skills = checked.selection.to_record();
     skills["rerank"] = RERANK.into();
     skills
+}
+
+pub(super) fn verify_saved_skills(
+    record: &Value,
+    prompt: &[u8],
+    authority: &Authority,
+    mode: &str,
+) -> bool {
+    let Some((kind, risk, file_kinds)) = authority.identity["kind"]
+        .as_str()
+        .zip(authority.identity["risk"].as_str())
+        .zip(serde_json::from_value::<Vec<String>>(record["file_kinds"].clone()).ok())
+        .map(|((kind, risk), file_kinds)| (kind, risk, file_kinds))
+    else {
+        return false;
+    };
+    let intro = skills_intro(kind, risk, &file_kinds);
+    let Ok(prompt) = std::str::from_utf8(prompt) else {
+        return false;
+    };
+    let Some(start) = prompt.find("\n## Skills\n") else {
+        return false;
+    };
+    let (preamble, block) = prompt.split_at(start + 1);
+    let Some(details) = block.strip_prefix(&intro) else {
+        return false;
+    };
+    if !preamble
+        .lines()
+        .any(|line| line == "- Skills: none were selected (see ## Skills below).")
+    {
+        return false;
+    }
+    let details = details.split("\n## ").next().unwrap_or_default();
+    let bullets = |heading| {
+        details
+            .split_once(heading)
+            .map_or_else(Vec::new, |(_, rest)| {
+                rest.lines()
+                    .map_while(|line| line.strip_prefix("- "))
+                    .collect::<Vec<_>>()
+            })
+    };
+    let unavailable = bullets("\nWanted but not used:\n")
+        .into_iter()
+        .map(|line| line.strip_prefix('`')?.split_once("`: ").map(|(id, _)| id))
+        .collect::<Option<Vec<_>>>();
+    let warnings = bullets("\nWarnings:\n")
+        .into_iter()
+        .map(|line| line.split_once(':').map_or(line, |(code, _)| code))
+        .collect::<Vec<_>>();
+    unavailable.is_some_and(|unavailable| {
+        *record
+            == json!({
+                "kind": kind, "stage": "review", "risk": risk, "scope_count": authority.scope.len(),
+                "mode": mode, "skills": [], "rerank": RERANK, "file_kinds": file_kinds,
+                "unavailable": unavailable, "warnings": warnings,
+            })
+    })
 }
 
 fn result(request: &Request<'_>, checked: &Checked, run: &str, now: DateTime<Utc>) -> Value {
     let mut result = json!({
         "run_id": run, "task": request.task, "engine": "codex", "stage": "review", "status": "prepared",
         "created_at": now.to_rfc3339_opts(SecondsFormat::Micros, true),
-        "read_only": true, "axes": checked.recorded_axes, "tier": request.tier.as_str(), "tier_source": "flag",
-        "override_stage": false, "warnings": checked.warnings,
+        "read_only": true, "axes": checked.authority.recorded_axes, "tier": request.tier.as_str(), "tier_source": "flag",
+        "override_stage": false, "warnings": checked.authority.warnings,
         "launcher": {"name": "native", "offer": "native-offer.json"}, "jev_status": "unused(native)",
     });
     for key in [
@@ -145,19 +208,20 @@ fn result(request: &Request<'_>, checked: &Checked, run: &str, now: DateTime<Utc
 }
 
 fn prompt(request: &Request<'_>, checked: &Checked, run: &str, token: &str) -> Option<String> {
-    let intent = &checked.identity["intent"];
+    let authority = &checked.authority;
+    let intent = &authority.identity["intent"];
     let id = intent["id"].as_str()?;
     let revision = intent["revision"].as_u64()?;
     let digest = intent["digest"].as_str()?;
     let task = request.task;
-    let source = &checked.source;
-    let scope = if checked.lease_scope.is_empty() {
+    let source = &authority.source;
+    let scope = if authority.lease_scope.is_empty() {
         "(empty: OAH_SCOPE_EMPTY, no paths were declared; stop and ask the lead for a scope before editing)".into()
     } else {
-        checked.lease_scope.join(", ")
+        authority.lease_scope.join(", ")
     };
     let skills = brief_skills(&checked.selection);
-    let section = &checked.section;
+    let section = &authority.section;
     let instructions = match request.message.trim_end_matches('\n') {
         "" => "(none)",
         text => text,
@@ -190,15 +254,7 @@ You are a native subagent the lead started for oah run {run}, task {task}: not a
 }
 
 fn brief_skills(selection: &Selection) -> String {
-    let kinds = if selection.file_kinds.is_empty() {
-        String::new()
-    } else {
-        format!(", file kinds {}", selection.file_kinds.join(", "))
-    };
-    let mut text = format!(
-        "## Skills\n\nSelected by rules for kind `{}`, stage `review` and risk `{}`{kinds}, from the skills installed on this machine. Other installed skills stay available when the work calls for them.\n\nSkill order: rerank={RERANK}\n\nNo installed skill was selected for this task.\n",
-        selection.kind, selection.risk
-    );
+    let mut text = skills_intro(&selection.kind, &selection.risk, &selection.file_kinds);
     if !selection.unavailable.is_empty() {
         text.push_str("\nWanted but not used:\n");
         for item in &selection.unavailable {
@@ -217,4 +273,15 @@ fn brief_skills(selection: &Selection) -> String {
         }
     }
     text
+}
+
+fn skills_intro(kind: &str, risk: &str, file_kinds: &[String]) -> String {
+    let kinds = if file_kinds.is_empty() {
+        String::new()
+    } else {
+        format!(", file kinds {}", file_kinds.join(", "))
+    };
+    format!(
+        "## Skills\n\nSelected by rules for kind `{kind}`, stage `review` and risk `{risk}`{kinds}, from the skills installed on this machine. Other installed skills stay available when the work calls for them.\n\nSkill order: rerank={RERANK}\n\nNo installed skill was selected for this task.\n"
+    )
 }

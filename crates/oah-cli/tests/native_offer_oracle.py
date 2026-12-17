@@ -15,6 +15,11 @@ from concurrent.futures import ThreadPoolExecutor
 from .capabilities_plan_oracle import PACKET, RELEASE, ROOT, TREE, capture, checked, snapshot
 
 
+def digest(record):
+    encoded = json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    return "sha256:" + hashlib.sha256(encoded).hexdigest()
+
+
 def fixture_output(args, cwd, env):
     return subprocess.check_output(args, cwd=cwd, env=env, timeout=30)
 
@@ -262,8 +267,7 @@ def replay(folder, native):
     def update_offer(**changes):
         changed = dict(plain_offer, **changes)
         stated = {key: value for key, value in changed.items() if key not in ("id", "state", "settlement")}
-        encoded = json.dumps(stated, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
-        changed["id"] = "sha256:" + hashlib.sha256(encoded).hexdigest()
+        changed["id"] = digest(stated)
         offer_file.write_text(json.dumps(changed), encoding="utf-8")
 
     handbook = home / ".claude/agents/oah-medium.md"
@@ -285,13 +289,19 @@ def replay(folder, native):
     result_file.write_text(json.dumps(dict(json.loads(result_bytes), created_at=iso(old))), encoding="utf-8")
     update_offer(created_at=iso(old), expires_at=iso(old + dt.timedelta(hours=24)))
     refuse(plain_args, b"the offer expired")
+    result_file.write_bytes(result_bytes)
+    for key in ("budget_profile", "prep_id", "pack_id"):
+        update_offer(**{key: "sha256:" + "f" * 64})
+        refuse(plain_args, b"OAH_NATIVE_OFFER_STALE")
     offer_file.write_bytes(offer_bytes)
-    result_file.write_text(json.dumps(dict(json.loads(result_bytes), status="finished")), encoding="utf-8")
-    refuse(plain_args, b"OAH_NATIVE_OFFER_STALE")
+    for changes in ({"status": "finished"}, {"launcher": {"name": "process"}}):
+        result_file.write_text(json.dumps(dict(json.loads(result_bytes), **changes)), encoding="utf-8")
+        refuse(plain_args, b"OAH_NATIVE_OFFER_STALE")
     result_file.write_bytes(result_bytes)
 
     lease_path = state / "leases.json"
-    for fields in ({"generation": 2}, {"id": "replacement-lease"}, {"expires_at": iso(old)}):
+    for fields in ({"generation": 0}, {"id": "replacement-lease"}, {"expires_at": iso(old)},
+                   {"task": "foreign-task"}, {"worktree": str(folder / "other-worktree")}):
         changed = json.loads(prior_lease)
         changed["leases"][0].update(fields)
         lease_path.write_text(json.dumps(changed), encoding="utf-8")
@@ -303,13 +313,28 @@ def replay(folder, native):
     refuse(native_args, b"OAH_NATIVE_OFFER_STALE")
     config.write_bytes(before_config)
     packet_before = packet.read_bytes()
-    packet.write_bytes(packet_before.replace(b"A fixture needs a lookup.", b"Changed packet intent."))
-    refuse(native_args, b"OAH_NATIVE_OFFER_STALE")
+    for changed_packet in (packet_before.replace(b"A fixture needs a lookup.", b"Changed packet intent."),
+                           packet_before.replace(b"- `src`", b"- `different-scope`")):
+        packet.write_bytes(changed_packet)
+        refuse(native_args, b"OAH_NATIVE_OFFER_STALE")
     packet.write_bytes(packet_before)
     (run / "skills-reads.jsonl").write_bytes(b"{}\n")
     refuse(native_args, b"OAH_NATIVE_OFFER_STALE")
     (run / "skills-reads.jsonl").unlink()
-    print("PASS expired offer, terminal run, lease expiry, lease ID/generation and model drift leave state intact")
+    skills_file = run / "skills.json"
+    skills_bytes = skills_file.read_bytes()
+    skills_record = json.loads(skills_bytes)
+    for changes in ({"warnings": []}, {"unavailable": []}, {"file_kinds": []},
+                    {"prepared_e": {"digest": "sha256:" + "e" * 64}}):
+        changed = dict(skills_record, **changes)
+        assert changed != skills_record
+        skills_file.write_text(json.dumps(changed), encoding="utf-8")
+        refuse(native_args, b"OAH_NATIVE_OFFER_STALE")
+    skills_file.write_bytes(skills_bytes)
+    (run / "prompt.md").write_bytes(prompt + b"changed\n")
+    refuse(native_args, b"OAH_NATIVE_OFFER_STALE")
+    (run / "prompt.md").write_bytes(prompt)
+    print("PASS expired offer, terminal run, invalid lease, model, intent, scope and saved-file drift preserve state")
 
     reply.write_bytes(b"a" * 65536)
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -322,6 +347,85 @@ def replay(folder, native):
     assert b"canary=absent (unverified) reads=0/0 (already settled; the first receipt is unchanged)" in plain_report
     assert (state / "events.jsonl").read_bytes() == prior_events and (state / "leases.json").read_bytes() == prior_lease
     print("PASS concurrent claims serialize with one first receipt and accept a 65536-byte reply without an echo")
+
+    reply.write_bytes(previous_reply)
+    selections = state / "skills/task-selections"
+    check_skill = home / ".agents/skills/requesting-code-review/SKILL.md"
+    check_skill.parent.mkdir(parents=True)
+    policy = fixture_output([sys.executable, "-B", "-S", "-c",
+                             "from oah import discovery, skillsel; from oah.discovery import providers; "
+                             "from pathlib import Path; print(discovery.policy_digest("
+                             "providers.settings_of(skillsel.settings_for(Path.cwd()))))"], work, source_env).decode().strip()
+
+    def index_selection(offer, *, matching):
+        task = offer["offer"]["task"]
+        lease = task["lease"] if matching else dict(task["lease"], id="unrelated-lease")
+        need_id = "sha256:" + "a" * 64
+        selection = {"version": 1, "need_id": need_id, "lease": lease,
+                     "packet_digest": "sha256:" + hashlib.sha256(packet_before).hexdigest(),
+                     "intent_digest": task["intent"]["digest"], "policy_digest": policy,
+                     "review_ids": ["sha256:" + "b" * 64], "selected_by": "lead"}
+        selection["id"] = digest(selection)
+        selections.mkdir(parents=True, exist_ok=True)
+        (selections / f"{selection['id'][7:]}.json").write_text(json.dumps(selection), encoding="utf-8")
+        (selections / "index.json").write_text(
+            json.dumps({"version": 1, "needs": {need_id: selection["id"]}}), encoding="utf-8")
+
+    for change in ("advisory skill install", "unrelated selection index", "same-holder lease renewal"):
+        saved = json.loads(checked([native, *base], work, poisoned))
+        saved_run = run.parent / saved["run"]
+        args = settle_args(saved, canary=read_canary(saved_run / "prompt.md"))
+        if change == "advisory skill install":
+            saved_skills = json.loads((saved_run / "skills.json").read_bytes())
+            assert "requesting-code-review" in saved_skills["unavailable"]
+            check_skill.write_text("---\nname: requesting-code-review\ndescription: Review checklist.\n---\nCheck.\n",
+                                   encoding="utf-8")
+        elif change == "unrelated selection index":
+            index_selection(saved, matching=False)
+        else:
+            old_lease = json.loads(lease_path.read_bytes())["leases"][0]
+            checked([*reference, "renew", "--task", "fixture", "--agent", "claude"], work, source_env)
+            live_lease = json.loads(lease_path.read_bytes())["leases"][0]
+            assert live_lease["id"] == old_lease["id"] and live_lease["agent"] == old_lease["agent"]
+            assert live_lease["generation"] == old_lease["generation"] + 1
+            assert saved["offer"]["task"]["lease"]["generation"] == old_lease["generation"]
+        initial = snapshot(state)
+        native_first = json.loads(checked([native, *args], work, poisoned))
+        assert not native_first["existing"] and native_first["offer"]["state"] == "settled-succeeded"
+        assert native_first["offer"]["task"] == saved["offer"]["task"]
+        assert native_first["settlement"]["task_fingerprint"] == digest(saved["offer"]["task"])
+        assert json.loads(checked([*reference, *args], work, source_env)) == dict(native_first, existing=True)
+        for name in ("native-settlement.json", "skills-receiving.json"):
+            (saved_run / name).unlink()
+        offer_path = saved_run / "native-offer.json"
+        offer_path.write_bytes(initial[offer_path.relative_to(state)][2])
+        release_first = json.loads(checked([*reference, *args], work, source_env))
+        assert not release_first["existing"] and release_first["offer"]["state"] == "settled-succeeded"
+        for key in ("receiving", "settlement"):
+            assert exclude_time(native_first[key]) == exclude_time(release_first[key]), (change, key)
+        assert json.loads(checked([native, *args], work, poisoned)) == dict(release_first, existing=True)
+        published = {saved_run.relative_to(state) / name for name in
+                     ("native-offer.json", "native-settlement.json", "skills-receiving.json")}
+        after = snapshot(state)
+        assert after.keys() - initial.keys() == published - initial.keys()
+        assert {path: item[2] for path, item in after.items() if path not in published} == {
+            path: item[2] for path, item in initial.items() if path not in published}
+        if change == "advisory skill install":
+            check_skill.unlink()
+        elif change == "unrelated selection index":
+            (selections / "index.json").unlink()
+        print(f"PASS saved ordinary settlement matches v1.7.14 after {change}")
+
+    managed = json.loads(checked([native, *base], work, poisoned))
+    index_selection(managed, matching=True)
+    managed_args = settle_args(managed)
+    handed_off(managed_args)
+    before = snapshot(state)
+    code, out, err = capture([*reference, *managed_args], work, source_env)
+    assert code == 1 and not out and b"current managed E inputs need a new preparation" in err, (code, out, err)
+    assert snapshot(state) == before
+    (selections / "index.json").unlink()
+    print("PASS a matching managed selection hands off before writes and the release refuses absent preparation")
 
     skill = work / ".agents/skills/review-fixture/SKILL.md"
     skill.parent.mkdir(parents=True)

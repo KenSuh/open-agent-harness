@@ -309,6 +309,27 @@ pub(crate) fn has_indexed_selections(state: &Path) -> Result<bool, SelectionErro
     Ok(!index(&folder(state)?)?.is_empty())
 }
 
+pub(crate) fn has_matching_selection(
+    state: &Path,
+    packet_digest: &str,
+    intent_digest: &str,
+    policy_digest: &str,
+    lease_id: &str,
+) -> Result<bool, SelectionError> {
+    let folder = folder(state)?;
+    for id in index(&folder)?.values() {
+        if load_record(&folder, id)?.is_some_and(|record| {
+            record.packet_digest == packet_digest
+                && record.intent_digest == intent_digest
+                && record.policy_digest == policy_digest
+                && record.lease.id == lease_id
+        }) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn field<'a>(value: &'a Value, name: &str) -> &'a str {
     value[name].as_str().expect("field of a verified need")
 }

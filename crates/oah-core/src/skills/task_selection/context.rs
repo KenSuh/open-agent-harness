@@ -38,9 +38,7 @@ pub(super) fn policy(root: &Path) -> Result<String, SelectionError> {
     discovery_policy(&settings)
 }
 
-pub(in crate::skills) fn discovery_policy(
-    settings: &SourceTable,
-) -> Result<String, SelectionError> {
+pub(crate) fn discovery_policy(settings: &SourceTable) -> Result<String, SelectionError> {
     let bad = |detail: &str| SelectionError::environment(format!("OAH_CONFIG_INVALID: {detail}"));
     let Some(SourceValue::Table(discovery)) = settings.get("discovery") else {
         unreachable!("validated discovery defaults");

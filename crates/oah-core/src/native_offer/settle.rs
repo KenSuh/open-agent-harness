@@ -9,10 +9,13 @@ use serde_json::{Value, json};
 
 use super::{Request, admission, local_project, protocol};
 use crate::Coded;
+use crate::config::SourceValue;
 use crate::fsx::{LockOptions, links};
 use crate::lease_document::StateLock;
 use crate::paths::Env;
 use crate::saved_runs::find_run;
+use crate::skills::selection;
+use crate::skills::task_selection::{context, has_matching_selection};
 use crate::worker_tier::Tier;
 use storage::{FILE_LIMIT, RunDirectory, object, read};
 
@@ -59,7 +62,14 @@ pub fn settle(env: &Env, request: &SettlementRequest<'_>) -> Option<Result<Settl
         message: "",
         packet: None,
     };
-    let operation = || {
+    let check_authority =
+        |now| admission::check_authority(env, &project, state, &basis, platform, now);
+    let Some((before_lock, _)) = check_authority(Utc::now()) else {
+        return Some(Err(stale(
+            "the task no longer has a current local lease and packet",
+        )));
+    };
+    let operation = || -> Result<Option<Settlement>, String> {
         let lock_name = OsStr::new(".lock");
         let lock = StateLock::acquire_existing(state, lock_name, LockOptions::default())
             .map_err(|error| format!("{}: {}", error.code(), error.message()))?;
@@ -88,25 +98,65 @@ pub fn settle(env: &Env, request: &SettlementRequest<'_>) -> Option<Result<Settl
         let (result, prompt, skills) = (result?, prompt?, skills?);
         let now = Utc::now();
         let expires = check_offer(&offer, &basis, request.run, &result, &prompt, now)?;
-        let checked = admission::check(env, &project, state, &basis, platform, now)
-            .ok_or_else(|| stale("the saved offer no longer has qualified local admission"))?;
+        let (checked, config) = check_authority(now)
+            .filter(|(current, _)| *current == before_lock)
+            .ok_or_else(|| stale("the current lease or packet changed while acquiring the lock"))?;
         let digest = offer["message"]["sha256"]
             .as_str()
             .expect("validated message hash");
-        if protocol::identities(&checked, digest)
+        let offered_generation = offer["task"]["lease"]["generation"]
+            .as_u64()
+            .filter(|offered| {
+                checked.identity["lease"]["generation"]
+                    .as_u64()
+                    .is_some_and(|current| *offered <= current)
+            })
+            .ok_or_else(|| stale("the saved offer has an invalid lease generation"))?;
+        let mut offered_task = checked.identity.clone();
+        offered_task["lease"]["generation"] = offered_generation.into();
+        if protocol::identities(&offered_task, &checked.target, digest)
             .as_object()
             .is_none_or(|identity| identity.iter().any(|(key, value)| offer[key] != *value))
-            || object(&skills).as_ref() != Some(&protocol::skills_record(&checked))
         {
-            return Err(stale("the task, lease, packet, target, or skills changed"));
+            return Err(stale(
+                "the task, lease, packet, target, or preparation changed",
+            ));
+        }
+        let settings = selection::settings_for(&config)
+            .map_err(|_| stale("the saved offer's skill settings could not be verified"))?;
+        let mode = match settings.get("mode") {
+            Some(SourceValue::Value(leaf)) if leaf.value().as_str() == Some("attach") => "attach",
+            _ => "reference",
+        };
+        if !object(&skills)
+            .is_some_and(|record| protocol::verify_saved_skills(&record, &prompt, &checked, mode))
+        {
+            return Err(stale("the saved skills do not match the offered brief"));
+        }
+        let Ok(policy) = context::discovery_policy(&settings) else {
+            return Ok(None);
+        };
+        let packet_digest = protocol::sha(checked.packet_text.as_bytes());
+        let intent_digest = offered_task["intent"]["digest"]
+            .as_str()
+            .expect("checked intent");
+        let lease_id = offered_task["lease"]["id"].as_str().expect("checked lease");
+        let ordinary = || {
+            matches!(
+                has_matching_selection(state, &packet_digest, intent_digest, &policy, lease_id),
+                Ok(false)
+            )
+        };
+        if !ordinary() {
+            return Ok(None);
         }
         let guard = || {
             verify_run()?;
             let now = Utc::now();
             require_same(
                 now < expires
-                    && admission::check(env, &project, state, &basis, platform, now).as_ref()
-                        == Some(&checked),
+                    && check_authority(now).is_some_and(|(live, _)| live == checked)
+                    && ordinary(),
             )?;
             require_same(!has_managed_files(run.path())?)?;
             for (name, bytes) in SOURCES
@@ -120,9 +170,9 @@ pub fn settle(env: &Env, request: &SettlementRequest<'_>) -> Option<Result<Settl
         };
         guard().map_err(state_error)?;
         let reply = claim(&offer, digest, request)?;
-        record(&directory, offer, &raw, reply, now, guard)
+        record(&directory, offer, &raw, reply, now, guard).map(Some)
     };
-    Some(operation())
+    operation().transpose()
 }
 
 fn ordinary_tier(offer: &Value) -> Option<Tier> {

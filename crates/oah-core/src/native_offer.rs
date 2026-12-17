@@ -57,7 +57,7 @@ pub fn prepare(env: &Env, request: &Request<'_>) -> Option<Result<Offer, String>
         let live = admission::check(env, &project, state, request, platform, Utc::now());
         let now = Utc::now().to_rfc3339();
         if live.as_ref() != Some(&checked)
-            || lease_expired(checked.expires_at.as_bytes(), now.as_bytes()) != Ok(false)
+            || lease_expired(checked.authority.expires_at.as_bytes(), now.as_bytes()) != Ok(false)
         {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::WouldBlock,

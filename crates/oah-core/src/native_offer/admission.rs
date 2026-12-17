@@ -24,34 +24,37 @@ use crate::stored_models::SelectionSettings;
 use crate::worker_tier::{self, Axes, ScoredAxisValues};
 
 #[derive(PartialEq)]
-pub(super) struct Checked {
+pub(super) struct Authority {
     lease_record: Vec<u8>,
-    packet_text: String,
+    pub packet_text: String,
     pub source: String,
     pub section: String,
     pub expires_at: String,
     pub lease_scope: Vec<String>,
+    pub scope: Vec<String>,
     pub identity: Json,
     pub target: Json,
     pub recorded_axes: Option<ScoredAxisValues>,
-    pub selection: Selection,
-    pub telemetry: bool,
     pub warnings: Vec<String>,
 }
 
-pub(super) fn check(
+#[derive(PartialEq)]
+pub(super) struct Checked {
+    pub authority: Authority,
+    pub selection: Selection,
+    pub telemetry: bool,
+}
+
+pub(super) fn check_authority(
     env: &Env,
     project: &Project,
     state: &Path,
     request: &Request<'_>,
     platform: (&str, &str),
     now: DateTime<Utc>,
-) -> Option<Checked> {
+) -> Option<(Authority, SourceConfig)> {
     let live_project = locate_project(env, env.cwd()).ok()?;
-    if live_project != *project
-        || !offer_parent_safe(state, request.task)
-        || !brief_text_supported(request.message)
-    {
+    if live_project != *project || !offer_parent_safe(state, request.task) {
         return None;
     }
     let root = &project.root;
@@ -70,8 +73,6 @@ pub(super) fn check(
         Value::Array(vec![Value::from("orca")]).into(),
     );
     config.section("call", &call_defaults).ok()?;
-    let rerank = rerank_settings(&config).ok()?;
-    Breaker::new(state, &rerank).ok()?;
     capabilities::Settings::load(root).ok()?;
     let settings = SelectionSettings::from_config(&config).ok()?;
     let (model, effort, warnings) = settings.native_review_profile(request.tier)?;
@@ -145,26 +146,6 @@ pub(super) fn check(
         )
         .ok()??;
 
-    let admitted = admit_dispatch(&DispatchRequest {
-        env,
-        project,
-        state,
-        task: request.task,
-        engine: Engine::Codex,
-        stage: Stage::Review,
-        needs_file: None,
-        now: &timestamp,
-    })
-    .ok()?;
-    if admitted.task != json!({"task": request.task, "lease": lease, "intent": binding})
-        || admitted.design.is_some()
-        || !admitted.items.is_empty()
-        || !admitted.skipped.is_empty()
-        || admitted.answerable
-        || has_indexed_selections(state).ok()?
-    {
-        return None;
-    }
     let packet_scope = context::packet_scope(&packet.text);
     let scope = if packet_scope.is_empty() {
         lease_scope.iter().map(String::as_str).collect::<Vec<_>>()
@@ -194,6 +175,63 @@ pub(super) fn check(
             "rerank_disabled": rerank_disabled(&packet.text),
         })),
     });
+    let scope = scope.into_iter().map(str::to_owned).collect();
+    let recorded_axes = kind.map(|_| axes);
+    Some((
+        Authority {
+            lease_record,
+            packet_text: packet.text,
+            source: packet.source,
+            section: packet.intent.section,
+            expires_at,
+            lease_scope,
+            scope,
+            identity,
+            target,
+            recorded_axes,
+            warnings,
+        },
+        config,
+    ))
+}
+
+pub(super) fn check(
+    env: &Env,
+    project: &Project,
+    state: &Path,
+    request: &Request<'_>,
+    platform: (&str, &str),
+    now: DateTime<Utc>,
+) -> Option<Checked> {
+    if !brief_text_supported(request.message) {
+        return None;
+    }
+    let (authority, config) = check_authority(env, project, state, request, platform, now)?;
+    let rerank = rerank_settings(&config).ok()?;
+    Breaker::new(state, &rerank).ok()?;
+    let timestamp = now.to_rfc3339_opts(SecondsFormat::Micros, true);
+    let admitted = admit_dispatch(&DispatchRequest {
+        env,
+        project,
+        state,
+        task: request.task,
+        engine: Engine::Codex,
+        stage: Stage::Review,
+        needs_file: None,
+        now: &timestamp,
+    })
+    .ok()?;
+    let identity = &authority.identity;
+    if admitted.task
+        != json!({"task": request.task, "lease": identity["lease"], "intent": identity["intent"]})
+        || admitted.design.is_some()
+        || !admitted.items.is_empty()
+        || !admitted.skipped.is_empty()
+        || admitted.answerable
+        || has_indexed_selections(state).ok()?
+    {
+        return None;
+    }
     let skill_settings = selection::settings_for(&config).ok()?;
     let leaf = |key| match skill_settings.get(key) {
         Some(SourceValue::Value(leaf)) => Some(leaf.value()),
@@ -205,6 +243,7 @@ pub(super) fn check(
         .map(Value::as_str)
         .collect::<Option<Vec<_>>>()?;
     let kit = kit_roots(state, &pins, None);
+    let root = &project.root;
     let roots = default_roots(
         root,
         &user_home(env).ok()?,
@@ -215,10 +254,15 @@ pub(super) fn check(
             codex_plugin_cache: leaf("codex_plugin_cache")?.as_bool()?,
         },
     );
+    let scope = authority
+        .scope
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
     let selection = selection::select(
-        &axes.kind,
+        identity["kind"].as_str()?,
         "review",
-        &axes.risk,
+        identity["risk"].as_str()?,
         &scope,
         &roots,
         Some(&skill_settings),
@@ -227,20 +271,10 @@ pub(super) fn check(
     if !selection.skills.is_empty() {
         return None;
     }
-    let recorded_axes = kind.map(|_| axes);
     Some(Checked {
-        lease_record,
-        packet_text: packet.text,
-        source: packet.source,
-        section: packet.intent.section,
-        expires_at,
-        lease_scope,
-        identity,
-        target,
-        recorded_axes,
+        authority,
         selection,
         telemetry: leaf("telemetry")?.as_bool()?,
-        warnings,
     })
 }
 
