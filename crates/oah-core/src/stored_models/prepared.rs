@@ -144,7 +144,7 @@ impl<'a> Prepared<'a> {
             .into_iter()
             .flat_map(|item| item.efforts.iter().map(String::as_str))
             .collect();
-        let requested = &self.config.tiers[tier as usize].effort;
+        let requested = cap_auto_effort(&self.config.tiers[tier as usize].effort);
         let floor = cap_auto_effort(&self.config.tiers[floor as usize].effort);
         match runnable(&levels, requested, floor, Some(self.effective_cap(model))) {
             Runnable::Launch { launch, .. } => Ok(launch.to_owned()),
@@ -310,7 +310,7 @@ impl<'a> Prepared<'a> {
             .collect();
         if let Runnable::Launch { launch, .. } = runnable(
             &levels,
-            &self.config.tiers[tier as usize].effort,
+            cap_auto_effort(&self.config.tiers[tier as usize].effort),
             cap_auto_effort(&self.config.tiers[floor as usize].effort),
             Some(AUTO_EFFORT_CAP),
         ) && launch != effort

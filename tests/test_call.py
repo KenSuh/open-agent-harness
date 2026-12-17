@@ -316,10 +316,30 @@ class ScoredCallTest(unittest.TestCase):
                          ("gpt-6.1-terra", "medium", "high"))
         self.assertTrue(any(warning.startswith("OAH_EFFORT_CAPPED:") for warning in data["warnings"]))
 
-    def test_there_is_no_built_in_effort_cap(self):
+    def test_built_in_auto_effort_cap_is_high(self):
         project = scored_project(self)
         data = project.run(stage="correction", tier="max", axes={"kind": "quick"})
-        self.assertEqual(data["launch_effort"], "max")
+        self.assertEqual(data["launch_effort"], "high")
+
+    def test_legacy_claude_max_effort_clamps_on_high_only_model(self):
+        project = Project(self, '[engines.claude.tiers.max]\neffort = "max"\n')
+        settings = project.settings()
+        entry = models.Entry("claude", "2.1.309", "2026-12-18T00:00:00Z",
+                             (models.ModelInfo("opus", ("low", "medium", "high")),), "test")
+        result = call._runnable("claude", "max", "max", "opus", settings, entry)
+        self.assertEqual((result.launch, result.reason, result.comparable), ("high", None, True))
+        # Models with no ordinary effort at or below high still fail closed.
+        above_only = models.Entry("claude", "2.1.309", "2026-12-18T00:00:00Z",
+                                  (models.ModelInfo("opus", ("xhigh", "max")),), "test")
+        refused = call._runnable("claude", "max", "max", "opus", settings, above_only)
+        self.assertEqual((refused.launch, refused.reason), (None, "unsupported"))
+
+    def test_native_target_caps_legacy_codex_efforts_to_high(self):
+        for legacy in ("highest", "xhigh", "max", "ultra"):
+            with self.subTest(legacy=legacy):
+                project = Project(self, f'[engines.codex.tiers.max]\neffort = "{legacy}"\n')
+                target = call._native_target("codex", "max", project.settings(), root=project.repo, env=project.env)
+                self.assertEqual(target["effort"], "high")
 
     def test_a_launch_scores_with_the_stored_copy_and_names_its_source(self):
         shipped_defaults(self)
@@ -994,9 +1014,9 @@ class RunFolderTest(unittest.TestCase):
         self.assertEqual(pathlib.Path(record["cwd"]).resolve(), project.repo.resolve())
 
     def test_highest_resolves_from_supported_levels(self):
-        data = Project(self).run(tier="max")
+        data = Project(self, '[engines.codex.tiers.max]\neffort = "highest"\n').run(tier="max")
         self.assertEqual((data["requested_effort"], data["launch_effort"], data["header_check"]),
-                         ("highest", "max", "match"))
+                         ("highest", "high", "match"))
 
     def test_correction_is_writable(self):
         data = Project(self).run(stage="correction", tier="medium")
@@ -1023,9 +1043,9 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual((codex["command"], codex["quality_order"]), (["codex"], []))
         self.assertEqual({tier: (row["model"], row["effort"], row["timeout_min"]) for tier, row in claude["tiers"].items()},
                          {"low": ("", "low", 15), "medium": ("", "medium", 30), "high": ("", "high", 60),
-                          "max": ("", "max", 90)})
+                          "max": ("", "high", 90)})
         self.assertEqual({tier: row["effort"] for tier, row in codex["tiers"].items()},
-                         {"low": "low", "medium": "medium", "high": "high", "max": "highest"})
+                         {"low": "low", "medium": "medium", "high": "high", "max": "high"})
         self.assertEqual(settings.models, {"ttl_hours": 24.0, "profile": "balanced", "fetch_scores": True})
         self.assertEqual(settings, call.Settings.defaults())
 

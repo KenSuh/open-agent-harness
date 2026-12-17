@@ -644,7 +644,7 @@ def build_candidates(engine: str, *, entry: Entry | None, deterministic: Pair, t
         # The effort rules can move the rule's choice, so the model that would run is the one always offered.
         def usable(name: str) -> bool:
             info = entry.model(name) if entry is not None else None
-            return info is not None and runnable(info, tier_effort or tier,
+            return info is not None and runnable(info, cap_auto_effort(tier_effort or tier),
                                                   cap_auto_effort(floor_effort or floor_tier),
                                                   effective_auto_cap(effort_caps.get(name))).reason is None
 

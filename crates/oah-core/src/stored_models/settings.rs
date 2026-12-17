@@ -433,3 +433,24 @@ static DEFAULTS: LazyLock<(SourceTable, SourceTable)> = LazyLock::new(|| {
 fn string_value(value: &str) -> Value {
     Value::String(value.to_owned())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_review_profile_caps_legacy_efforts_to_high() {
+        for legacy in ["highest", "xhigh", "max", "ultra"] {
+            let text = format!("[engines.codex.tiers.max]\neffort = \"{legacy}\"\n");
+            let config = SourceConfig::parse(text.into_bytes(), None, None).expect("parse config");
+            let settings = SelectionSettings::from_config(&config).expect("selection settings");
+            let (_, effort, _) = settings
+                .native_review_profile(Tier::Max)
+                .expect("codex native review profile");
+            assert_eq!(
+                effort, "high",
+                "legacy codex effort {legacy} must cap to high in native_review_profile"
+            );
+        }
+    }
+}

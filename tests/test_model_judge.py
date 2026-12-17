@@ -486,13 +486,19 @@ class JudgeCallTest(unittest.TestCase):
                                          ("finished", "m-mid", "high"))
 
     def test_clamp_uses_a_supported_effort_below_the_cap(self):
-        project = judged_project(self, extra='[engines.codex.effort_caps]\n"m-strong" = "xhigh"\n', jev=False)
+        project = judged_project(
+            self,
+            extra='[engines.codex.tiers.medium]\neffort = "low"\n'
+                  '[engines.codex.tiers.max]\neffort = "highest"\n'
+                  '[engines.codex.effort_caps]\n"m-strong" = "medium"\n',
+            jev=False,
+        )
         catalog = json.loads((project.home / "models_cache.json").read_bytes())
-        catalog["models"][0]["supported_reasoning_levels"] = [{"effort": e} for e in ("low", "medium", "high", "max")]
+        catalog["models"][0]["supported_reasoning_levels"] = [{"effort": e} for e in ("low", "high", "max")]
         (project.home / "models_cache.json").write_bytes(json.dumps(catalog).encode("utf-8"))
         data = project.run(stage="review", axes={"reasoning": "max"})
-        self.assertEqual((data["requested_effort"], data["launch_effort"]), ("highest", "high"))
-        self.assertEqual(launched(project), ("m-strong", "high"))
+        self.assertEqual((data["requested_effort"], data["launch_effort"]), ("highest", "low"))
+        self.assertEqual(launched(project), ("m-strong", "low"))
 
     def test_claude_cap_binds_a_pinned_model(self):
         project = judged_project(self, extra='[engines.claude.effort_caps]\n"opus" = "medium"\n'
@@ -541,11 +547,12 @@ class JudgeCallTest(unittest.TestCase):
                         self.assertEqual(provider.calls, [])
                         # A pool of the call's own tier now picks the model; without one the order does.
                         self.assertEqual(launched(project), ("m-extra", "high") if pools.get("max")
-                                         else ("m-strong", cap or "max"))
+                                         else ("m-strong", cap or "high"))
 
     def test_without_a_ranking_the_judge_picks_inside_the_score_band(self):
         rows = ((("gpt-6.1-sol", "high"), "used", ("gpt-6.1-sol", "high")),
-                (("gpt-6-astra", "xhigh"), "used", ("gpt-6-astra", "xhigh")),
+                (("gpt-6-astra", "high"), "used", ("gpt-6-astra", "high")),
+                (("gpt-6-astra", "xhigh"), "rejected(above-cap)", ("gpt-6.1-terra", "high")),
                 (("gpt-6-luna", "high"), "rejected(outside-score-bound)", ("gpt-6.1-terra", "high")))
         for answer, status, expected in rows:
             with self.subTest(answer=answer):
@@ -578,9 +585,9 @@ class JudgeCallTest(unittest.TestCase):
     def test_review_candidates_and_answers_use_each_models_own_highest_effort(self):
         for mode in ("scored", "pools", "ranked"):
             for rule_max, proposal_max, answer, status in (
-                    ("high", "max", "high", "rejected(below-floor)"),
-                    ("high", "max", "max", "used"),
-                    ("max", "high", "high", "used")):
+                    ("medium", "high", "medium", "rejected(below-floor)"),
+                    ("medium", "high", "high", "used"),
+                    ("high", "medium", "medium", "used")):
                 with self.subTest(mode=mode, rule_max=rule_max, proposal_max=proposal_max, answer=answer):
                     extra = ('[engines.codex.tiers.medium]\neffort = "highest"\n'
                              '[engines.codex.tiers.high]\neffort = "highest"\n'
@@ -592,8 +599,8 @@ class JudgeCallTest(unittest.TestCase):
                                   'high = ["gpt-6.1-terra", "gpt-6.1-sol"]\n')
                     project = calls.scored_project(self, extra + JEV_ON, order=order)
                     project.env[KEY_NAME] = fake_key()
-                    levels = {"gpt-6.1-terra": ("low", "medium", "high", rule_max),
-                              "gpt-6.1-sol": ("low", "medium", "high", proposal_max)}
+                    levels = {"gpt-6.1-terra": ("low", "medium") if rule_max == "medium" else ("low", "medium", "high"),
+                              "gpt-6.1-sol": ("low", "medium") if proposal_max == "medium" else ("low", "medium", "high")}
                     (project.home / "models_cache.json").write_text(json.dumps({"models": [
                         {"slug": name, "supported_reasoning_levels": [{"effort": e} for e in dict.fromkeys(
                             levels.get(name, calls.EFFORTS))]} for name in calls.SCORED_MODELS]}), encoding="utf-8")
@@ -604,8 +611,8 @@ class JudgeCallTest(unittest.TestCase):
                     pairs = data["model_choice"]["candidates"]
                     self.assertIn(["gpt-6.1-terra", rule_max], pairs)
                     self.assertIn(["gpt-6.1-sol", proposal_max], pairs)
-                    if proposal_max == "max":
-                        self.assertNotIn(["gpt-6.1-sol", "high"], pairs)
+                    if proposal_max == "high":
+                        self.assertNotIn(["gpt-6.1-sol", "medium"], pairs)
                     self.assertEqual(set(provider.calls[0][1]), {tuple(pair) for pair in pairs})
                     expected = ("gpt-6.1-terra", rule_max) if status.startswith("rejected") else (
                         "gpt-6.1-sol", answer)
@@ -634,7 +641,8 @@ class JudgeCallTest(unittest.TestCase):
         pools = '[engines.codex.tier_pools]\nhigh = ["m-strong", "m-extra"]\nmax = ["m-strong", "m-extra"]\n'
         rows = [
             ("a pool peer other than the deterministic model", ("m-extra", "high"), "", "used", ("m-extra", "high")),
-            ("the other peer at a higher effort", ("m-strong", "xhigh"), "", "used", ("m-strong", "xhigh")),
+            ("an effort above the automatic high cap", ("m-strong", "xhigh"), "", "rejected(above-cap)",
+             ("m-strong", "high")),
             ("allowed and supports high, but not in the high pool", ("m-mid", "high"), "",
              "rejected(not-in-tier-pool)", ("m-strong", "high")),
             ("allowed, in no pool at all", ("m-light", "medium"), 'allowed_models = ["m-strong", "m-extra", "m-light"]\n',
@@ -642,7 +650,7 @@ class JudgeCallTest(unittest.TestCase):
             ("below the floor effort", ("m-strong", "medium"), "", "rejected(below-floor)", ("m-strong", "high")),
             ("hidden", ("m-hidden", "high"), "", "rejected(outside-candidates)", ("m-strong", "high")),
             ("capped at medium", ("m-extra", "high"), '[engines.codex.effort_caps]\n"m-extra" = "medium"\n',
-             "rejected(above-cap)", ("m-strong", "high")),
+             "unused(one-candidate)", ("m-strong", "high")),
         ]
         for name, answer, extra, status, expected in rows:
             with self.subTest(name):
@@ -659,11 +667,14 @@ class JudgeCallTest(unittest.TestCase):
                 self.assertEqual(choice["floor"], {"tier": "high", "model": "m-strong", "effort": "high"})
                 self.assertEqual((choice["mode"], choice["note"]), ("pools", None))
                 capped = "effort_caps" in extra
-                self.assertEqual(choice["candidates"], [["m-strong", e] for e in ("high", "xhigh", "max")]
+                self.assertEqual(choice["candidates"], [["m-strong", "high"]]
                                  + ([] if capped else [["m-extra", "high"]]))
                 self.assertEqual(choice["excluded"], {"m-extra": "above-cap"} if capped
                                  else {"m-light": "not-in-tier-pool"} if "m-light" in extra else {})
-                self.assertEqual(set(provider.calls[0][1]), {tuple(pair) for pair in choice["candidates"]})
+                if capped:
+                    self.assertEqual(provider.calls, [])
+                else:
+                    self.assertEqual(set(provider.calls[0][1]), {tuple(pair) for pair in choice["candidates"]})
                 self.assertEqual((data["resolved_model"], data["launch_effort"]), expected)
                 self.assertEqual(data["model_source"], "judge" if status == "used" else "pool")
                 self.assertEqual(launched(project), expected)
@@ -705,15 +716,15 @@ class JudgeCallTest(unittest.TestCase):
 class JudgeEndToEndTest(unittest.TestCase):
     def test_fake_codex_receives_the_judged_pair(self):
         project = judged_project(self)
-        with judge(project, FakeJudge(("m-strong", "xhigh"))):
+        with judge(project, FakeJudge(("m-strong", "high"))):
             code, out, err = calls.run_cli(project, "call", "codex", "--stage", "review", "--task", "t1")
         self.assertEqual(code, 0, err)
-        self.assertEqual(launched(project), ("m-strong", "xhigh"))
-        self.assertIn("resolved_model=m-strong launch_effort=xhigh", out)
+        self.assertEqual(launched(project), ("m-strong", "high"))
+        self.assertIn("resolved_model=m-strong launch_effort=high", out)
         self.assertIn("model_judge=used", out)
         data = calls.find_run(project.state, out.split("run=", 1)[1].split()[0]).read()
         self.assertEqual((data["model_judge"], data["resolved_model"], data["launch_effort"], data["header_model"]),
-                         ("used", "m-strong", "xhigh", "m-strong"))
+                         ("used", "m-strong", "high", "m-strong"))
 
     def test_header_model_mismatch_refuses(self):
         project = judged_project(self)

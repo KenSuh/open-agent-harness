@@ -163,7 +163,10 @@ fn astra_at_high_passes_review_admission_without_unverified_regression() {
     })
     .expect("astra/high review must pass admission");
 
-    assert!(admitted.floor_checked, "astra/high review must be floor_checked");
+    assert!(
+        admitted.floor_checked,
+        "astra/high review must be floor_checked"
+    );
     assert!(
         admitted
             .warnings

@@ -1026,14 +1026,7 @@ mod tests {
 
     #[test]
     fn all_agents_cap_default_max_tier_effort_at_high() {
-        for agent in [
-            AgentId::Codex,
-            AgentId::Claude,
-            AgentId::Antigravity,
-            AgentId::Gemini,
-            AgentId::Copilot,
-            AgentId::Opencode,
-        ] {
+        for agent in AgentId::ALL {
             let defaults = agent_defaults(agent);
             assert_eq!(
                 defaults.get_path(&["tiers", "max", "effort"]),

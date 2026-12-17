@@ -24,9 +24,11 @@ CODE = re.compile(r"\bOAH_[A-Z0-9]+(?:_[A-Z0-9]+)*\b")
 INSTALLER_FILENAME = re.compile(r"\bOAH_[0-9]+\.[0-9]+\.[0-9]+_(?:aarch64\.dmg|x64-setup\.exe)\b")
 # Environment variables and code prefixes that docs may name; they are not diagnostics.
 NOT_DIAGNOSTICS = {"OAH_STATE_DIR", "OAH_WORKER", "OAH_RUN_ID", "OAH_TASK", "OAH_UNLAZY_DIR", "OAH_NODE"}
-FIXED_CAP = re.compile(
+STALE_EFFORT_CLAIM = re.compile(
     r"max(?:imum)?\s+(?:effort\s+)?is\s+(?:rejected|refused|not\s+(?:allowed|supported|permitted))"
-    r"|effort\s+(?:is\s+)?capped|caps?\s+(?:the\s+)?effort\s+at|highest\s+(?:allowed\s+)?effort\s+is\s+(?:xhigh|high)"
+    r"|no\s+fixed\s+(?:effort\s+)?cap"
+    r"|effort\s+(?:is\s+)?capped\s+at\s+xhigh|caps?\s+(?:the\s+)?effort\s+at\s+xhigh"
+    r"|highest\s+(?:allowed\s+)?effort\s+is\s+xhigh"
     r"|xhigh\s+is\s+the\s+(?:highest|top|maximum)",
     re.IGNORECASE)
 # Codes of commands from lanes still landing: allowed to be missing only while their module is absent.
@@ -221,16 +223,19 @@ class AccuracyTest(unittest.TestCase):
                     self.assertIn(f"`{term}`", scratch)
                     self.assertIn(term, troubleshooting)
 
-    def test_no_fixed_effort_cap(self):
+    def test_auto_effort_cap_docs_have_no_stale_claims(self):
         for page in all_docs():
             for number, line in enumerate(read(page).splitlines(), 1):
                 with self.subTest(page=str(page.relative_to(REPO)), line=number):
-                    self.assertIsNone(FIXED_CAP.search(line), line)
+                    self.assertIsNone(STALE_EFFORT_CLAIM.search(line), line)
+        self.assertIn("Automatic effort is capped at `high`", read(REPO / "docs/concepts.md"))
+        self.assertIn("capped at `high`", read(REPO / "docs/upgrade.md"))
 
-    def test_fixed_cap_pattern_catches_the_old_claim(self):
-        for claim in ("Note: max is rejected for Codex.", "The effort is capped at xhigh.", "xhigh is the highest"):
-            self.assertIsNotNone(FIXED_CAP.search(claim), claim)
-        self.assertIsNone(FIXED_CAP.search("Effort is what the model supports, with no fixed cap."))
+    def test_stale_effort_claim_pattern_catches_retired_claims(self):
+        for claim in ("Note: max is rejected for Codex.", "The effort is capped at xhigh.", "xhigh is the highest",
+                      "Effort is what the model supports, with no fixed cap."):
+            self.assertIsNotNone(STALE_EFFORT_CLAIM.search(claim), claim)
+        self.assertIsNone(STALE_EFFORT_CLAIM.search("Automatic effort is capped at `high`."))
 
     def test_every_page_has_a_korean_twin(self):
         for page in PAGES:

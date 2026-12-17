@@ -87,8 +87,8 @@ from oah.config import Config
 from oah.discovery import boundaries, inputs as input_files, records
 from oah.engines import claude, codex
 from oah.engines.effort import (AUTO_EFFORT_CAP, ORDINARY, EngineError, HeaderCheck,
-                                cap_auto_effort, compare_labels, effective_auto_cap, load_rules,
-                                verify_inference)
+                                cap_auto_effort, cap_auto_label, compare_labels, effective_auto_cap,
+                                load_rules, verify_inference)
 from oah.engines.proc import run_command
 
 WORKER_ENV = ("OAH_WORKER", "OAH_RUN_ID", "OAH_TASK")
@@ -437,7 +437,8 @@ def _runnable(engine: str, tier: str, floor_tier: str, model: str, settings: Set
               entry: models.Entry | None, *, effort: str | None = None) -> models.Runnable:
     section = settings.engines[engine]
     info = (entry.model(model) if entry else None) or models.ModelInfo(model, ())
-    return models.runnable(info, effort if effort is not None else section["tiers"][tier]["effort"],
+    requested = effort if effort is not None else cap_auto_effort(section["tiers"][tier]["effort"])
+    return models.runnable(info, requested,
                            cap_auto_effort(section["tiers"][floor_tier]["effort"]),
                            effective_auto_cap(section["effort_caps"].get(model)))
 
@@ -514,7 +515,7 @@ def resolve_engine(engine: str, tier: str, settings: Settings, *, state_dir: pat
     cap = section["effort_caps"].get(model)
     effort = _tier_effort(engine, tier, model, source, settings, entry, floor_tier=floor_tier, stage=stage)
     info = entry.model(model) or models.ModelInfo(model, ())
-    uncapped = (models.runnable(info, tier_settings["effort"],
+    uncapped = (models.runnable(info, cap_auto_effort(tier_settings["effort"]),
                                 cap_auto_effort(section["tiers"][floor_tier]["effort"]),
                                 AUTO_EFFORT_CAP) if cap else effort)
     if effort.launch != uncapped.launch:
@@ -544,8 +545,8 @@ def _resolve_floor(resolution: Resolution, settings: Settings, *, floor_tier: st
                                scores=freshness.scores, floor_tier=floor_tier, profile=settings.models["profile"],
                                pools=section["tier_pools"], allowed=section["allowed_models"])
     info = freshness.entry.model(model) or models.ModelInfo(model, ())
-    requested = section["tiers"][floor_tier]["effort"]
-    effort = models.runnable(info, requested, cap_auto_effort(requested), AUTO_EFFORT_CAP)
+    requested = cap_auto_effort(section["tiers"][floor_tier]["effort"])
+    effort = models.runnable(info, requested, requested, AUTO_EFFORT_CAP)
     if effort.reason is not None:
         raise EngineError(scoring.UNRESOLVED, "the floor model is not runnable; change its tier effort or "
                           "effort_caps in .oah/config.toml")
@@ -3210,7 +3211,7 @@ def _native_target(engine: str, tier: str, settings: Settings, *, root: pathlib.
         model, effort = agent_values(agent_bytes) or ("unknown", "unknown")
     else:
         values = settings.engines[engine]["tiers"][tier]
-        model, effort = values["model"] or "host-selected", values["effort"]
+        model, effort = values["model"] or "host-selected", cap_auto_label(values["effort"])
     return {"engine": engine, "route": "native", "cli_version": None, "profile_id": f"oah-{tier}", "model": model,
             "effort": effort, "platform": sys.platform, "architecture": platform.machine() or "unknown",
             "root_digest": native.sha(str(root.resolve()).encode("utf-8")),

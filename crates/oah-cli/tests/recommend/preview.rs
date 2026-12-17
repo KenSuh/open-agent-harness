@@ -450,7 +450,7 @@ fn model_previews_are_native_and_read_only() {
 }
 
 #[test]
-fn v407_high_difficulty_previews_cap_effort_at_high() {
+fn high_difficulty_previews_cap_effort_at_high() {
     let project = Project::new();
     project.cache(&[
         ("gpt-6-luna", true),
@@ -555,6 +555,40 @@ fn v407_high_difficulty_previews_cap_effort_at_high() {
             );
         }
     }
+}
+
+#[test]
+fn legacy_claude_max_effort_clamps_on_high_only_model() {
+    let project = Project::new();
+    let claude_high_only = CLAUDE.replace("(low, medium, high, xhigh, max)", "(low, medium, high)");
+    project.executable("bin/claude", &claude_high_only);
+    project.config("[engines.claude.tiers.max]\neffort = \"max\"\n");
+
+    let axes = &[
+        "recommend",
+        "--kind",
+        "implementation",
+        "--intensity",
+        "max",
+        "--reasoning",
+        "max",
+        "--risk",
+        "critical",
+    ];
+    let (json, _) = run(
+        &project,
+        axes,
+        &["--engine", "claude", "--stage", "initial"],
+        None,
+    );
+    assert_eq!(
+        json.status.code(),
+        Some(0),
+        "legacy claude max=max config must clamp on high-only model: {}",
+        String::from_utf8_lossy(&json.stderr)
+    );
+    let payload: Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(payload["model"]["effort"], json!("high"));
 }
 
 #[test]
