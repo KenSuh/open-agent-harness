@@ -310,9 +310,18 @@ fn check_log(path: &Path, expected: Option<&Expected<'_>>) -> Result<bool, Error
     }
 }
 
+#[allow(dead_code)]
 pub(super) fn has_finish_transport(dir: &Path) -> Result<bool, Error> {
     open_optional(&dir.join("events.jsonl"))?
         .map_or(Ok(false), |file| event_history::has_finish_transport(&file))
+}
+
+#[allow(dead_code)]
+pub(super) fn finish_transport_lines(dir: &Path) -> Result<Vec<Vec<u8>>, Error> {
+    open_optional(&dir.join("events.jsonl"))?.map_or_else(
+        || Ok(Vec::new()),
+        |file| event_history::finish_transport_lines(&file),
+    )
 }
 
 pub(crate) fn append_skill_telemetry(dir: &Path, record: &impl Serialize) -> Result<(), Error> {

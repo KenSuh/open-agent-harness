@@ -349,7 +349,7 @@ def run_fixtures(root, source, native, unlazy, old_native=None, evidence_scope=F
             args=[*ARGS, "--allow-out-of-scope"], message="OAH_LEASE_FINISHED")
     for task, kind, code in [("task", "origin", 1), ("sibling", "observation", 0)]:
         history = PRIOR + json_line({"event": f"design_transport_{kind}", "task": task})
-        compare(f"transport-{kind}", expected=code, compatibility=True, state_files={"events.jsonl": history},
+        compare(f"transport-{kind}", expected=code, state_files={"events.jsonl": history},
                 message="OAH_DESIGN_TRANSPORT_HISTORY_UNKNOWN" if code else "OAH_LEASE_FINISHED")
     if unlazy is not None:
         def legacy_gates(*args, summary="current"):

@@ -697,3 +697,179 @@ fn field_text(raw: Option<&RawValue>) -> String {
         other => crate::review::license::python_repr(other.as_ref()),
     }
 }
+
+#[derive(Debug, Clone)]
+pub(crate) struct TransportObservation {
+    #[allow(dead_code)]
+    pub sequence: u64,
+    pub kind: String,
+    pub fact: Value,
+    #[allow(dead_code)]
+    pub record_digest: String,
+    pub ts: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TransportView {
+    pub origin: String,
+    pub task: String,
+    pub record: Value,
+    pub observations: Vec<TransportObservation>,
+    pub problem: Option<&'static str>,
+}
+
+impl TransportView {
+    pub(crate) fn last(&self, kinds: &[&str]) -> Option<&TransportObservation> {
+        self.observations
+            .iter()
+            .rev()
+            .find(|item| kinds.contains(&item.kind.as_str()))
+    }
+
+    pub(crate) fn spawned(&self) -> bool {
+        self.observations
+            .iter()
+            .any(|item| item.kind == "spawn-intent")
+    }
+
+    pub(crate) fn quiescent(&self) -> bool {
+        self.observations.iter().any(|item| {
+            matches!(
+                item.kind.as_str(),
+                "exit-observed" | "failed" | "aborted" | "no-spawn" | "boot-settled"
+            ) && item.fact.get("quiescent") == Some(&Value::Bool(true))
+        })
+    }
+
+    pub(crate) fn exposure(&self) -> Option<&Value> {
+        self.observations
+            .iter()
+            .find(|item| {
+                item.kind == "exposure"
+                    && matches!(
+                        item.fact.get("state").and_then(Value::as_str),
+                        Some("committed" | "staged")
+                    )
+            })
+            .map(|item| &item.fact)
+    }
+
+    pub(crate) fn delivered(&self) -> bool {
+        self.observations
+            .iter()
+            .any(|item| item.kind == "delivery-complete")
+    }
+
+    pub(crate) fn resolution(&self) -> Option<&TransportObservation> {
+        self.last(&["verified-cleaned", "ack-retained"])
+    }
+
+    pub(crate) fn has_retirement(&self) -> bool {
+        self.record.get("retirement").is_some_and(|value| {
+            !value.is_null() && value.as_object().is_none_or(|map| !map.is_empty())
+        })
+    }
+
+    pub(crate) fn state(&self) -> &'static str {
+        if self.problem.is_some() {
+            return "unknown";
+        }
+        let has = |kind: &str| self.observations.iter().any(|item| item.kind == kind);
+        if let Some(settled) = self.last(&["boot-settled"])
+            && self.resolution().is_none()
+        {
+            return if settled.fact.get("settle").and_then(Value::as_str) == Some("failed") {
+                "FAILED"
+            } else {
+                "ABORTED"
+            };
+        }
+        for (kind, name) in [
+            ("retired", "RETIRED"),
+            ("retirement-ack-retained", "ACK_RETAINED"),
+            ("verified-cleaned", "VERIFIED_CLEANED"),
+            ("ack-retained", "ACK_RETAINED"),
+            ("cleanup-intent", "CLEANUP_INTENT"),
+            ("delivery-complete", "DELIVERY_COMPLETE"),
+            ("aborted", "ABORTED"),
+            ("failed", "FAILED"),
+            ("no-spawn", "ABORTED"),
+            ("exit-observed", "EXIT_OBSERVED"),
+            ("running", "RUNNING"),
+            ("spawn-intent", "SPAWN_INTENT"),
+        ] {
+            if has(kind) {
+                return name;
+            }
+        }
+        "PREPARED"
+    }
+}
+
+pub(crate) fn replay_transport_lines(lines: &[Vec<u8>]) -> Vec<TransportView> {
+    let mut replay = Replay::default();
+    let mut fallback = Vec::new();
+    for line in lines {
+        let Ok(text) = std::str::from_utf8(line) else {
+            fallback.push(TransportView {
+                origin: format!(
+                    "invalid:{}",
+                    super::digest(line).trim_start_matches("sha256:")
+                ),
+                task: String::new(),
+                record: Value::Null,
+                observations: Vec::new(),
+                problem: Some("a malformed transport event cannot establish origin absence"),
+            });
+            continue;
+        };
+        let (Ok(raw), Ok(event)) = (
+            serde_json::from_str::<&RawValue>(text),
+            serde_json::from_str::<Value>(text),
+        ) else {
+            fallback.push(TransportView {
+                origin: format!(
+                    "invalid:{}",
+                    super::digest(line).trim_start_matches("sha256:")
+                ),
+                task: String::new(),
+                record: Value::Null,
+                observations: Vec::new(),
+                problem: Some("a malformed transport event cannot establish origin absence"),
+            });
+            continue;
+        };
+        let kind =
+            member(raw, "event").and_then(|kind| serde_json::from_str::<String>(kind.get()).ok());
+        if let Some(kind @ ("design_transport_origin" | "design_transport_observation")) =
+            kind.as_deref()
+        {
+            replay.event(raw, event, kind == "design_transport_origin");
+        }
+    }
+    let mut views: Vec<TransportView> = replay
+        .views
+        .into_iter()
+        .map(|view| TransportView {
+            origin: view.origin,
+            task: view.task,
+            record: view.record,
+            observations: view
+                .observations
+                .into_iter()
+                .map(|obs| TransportObservation {
+                    sequence: obs.sequence,
+                    kind: obs.kind,
+                    fact: serde_json::from_str(obs.fact.get()).unwrap_or(Value::Null),
+                    record_digest: obs.record_digest,
+                    ts: obs
+                        .ts
+                        .and_then(|raw| serde_json::from_str::<String>(raw.get()).ok()),
+                })
+                .collect(),
+            problem: view.problem,
+        })
+        .collect();
+    views.extend(fallback);
+    views
+}

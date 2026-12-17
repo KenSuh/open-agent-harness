@@ -43,7 +43,7 @@ impl<'a> Expected<'a> {
 pub(super) fn recorded(file: &File, expected: Option<&Expected<'_>>) -> Result<bool, Error> {
     let mut matched = false;
     let mut conflict = false;
-    scan(file, |fields| {
+    scan(file, |_, fields| {
         if let Some(expected) = expected
             && let Some(Field::Text(id)) = fields.get(b"transaction_id".as_slice())
             && id.as_ref() == expected.id
@@ -60,16 +60,32 @@ pub(super) fn recorded(file: &File, expected: Option<&Expected<'_>>) -> Result<b
     }
 }
 
+#[allow(dead_code)]
 pub(super) fn has_finish_transport(file: &File) -> Result<bool, Error> {
     let mut seen = false;
-    scan(file, |fields| {
-        seen |= matches!(fields.get(b"event".as_slice()), Some(Field::Text(kind))
-            if matches!(kind.as_ref(), b"design_transport_origin" | b"design_transport_observation"));
+    scan(file, |_, fields| {
+        seen |= is_finish_transport(&fields);
     })?;
     Ok(seen)
 }
 
-fn scan(file: &File, mut visit: impl FnMut(Fields<'_>)) -> Result<(), Error> {
+#[allow(dead_code)]
+pub(super) fn finish_transport_lines(file: &File) -> Result<Vec<Vec<u8>>, Error> {
+    let mut lines = Vec::new();
+    scan(file, |row, fields| {
+        if is_finish_transport(&fields) {
+            lines.push(row.to_vec());
+        }
+    })?;
+    Ok(lines)
+}
+
+fn is_finish_transport(fields: &Fields<'_>) -> bool {
+    matches!(fields.get(b"event".as_slice()), Some(Field::Text(kind))
+        if matches!(kind.as_ref(), b"design_transport_origin" | b"design_transport_observation"))
+}
+
+fn scan(file: &File, mut visit: impl FnMut(&[u8], Fields<'_>)) -> Result<(), Error> {
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
     loop {
@@ -85,7 +101,10 @@ fn scan(file: &File, mut visit: impl FnMut(Fields<'_>)) -> Result<(), Error> {
             });
         }
         let row = line.strip_suffix(b"\n").ok_or(Error::Event)?;
-        visit(decode(std::str::from_utf8(row).map_err(|_| Error::Event)?)?);
+        visit(
+            row,
+            decode(std::str::from_utf8(row).map_err(|_| Error::Event)?)?,
+        );
     }
     Ok(())
 }
