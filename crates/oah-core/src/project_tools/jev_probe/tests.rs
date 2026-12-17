@@ -134,7 +134,7 @@ fn assert_wire(request: &Request, wire: &Value, key: &str, case: &str) {
         .map(|(name, value)| (name.clone(), json!(value)))
         .collect();
     let body = std::str::from_utf8(request.body().expect("a POST body")).unwrap();
-    let recorded = json!({
+    let mut recorded = json!({
         "url": request.url,
         "method": "POST",
         "headers": headers,
@@ -142,9 +142,19 @@ fn assert_wire(request: &Request, wire: &Value, key: &str, case: &str) {
         "timeout": request.deadline.as_secs_f64(),
         "limit": request.limit,
     });
-    assert_eq!(&recorded, wire, "{case}");
     assert!(!recorded.to_string().contains(key), "{case}");
     assert!(!format!("{request:?}").contains(key), "{case}");
+    assert_eq!(
+        wire["headers"]["user-agent"], "open-agent-harness/1.7.14",
+        "{case}: pinned user-agent"
+    );
+    assert_eq!(
+        recorded["headers"]["user-agent"],
+        concat!("open-agent-harness/", env!("CARGO_PKG_VERSION")),
+        "{case}: candidate user-agent"
+    );
+    recorded["headers"]["user-agent"] = wire["headers"]["user-agent"].clone();
+    assert_eq!(&recorded, wire, "{case}");
 }
 
 #[test]
