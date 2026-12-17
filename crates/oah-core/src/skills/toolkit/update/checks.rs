@@ -282,14 +282,11 @@ fn builtin_privacy(files: &BTreeMap<&str, &[u8]>) -> Vec<String> {
                 } else {
                     u16::from_be_bytes
                 };
-                let mut chunks = rest.chunks_exact(2);
+                let (pairs, remainder) = rest.as_chunks::<2>();
                 let mut text = String::from_utf16_lossy(
-                    &chunks
-                        .by_ref()
-                        .map(|pair| decode([pair[0], pair[1]]))
-                        .collect::<Vec<_>>(),
+                    &pairs.iter().copied().map(decode).collect::<Vec<_>>(),
                 );
-                if !chunks.remainder().is_empty() {
+                if !remainder.is_empty() {
                     text.push('\u{fffd}');
                 }
                 text

@@ -114,7 +114,7 @@ impl Folder {
 
             let meta = self.dir.path().join(name).symlink_metadata().ok()?;
             (meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
-                .then(|| meta.len())
+                .then_some(meta.len())
         }
     }
 

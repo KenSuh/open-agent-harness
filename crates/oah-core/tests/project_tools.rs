@@ -66,6 +66,7 @@ impl Fixture {
                 "user.email=example@example.invalid",
             ])
             .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
+            .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
             .args(args)
             .env_clear()
             .envs(self.session.env().vars())

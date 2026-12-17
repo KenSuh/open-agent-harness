@@ -101,7 +101,7 @@ pub(super) fn check(
             }
         };
         if !output.status.success() {
-            let code = output.status.code().unwrap_or_else(|| {
+            let code = output.status.code().unwrap_or({
                 #[cfg(unix)]
                 {
                     use std::os::unix::process::ExitStatusExt;

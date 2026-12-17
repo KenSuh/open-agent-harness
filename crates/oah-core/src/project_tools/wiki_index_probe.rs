@@ -324,20 +324,18 @@ pub(super) fn inside(path: &Path, folder: &Path) -> bool {
     };
     path.ancestors().any(|parent| {
         fs::canonicalize(parent).is_ok_and(|resolved| {
-            if resolved.starts_with(&folder) {
-                return true;
-            }
             #[cfg(target_os = "macos")]
             {
                 use std::os::unix::fs::MetadataExt;
-                fs::metadata(resolved)
-                    .ok()
-                    .zip(fs::metadata(&folder).ok())
-                    .is_some_and(|(a, b)| a.dev() == b.dev() && a.ino() == b.ino())
+                resolved.starts_with(&folder)
+                    || fs::metadata(resolved)
+                        .ok()
+                        .zip(fs::metadata(&folder).ok())
+                        .is_some_and(|(a, b)| a.dev() == b.dev() && a.ino() == b.ino())
             }
             #[cfg(windows)]
             {
-                false
+                resolved.starts_with(&folder)
             }
         })
     })

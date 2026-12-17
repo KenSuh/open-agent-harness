@@ -227,7 +227,7 @@ fn leftovers_base(env: &Env) -> Result<PathBuf, super::FsxError> {
                 "LOCALAPPDATA is not set to an absolute folder",
             ));
         }
-        return Ok(path.join("oah").join("scratch"));
+        Ok(path.join("oah").join("scratch"))
     }
     #[cfg(not(windows))]
     {
