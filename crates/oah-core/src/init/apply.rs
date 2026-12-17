@@ -13,6 +13,7 @@ use crate::{
         LockOptions,
         skill_publish::{Folder, PublishError},
     },
+    intent::python_space,
     lease_document::StateLock,
     paths::Env,
     project_tools::{
@@ -36,12 +37,16 @@ mod ignore;
 const GENERATOR: Generator = Generator::Oah1_7_14;
 const WIKI_LOCK: &str = ".lock";
 
+/// Checks and applies a native local plan. `ask` is available only on a terminal;
+/// it must flush the prompt before reading and return `None` at end of input.
+/// A return value of `None` from `apply_local` hands the command to compatibility.
 pub fn apply_local(
     env: &Env,
     given: &BTreeMap<String, bool>,
     lang: Option<&str>,
     force: bool,
     mut out: impl FnMut(&str),
+    ask: Option<impl FnOnce(&str) -> io::Result<Option<String>>>,
 ) -> Option<Result<u8, PreviewError>> {
     if QUESTIONS
         .iter()
@@ -129,6 +134,14 @@ pub fn apply_local(
     }
     let folder = Folder::open_checked(&root);
     #[cfg(windows)]
+    let scratch = scratch.filter(|path| {
+        ask.is_none()
+            || crate::paths::canonical_folder(&plan.state).map_or_else(
+                |_| !path.starts_with(&plan.state),
+                |state| !path.starts_with(state),
+            )
+    });
+    #[cfg(windows)]
     match preflight_windows_replacements(&root, folder.as_ref(), scratch.as_deref(), render) {
         Ok(true) => {}
         Ok(false) => return None,
@@ -159,6 +172,12 @@ pub fn apply_local(
 
     out(&banner);
     preview::show_plan(render, &mut out);
+    if let Some(ask) = ask
+        && render.changes() != 0
+        && let Err(error) = confirm(ask)
+    {
+        return Some(Err(error));
+    }
     out("");
     out("Sign-in:");
     for check in &render.sign_ins {
@@ -230,6 +249,27 @@ pub fn apply_local(
         out(&line);
     }
     Some(Ok(exit))
+}
+
+fn confirm(ask: impl FnOnce(&str) -> io::Result<Option<String>>) -> Result<(), PreviewError> {
+    match ask("Apply this plan? [Y/n] ") {
+        Ok(Some(reply)) => {
+            let reply = reply.trim_matches(python_space);
+            if reply.is_empty()
+                || reply.eq_ignore_ascii_case("y")
+                || reply.eq_ignore_ascii_case("yes")
+            {
+                return Ok(());
+            }
+        }
+        Ok(None) => {}
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {}
+        Err(_) => return Err(PreviewError::storage()),
+    }
+    Err(PreviewError::new(
+        1,
+        "OAH_INIT_DECLINED: nothing was changed. Run oah init again when you are ready; oah init --dry-run shows the plan without asking",
+    ))
 }
 
 #[cfg(windows)]

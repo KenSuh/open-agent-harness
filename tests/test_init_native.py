@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 import io
 import json
 import os
@@ -108,6 +109,17 @@ class InitFixture(unittest.TestCase):
                     data = path.read_bytes()
                 result[path.relative_to(area).as_posix()] = (mode, data)
         return result
+
+    def project_result(self, root):
+        inventory = self.inventory(root)
+        project = {name: entry for name, entry in inventory.items() if name != ".git" and not name.startswith(".git/")}
+        maps = {}
+        for name, (_, data) in inventory.items():
+            if name.startswith(".git/oah/impact/maps/") and name.endswith(".json"):
+                saved = json.loads(data)
+                saved.pop("updated_at")
+                maps[name] = saved
+        return project, maps
 
     def run_cli(self, cmd, args, cwd, env):
         # CPython treats Windows NUL as a terminal. An empty pipe gives both CLIs noninteractive EOF.
@@ -338,20 +350,179 @@ class NativeInitParity(InitFixture):
         self.assertEqual(self.inventory(area), before)
 
 
+@unittest.skipUnless(NATIVE and sys.platform == "darwin", "native terminal Init uses macOS APFS")
+class NativeInitConsent(InitFixture):
+    prompt = b"Apply this plan? [Y/n] "
+
+    def run_terminal(self, command: Sequence[str | Path], args: tuple[str, ...], root: Path,
+                     env: dict[str, str], reply: bytes | None = None, *,
+                     redirect: tuple[int, int] | None = None) -> tuple[int, bytes]:
+        import errno
+        import pty
+        import select
+        import signal
+        import termios
+        import time
+
+        area = root.parent
+        before = self.inventory(area)
+        pid, master = pty.fork()
+        if pid == 0:
+            try:
+                settings = termios.tcgetattr(0)
+                settings[3] &= ~termios.ECHO
+                termios.tcsetattr(0, termios.TCSANOW, settings)
+                if redirect is not None:
+                    stream, destination = redirect
+                    os.dup2(destination, stream)
+                os.chdir(root)
+                os.execve(command[0], [*command, *args], env)
+            finally:
+                os._exit(127)
+
+        output = bytearray()
+        deadline = time.monotonic() + 30
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                self.assertGreater(remaining, 0, f"Terminal stalled with output {bytes(output)!r}")
+                ready, _, _ = select.select([master], [], [], remaining if redirect is None else min(remaining, 0.05))
+                if ready:
+                    try:
+                        chunk = os.read(master, 65536)
+                    except OSError as error:
+                        if error.errno != errno.EIO:
+                            raise
+                        break
+                    if not chunk:
+                        break
+                    output.extend(chunk)
+                if reply is None:
+                    continue
+                captured = os.pread(redirect[1], 65536, 0) if redirect is not None else b""
+                if self.prompt in output or self.prompt in captured:
+                    if redirect is None:
+                        self.assertTrue(output.endswith(b"End of plan.\r\n" + self.prompt), bytes(output))
+                    self.assertEqual(self.inventory(area), before, "Init wrote before approval")
+                    os.write(master, reply)
+                    reply = None
+        finally:
+            os.close(master)
+            if sys.exc_info()[0] is not None:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            _, status = os.waitpid(pid, 0)
+        self.assertIsNone(reply, bytes(output))
+        return os.waitstatus_to_exitcode(status), bytes(output).replace(b"\r\n", b"\n")
+
+    def test_confirmation_matches_v1_7_14(self) -> None:
+        recorded = tuple(flag for flag in APPLY if flag != "--without-jev")
+        for name, args, reply, status, files in (
+            ("explicit yes", APPLY, b" \tYeS \n", 0, {}),
+            ("default yes with recorded answer", recorded, b"\n", 0,
+             {".oah/config.toml": b"[rerank]\nenabled = false\n"}),
+            ("no", APPLY, b"n\n", 1, {}),
+            ("invalid", APPLY, b"later\n", 1, {}),
+            ("EOF", APPLY, b"\x04", 1, {}),
+            ("--yes still prompts", (*APPLY, "--yes"), b"no\n", 1, {}),
+        ):
+            with self.subTest(name=name):
+                area, root, env = self.fixture(tools=LOCAL_TOOLS, signed_in=True, commit=True, files=files)
+                original = area / "original"
+                shutil.copytree(root, original, symlinks=True)
+                python_env = dict(env, PYTHONPATH=str(self.scratch / "src"), PYTHONUTF8="1")
+                before = self.inventory(area)
+                released = self.run_terminal(self.oracle, args, root, python_env, reply)
+                self.assertEqual(released[0], status, released[1])
+                if status == 1:
+                    self.assertEqual(self.inventory(area), before)
+                root.rename(area / "released")
+                original.rename(root)
+                before = self.inventory(area)
+                native = self.run_terminal([self.native], args, root, env, reply)
+                self.assertEqual(native, released)
+                if status == 1:
+                    self.assertEqual(self.inventory(area), before)
+                else:
+                    self.assertEqual(self.project_result(root), self.project_result(area / "released"))
+                    self.assertIn(b"OAH_INIT_DONE", native[1])
+                    self.assertIn(b"impact=built", native[1])
+                    unchanged = self.run_terminal([self.native], args, root, env)
+                    self.assertEqual(unchanged, self.run_terminal(self.oracle, args, root, python_env))
+                    self.assertIn(b"OAH_INIT_UNCHANGED impact=fresh", unchanged[1])
+                self.assertFalse((area / "unexpected-tool-execution").exists())
+
+    def test_interrupt_at_confirmation_leaves_project_unchanged(self) -> None:
+        import signal
+
+        area, root, env = self.fixture(tools=LOCAL_TOOLS, signed_in=True, commit=True)
+        before = self.inventory(area)
+        python_env = dict(env, PYTHONPATH=str(self.scratch / "src"), PYTHONUTF8="1")
+        released = self.run_terminal(self.oracle, APPLY, root, python_env, b"\x03")
+        self.assertEqual(released[0], 1, released[1])
+        self.assertIn(b"OAH_INIT_STOPPED:", released[1])
+        self.assertEqual(self.inventory(area), before)
+        native = self.run_terminal([self.native], APPLY, root, env, b"\x03")
+        self.assertEqual(native[0], -signal.SIGINT, native[1])
+        self.assertEqual(self.inventory(area), before)
+
+    def test_confirmation_stream_matches_v1_7_14(self) -> None:
+        area, root, env = self.fixture(tools=LOCAL_TOOLS, signed_in=True, commit=True)
+        python_env = dict(env, PYTHONPATH=str(self.scratch / "src"), PYTHONUTF8="1")
+        before = self.inventory(area)
+        for stream, name in ((1, "stdout"), (2, "stderr")):
+            with self.subTest(redirected=name):
+                def decline(command, environ):
+                    with tempfile.TemporaryFile(dir=self.scratch) as captured:
+                        status, terminal = self.run_terminal(command, APPLY, root, environ, b"n\n",
+                                                             redirect=(stream, captured.fileno()))
+                        captured.seek(0)
+                        redirected = captured.read()
+                    self.assertEqual(self.inventory(area), before)
+                    return status, terminal, redirected
+
+                released = decline(self.oracle, python_env)
+                status, terminal, redirected = released
+                self.assertEqual(status, 1)
+                self.assertNotIn(self.prompt, terminal)
+                self.assertEqual(redirected.count(self.prompt), 1)
+                stdout, stderr = (redirected, terminal) if stream == 1 else (terminal, redirected)
+                self.assertIn(b"End of plan.\n", stdout)
+                self.assertIn(b"OAH_INIT_DECLINED:", stderr)
+                self.assertEqual(decline([self.native], env), released)
+
+    def test_terminal_dry_run_and_compatibility_routes(self) -> None:
+        area, root, env = self.fixture(tools=LOCAL_TOOLS, signed_in=True, commit=True)
+        python_env = dict(env, PYTHONPATH=str(self.scratch / "src"), PYTHONUTF8="1")
+        before = self.inventory(area)
+        args = (*APPLY, "--dry-run", "--yes")
+        native = self.run_terminal([self.native], args, root, env)
+        self.assertEqual(native, self.run_terminal(self.oracle, args, root, python_env))
+        self.assertEqual(native[0], 0, native[1])
+        self.assertEqual(self.inventory(area), before)
+
+        shim = area / "python3"
+        shim.write_text('#!/bin/sh\ntest -t 0 || exit 98\nshift 5\nprintf "compat <%s>\\n" "$@"\nexit 37\n')
+        shim.chmod(0o700)
+        env["OPEN_AGENT_HARNESS_PYTHON"] = str(shim)
+        before = self.inventory(area)
+        hooks = tuple("--with-hooks" if flag == "--without-hooks" else flag for flag in APPLY)
+        for args, environ in (
+            ((*APPLY[:-1], "--yes"), env),
+            (("--", *hooks, "--yes"), env),
+            ((*APPLY, "--yes"), dict(env, TMPDIR=str(root))),
+        ):
+            with self.subTest(args=args, tmpdir=environ.get("TMPDIR")):
+                expected = "".join(f"compat <{arg}>\n" for arg in args).encode()
+                self.assertEqual(self.run_terminal([self.native], args, root, environ), (37, expected))
+                self.assertEqual(self.inventory(area), before)
+
+
 @unittest.skipUnless(NATIVE and (sys.platform == "darwin" or (os.name == "nt" and WIN_SHIM)),
                      "native local apply uses macOS or Windows with OAH_TEST_INIT_WINDOWS_SHIM")
 class NativeInitApply(InitFixture):
-    def project_result(self, root):
-        inventory = self.inventory(root)
-        project = {name: entry for name, entry in inventory.items() if name != ".git" and not name.startswith(".git/")}
-        maps = {}
-        for name, (_, data) in inventory.items():
-            if name.startswith(".git/oah/impact/maps/") and name.endswith(".json"):
-                saved = json.loads(data)
-                saved.pop("updated_at")
-                maps[name] = saved
-        return project, maps
-
     maxDiff = None
 
     def compare_applies(self, args, *, repair=None, before_first=None, **fixture):
@@ -454,6 +625,58 @@ class NativeInitApply(InitFixture):
         self.assertTrue(updated.startswith(original), updated)
         self.assertGreater(len(updated), len(original))
         self.assertEqual(effective_access(), access)
+
+    @unittest.skipUnless(os.name == "nt", "requires a Windows console on fixed NTFS")
+    def test_windows_interactive_replacement_scratch_handoff(self):
+        if sys.stdin is None or not sys.stdin.isatty():
+            self.skipTest("requires Windows console stdin")
+
+        system = Path(os.environ["SystemRoot"]) / "System32"
+        account = subprocess.check_output([system / "whoami.exe", "/user", "/fo", "csv", "/nh"], timeout=10)
+        sid = account.strip().rsplit(b",", 1)[-1].strip(b'"').decode("ascii")
+        self.assertRegex(sid, r"^S-1-(?:[0-9]+-)+[0-9]+$")
+        icacls = system / "icacls.exe"
+        system_and_administrators = ("*S-1-5-18", "*S-1-5-32-544")
+        original = b"# Existing ignore rules\r\n"
+        for scratch_in_state in (False, True):
+            with self.subTest(scratch="state" if scratch_in_state else "project"):
+                area, root, env = self.fixture(files={".gitignore": original}, tools=LOCAL_TOOLS,
+                                               signed_in=True, commit=True)
+                state = area / "state fixture" / "configured state"
+                for directory in (state.parent, state):
+                    directory.mkdir(mode=0o700)
+                    subprocess.run([icacls, directory, "/grant:r", f"*{sid}:(OI)(CI)F", "/inheritance:r"],
+                                   check=True, capture_output=True, timeout=10)
+                    subprocess.run([icacls, directory, "/remove", *system_and_administrators],
+                                   check=True, capture_output=True, timeout=10)
+                    subprocess.run([icacls, directory, "/setowner", f"*{sid}"],
+                                   check=True, capture_output=True, timeout=10)
+                scratch = (state if scratch_in_state else root) / "fixture temp"
+                scratch.mkdir()
+                env.update(OAH_STATE_DIR=str(state), TEMP=str(scratch), TMP=str(scratch))
+                before = self.inventory(area)
+                scratch_mtime = scratch.stat().st_mtime_ns
+
+                interactive = subprocess.run([self.native, *APPLY], cwd=root, env=env,
+                                             stdin=sys.stdin, capture_output=True, timeout=45)
+                self.assertEqual((interactive.returncode, interactive.stdout), (69, b""), interactive.stderr)
+                self.assertTrue(interactive.stderr.startswith(b"OAH_SOURCE_PYTHON_INVALID:"), interactive.stderr)
+                self.assertNotIn(b"Apply this plan?", interactive.stderr)
+                self.assertEqual(self.inventory(area), before)
+                self.assertEqual(scratch.stat().st_mtime_ns, scratch_mtime)
+
+                if scratch_in_state:
+                    status, stdout, stderr = self.run_cli([self.native], APPLY, root, env)
+                    self.assertEqual((status, stderr), (0, b""), stdout)
+                    self.assertIn(b"OAH_INIT_DONE", stdout)
+                    updated = (root / ".gitignore").read_bytes()
+                    self.assertTrue(updated.startswith(original), updated)
+                    self.assertGreater(len(updated), len(original))
+                    changed = self.inventory(area)
+                    allowed = tuple(f"{path.relative_to(area).as_posix()}/" for path in (root, state))
+                    for name in before.keys() | changed.keys():
+                        if not name.startswith(allowed):
+                            self.assertEqual(changed.get(name), before.get(name), name)
 
     @unittest.skipUnless(os.name == "nt", "requires Windows NTFS")
     def test_windows_protected_replacement_preflight(self):

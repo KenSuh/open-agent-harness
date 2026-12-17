@@ -273,16 +273,20 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
 #[cfg(any(target_os = "macos", windows))]
 fn apply(options: &Options<'_>) -> Option<ExitCode> {
     use std::io::IsTerminal;
-    if io::stdin().is_terminal() {
-        return None;
-    }
     let env = Env::from_process().ok()?;
-    let mut stdout = io::stdout().lock();
-    let status =
-        oah_core::init::apply_local(&env, &options.given, options.lang, options.force, |text| {
-            line(&mut stdout, text);
-            let _ = io::Write::flush(&mut stdout);
-        })?;
+    let stdout = io::stdout();
+    let status = oah_core::init::apply_local(
+        &env,
+        &options.given,
+        options.lang,
+        options.force,
+        |text| {
+            let mut out = stdout.lock();
+            line(&mut out, text);
+            let _ = io::Write::flush(&mut out);
+        },
+        io::stdin().is_terminal().then_some(terminal_reply),
+    )?;
     Some(match status {
         Ok(exit) => ExitCode::from(exit),
         Err(error) => {
@@ -290,6 +294,25 @@ fn apply(options: &Options<'_>) -> Option<ExitCode> {
             ExitCode::from(error.exit)
         }
     })
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn terminal_reply(prompt: &str) -> io::Result<Option<String>> {
+    use std::io::IsTerminal;
+
+    let stdout = io::stdout();
+    let write_prompt = |output: &mut dyn io::Write| {
+        output.write_all(prompt.as_bytes())?;
+        output.flush()
+    };
+    if stdout.is_terminal() {
+        write_prompt(&mut io::stderr().lock())?;
+    } else {
+        write_prompt(&mut stdout.lock())?;
+    }
+    let mut reply = String::new();
+    let read = io::stdin().read_line(&mut reply)?;
+    Ok((read != 0).then_some(reply))
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
