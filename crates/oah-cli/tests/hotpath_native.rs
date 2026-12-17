@@ -2,6 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+#[cfg(any(target_os = "macos", windows))]
 use serde_json::{Value, json};
 
 fn command(program: &str, home: &Path, cwd: &Path) -> Command {
