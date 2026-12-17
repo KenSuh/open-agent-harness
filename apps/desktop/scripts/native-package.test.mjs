@@ -11,13 +11,15 @@ function write(file) {
   writeFileSync(file, "fixture");
 }
 
-test("native package validation checks the complete macOS app and Windows install layouts", (t) => {
+test("native package validation checks the complete macOS app, Windows install and Linux package layouts", (t) => {
   const root = mkdtempSync(join(realpathSync(tmpdir()), "oah-package-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const bundle = join(root, "mounted or extracted", "OAH.app");
   const mac = join(bundle, "Contents", "MacOS");
   const framework = join(bundle, "Contents", "Frameworks", "Python.framework");
   const win = join(root, "Windows install");
+  const linuxExtracted = join(root, "squashfs-root", "usr");
+  const linuxFlat = join(root, "Linux install");
   const inputs = [
     ["darwin", bundle, join(mac, "oah-desktop"), join(mac, "oah"), [
       [join(mac, "oah-project-tools"), /legacy packaged runner/],
@@ -30,6 +32,16 @@ test("native package validation checks the complete macOS app and Windows instal
       [join(win, "resources", "python311.DLL"), /bundled Python/],
       [join(win, "resources", "pythonw.exe"), /bundled Python/],
       [join(win, "resources", "base_library.zip"), /bundled Python/],
+    ]],
+    ["linux", join(linuxExtracted, "bin", "oah-desktop"), join(linuxExtracted, "bin", "oah-desktop"), join(linuxExtracted, "bin", "oah"), [
+      [join(linuxExtracted, "bin", "oah-project-tools"), /legacy packaged runner/],
+      [join(linuxExtracted, "lib", "libpython3.12.so.1.0"), /bundled Python/],
+      [join(linuxExtracted, "lib", "python3"), /bundled Python/],
+      [join(linuxExtracted, "share", "oah", "base_library.zip"), /bundled Python/],
+    ]],
+    ["linux", join(linuxFlat, "oah-desktop"), join(linuxFlat, "oah-desktop"), join(linuxFlat, "oah"), [
+      [join(linuxFlat, "oah-project-tools-linux"), /legacy packaged runner/],
+      [join(linuxFlat, "libpython3.12.so"), /bundled Python/],
     ]],
   ];
   for (const [platform, input, app, cli, unexpected] of inputs) {

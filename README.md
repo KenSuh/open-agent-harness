@@ -43,7 +43,7 @@ Have [Git 2.31 or later](https://git-scm.com/downloads) on your `PATH` (`git --v
    - **macOS.** Open the verified DMG, drag OAH into **Applications**, and launch it. Because the app is ad hoc signed (not Apple-notarized), macOS may block the first launch — open **System Settings → Privacy & Security → Open Anyway** and confirm. macOS remembers this choice for OAH on this Mac. [Apple’s guide to opening apps](https://support.apple.com/en-us/102445)
    - **Windows.** Run the verified NSIS installer (`OAH_1.8.0_x64-setup.exe`). Because it is unsigned, Microsoft Defender SmartScreen may warn ("Windows protected your PC") — after confirming the SHA-256 hash matches `SHA256SUMS`, choose **More info → Run anyway** (organization policies may still restrict unsigned installers). If OAH detects Git older than 2.31 on launch, it shows the installed and required versions before closing — update Git for Windows and reopen OAH.
 
-Already using OAH? Open **Settings → General → Check for app updates**, then choose **Install and restart**. OAH verifies the release signature before installing. For versions before v1.2.0, use the current installer. Want to use the CLI directly in a terminal? See [Native CLI](#source-cli) ([macOS guide](docs/install-macos.md) · [Windows guide](docs/install-windows.md)).
+Already using OAH? Open **Settings → General → Check for app updates**, then choose **Install and restart**. OAH verifies the release signature before installing. For versions before v1.2.0, use the current installer. Want to use the CLI directly in a terminal? See [Native CLI](#source-cli) ([macOS guide](docs/install-macos.md) · [Windows guide](docs/install-windows.md) · [Linux guide](docs/install-linux.md)).
 
 ## First run
 
@@ -250,6 +250,7 @@ Install the bundled native Rust `oah` CLI directly from OAH Desktop (**Settings 
 
 - **macOS:** Download [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.0/install.sh) or build from the [v1.8.0 release](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.8.0). [macOS CLI guide](docs/install-macos.md)
 - **Windows:** Download [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.0/install.ps1) or build from the [v1.8.0 release](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.8.0). [Windows CLI guide](docs/install-windows.md)
+- **Linux (`x86_64`):** Download the standalone CLI `.tar.gz` or Desktop `.AppImage` / `.deb` from GitHub Releases, or build from source. [Linux install guide](docs/install-linux.md)
 
 Then open a new terminal and check the version.
 
@@ -415,7 +416,7 @@ cause. See the project plan for scope and prerequisites.
 | [Troubleshooting](docs/troubleshooting.md) | The common `OAH_*` refusals, what they mean and what to run next. |
 | [Keys](docs/keys.md) | Where each optional key lives, and what is off without it. |
 | [Upgrade](docs/upgrade.md) | Updating `oah`, your project files, skills, MCP templates and models, and what changes by release. |
-| [Install on macOS](docs/install-macos.md), [on Windows](docs/install-windows.md) | The installers, step by step. |
+| [Install on macOS](docs/install-macos.md), [on Windows](docs/install-windows.md), [on Linux](docs/install-linux.md) | The installers, step by step. |
 | [CI starter](docs/ci-starter.md) | `oah ci init`, reading CI results and making checks required. |
 | [Companion apps](docs/companions.md) | Orca and Aside: what they add and how to set them up. |
 | [Toolkit](docs/toolkit.md) | Every bundled or linked skill, MCP template and CLI, with its source and license. |

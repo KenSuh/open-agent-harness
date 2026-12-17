@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       installers:
-        description: "Also build the unsigned installers (one macOS Apple Silicon DMG, one Windows x64 NSIS setup)"
+        description: "Also build the unsigned installers (macOS Apple Silicon DMG, Windows x64 NSIS setup, Linux x86_64 CLI tar.gz + AppImage + deb)"
         type: boolean
         default: false
       candidate:
@@ -57,7 +57,7 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: cargo fmt --all --check
       # The desktop shell needs the system webview libraries, so the every-PR job leaves it out; the manual
-      # desktop job below builds and starts it on macOS and Windows.
+      # desktop job below builds and starts it on Linux, macOS and Windows.
       - name: Clippy
         if: matrix.os == 'ubuntu-latest'
         run: cargo clippy --workspace --all-targets --locked --exclude oah-desktop -- -D warnings
@@ -107,7 +107,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -116,6 +116,26 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
+      - name: Install Linux Desktop build dependencies
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          appindicator_pkg="libayatana-appindicator3-dev"
+          if ! apt-cache show "$appindicator_pkg" >/dev/null 2>&1; then
+            appindicator_pkg="libappindicator3-dev"
+          fi
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            "$appindicator_pkg" \
+            librsvg2-dev \
+            libxdo-dev \
+            libssl-dev \
+            patchelf \
+            file \
+            xvfb
       - name: Install the stable toolchain
         shell: bash
         run: |
@@ -138,8 +158,8 @@ jobs:
           OAH_STAGE_TEST_CLI="$cli" node --test apps/desktop/scripts/{stage-cli,native-package,smoke-start}.test.mjs
       - name: Build the desktop app
         run: cargo build -p oah-desktop --release --locked --features tauri/custom-protocol
-      - name: Lint the Windows desktop shell
-        if: matrix.os == 'windows-latest'
+      - name: Lint the desktop shell
+        if: matrix.os == 'windows-latest' || matrix.os == 'ubuntu-latest'
         shell: bash
         run: |
           rustup component add --toolchain stable clippy
@@ -152,7 +172,11 @@ jobs:
         run: |
           app="target/release/oah-desktop"
           if [ "$RUNNER_OS" = "Windows" ]; then app="$app.exe"; fi
-          node apps/desktop/scripts/smoke-start.mjs --app "$app"
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a node apps/desktop/scripts/smoke-start.mjs --app "$app"
+          else
+            node apps/desktop/scripts/smoke-start.mjs --app "$app"
+          fi
 
   installer:
     name: installer (${{ matrix.platform }}, manual)
@@ -174,6 +198,12 @@ jobs:
             target: x86_64-pc-windows-msvc
             runner_arch: X64
             bundle: nsis
+            config: ""
+          - os: ubuntu-latest
+            platform: linux-x64
+            target: x86_64-unknown-linux-gnu
+            runner_arch: X64
+            bundle: appimage,deb
             config: ""
     steps:
       - name: Check the requested candidate
@@ -203,6 +233,26 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
+      - name: Install Linux Desktop build dependencies
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          appindicator_pkg="libayatana-appindicator3-dev"
+          if ! apt-cache show "$appindicator_pkg" >/dev/null 2>&1; then
+            appindicator_pkg="libappindicator3-dev"
+          fi
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            "$appindicator_pkg" \
+            librsvg2-dev \
+            libxdo-dev \
+            libssl-dev \
+            patchelf \
+            file \
+            xvfb
       - name: Install the stable toolchain
         shell: bash
         run: |
@@ -236,6 +286,10 @@ jobs:
           BUNDLE: ${{ matrix.bundle }}
           CONFIG: ${{ matrix.config }}
         run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            export APPIMAGE_EXTRACT_AND_RUN=1
+            export NO_STRIP=true
+          fi
           set -- build --ci --verbose --bundles "$BUNDLE" --target "$TARGET"
           if [ -n "$CONFIG" ]; then set -- "$@" --config "$CONFIG"; fi
           # Everything after the second -- goes to Tauri's cargo runner, so the desktop build uses Cargo.lock as is,
@@ -249,71 +303,124 @@ jobs:
         run: |
           set -euo pipefail
           workspace="$(pwd -P)"
-          dir="target/$TARGET/release/bundle/$BUNDLE"
-          case "$BUNDLE" in
-            dmg) suffix=".dmg"; label="_aarch64.dmg" ;;
-            nsis) suffix=".exe"; label="_x64-setup.exe" ;;
-          esac
-          shopt -s nullglob
-          found=("$dir"/*"$suffix")
-          if [ "${#found[@]}" -ne 1 ]; then
-            echo "::error::expected exactly one $suffix file in $dir, found ${#found[@]}: ${found[*]:-none}"
-            exit 1
-          fi
-          file="${found[0]}"
-          name="$(basename "$file")"
-          real="$(cd "$(dirname "$file")" && pwd -P)/$name"
-          if [ -L "$file" ] || [ ! -f "$file" ] || [ "${real#"$workspace"/}" = "$real" ]; then
-            echo "::error::$file is not a regular file inside the workspace"
-            exit 1
-          fi
-          case "$name" in
-            *"$label") ;;
-            *) echo "::error::$name does not carry the $label architecture label"; exit 1 ;;
-          esac
-          fail() { echo "::error::$*"; exit 1; }
+          out="$workspace/installer-out"
+          mkdir "$out"
+          fail() { echo "::error::$*" >&2; exit 1; }
+          check_workspace_regular_file() {
+            local file="$1" name real
+            name="$(basename "$file")"
+            real="$(cd "$(dirname "$file")" && pwd -P)/$name"
+            if [ -L "$file" ] || [ ! -f "$file" ] || [ "${real#"$workspace"/}" = "$real" ]; then
+              fail "$file is not a regular file inside the workspace"
+            fi
+          }
+          record_artifact() {
+            local src="$1" name hash
+            name="$(basename "$src")"
+            cp "$src" "$out/$name"
+            hash="$( (sha256sum "$out/$name" 2>/dev/null || shasum -a 256 "$out/$name") | awk '{print $1}' | tr -d '\\*')"
+            if ! printf '%s\n' "$hash" | grep -Eqx '[0-9a-f]{64}'; then
+              fail "could not hash $name"
+            fi
+            printf '%s  %s\n' "$hash" "$name" > "$out/$name.sha256"
+            cat "$out/$name.sha256"
+          }
+          check_pe_x64() {
+            local bin="$1" size dos e_lfanew b0 b1 b2 b3 offset pe_hdr
+            check_workspace_regular_file "$bin"
+            size="$(wc -c < "$bin" | tr -d ' \t\r\n')"
+            [ "$size" -ge 64 ] || fail "$bin is too small to contain a DOS/PE header ($size bytes)"
+            dos="$(od -An -tx1 -j0 -N2 "$bin" | tr -d ' \t\r\n')"
+            [ "$dos" = 4d5a ] || fail "$bin does not start with a DOS MZ signature"
+            e_lfanew="$(od -An -tx1 -j60 -N4 "$bin" | tr -d '\r\n')"
+            read -r b0 b1 b2 b3 <<< "$e_lfanew"
+            [ -n "${b3:-}" ] || fail "$bin has an unreadable PE header offset"
+            offset=$(( 16#$b0 + (16#$b1 << 8) + (16#$b2 << 16) + (16#$b3 << 24) ))
+            if [ "$offset" -lt 64 ] || [ "$((offset + 6))" -gt "$size" ]; then
+              fail "$bin has an out-of-bounds PE header offset ($offset)"
+            fi
+            pe_hdr="$(od -An -tx1 -j"$offset" -N6 "$bin" | tr -d ' \t\r\n')"
+            [ "${pe_hdr:0:8}" = 50450000 ] || fail "$bin does not have a valid PE signature"
+            [ "${pe_hdr:8:4}" = 6486 ] || fail "$bin is not an x64 PE executable (PE machine bytes ${pe_hdr:8:4})"
+          }
+          check_elf_x86_64() {
+            local bin="$1" size ident machine
+            check_workspace_regular_file "$bin"
+            size="$(wc -c < "$bin" | tr -d ' \t\r\n')"
+            [ "$size" -ge 64 ] || fail "$bin is too small to contain an ELF header ($size bytes)"
+            ident="$(od -An -tx1 -j0 -N6 "$bin" | tr -d ' \t\r\n')"
+            [ "$ident" = 7f454c460201 ] || fail "$bin is not a 64-bit little-endian ELF executable (header $ident)"
+            machine="$(od -An -tx1 -j18 -N2 "$bin" | tr -d ' \t\r\n')"
+            [ "$machine" = 3e00 ] || fail "$bin is not an x86_64 ELF executable (e_machine bytes $machine)"
+          }
+          pick_bundle() {
+            local dir="$1" suffix="$2" label="$3"
+            shopt -s nullglob
+            local found=("$dir"/*"$suffix")
+            shopt -u nullglob
+            if [ "${#found[@]}" -ne 1 ]; then
+              fail "expected exactly one $suffix file in $dir, found ${#found[@]}: ${found[*]:-none}"
+            fi
+            local file="${found[0]}"
+            local name
+            name="$(basename "$file")"
+            check_workspace_regular_file "$file"
+            case "$name" in
+              *"$label") ;;
+              *) fail "$name does not carry the $label architecture label" ;;
+            esac
+            printf '%s' "$file"
+          }
+
           if [ "$BUNDLE" = dmg ]; then
+            file="$(pick_bundle "target/$TARGET/release/bundle/dmg" ".dmg" "_aarch64.dmg")"
+            name="$(basename "$file")"
             info="$(hdiutil imageinfo "$file")" || fail "hdiutil cannot read $name"
             grep -Eq '^Format: UDZO$' <<<"$info" || fail "$name is not a compressed (UDZO) disk image"
             hdiutil verify "$file" || fail "$name fails its own checksum"
             [ "$(tail -c 512 "$file" | head -c 4)" = koly ] || fail "$name has no UDIF trailer"
-          else
+            record_artifact "$file"
+          elif [ "$BUNDLE" = nsis ]; then
+            file="$(pick_bundle "target/$TARGET/release/bundle/nsis" ".exe" "_x64-setup.exe")"
+            name="$(basename "$file")"
             [ "$(head -c 2 "$file")" = MZ ] || fail "$name is not a Windows executable"
             grep -aqF NullsoftInst "$file" || fail "$name is not an NSIS installer"
             # The setup stub's own PE architecture is NSIS's choice; verify the packaged x64 binaries instead.
-            check_pe_x64() {
-              local bin="$1" real_bin size dos e_lfanew b0 b1 b2 b3 offset pe_hdr
-              [ ! -L "$bin" ] && [ -f "$bin" ] || fail "$bin is missing or not a regular file"
-              real_bin="$(cd "$(dirname "$bin")" && pwd -P)/$(basename "$bin")"
-              [ "${real_bin#"$workspace"/}" != "$real_bin" ] || fail "$bin resolves outside the workspace"
-              size="$(wc -c < "$bin" | tr -d ' \t\r\n')"
-              [ "$size" -ge 64 ] || fail "$bin is too small to contain a DOS/PE header ($size bytes)"
-              dos="$(od -An -tx1 -j0 -N2 "$bin" | tr -d ' \t\r\n')"
-              [ "$dos" = 4d5a ] || fail "$bin does not start with a DOS MZ signature"
-              e_lfanew="$(od -An -tx1 -j60 -N4 "$bin" | tr -d '\r\n')"
-              read -r b0 b1 b2 b3 <<< "$e_lfanew"
-              [ -n "${b3:-}" ] || fail "$bin has an unreadable PE header offset"
-              offset=$(( 16#$b0 + (16#$b1 << 8) + (16#$b2 << 16) + (16#$b3 << 24) ))
-              if [ "$offset" -lt 64 ] || [ "$((offset + 6))" -gt "$size" ]; then
-                fail "$bin has an out-of-bounds PE header offset ($offset)"
-              fi
-              pe_hdr="$(od -An -tx1 -j"$offset" -N6 "$bin" | tr -d ' \t\r\n')"
-              [ "${pe_hdr:0:8}" = 50450000 ] || fail "$bin does not have a valid PE signature"
-              [ "${pe_hdr:8:4}" = 6486 ] || fail "$bin is not an x64 PE executable (PE machine bytes ${pe_hdr:8:4})"
-            }
             check_pe_x64 "target/$TARGET/release/oah-desktop.exe"
             check_pe_x64 "apps/desktop/src-tauri/binaries/oah-$TARGET.exe"
+            record_artifact "$file"
+          elif [ "$BUNDLE" = "appimage,deb" ]; then
+            check_elf_x86_64 "target/$TARGET/release/oah-desktop"
+            check_elf_x86_64 "apps/desktop/src-tauri/binaries/oah-$TARGET"
+
+            appimage="$(pick_bundle "target/$TARGET/release/bundle/appimage" ".AppImage" "_amd64.AppImage")"
+            check_elf_x86_64 "$appimage"
+            record_artifact "$appimage"
+
+            deb="$(pick_bundle "target/$TARGET/release/bundle/deb" ".deb" "_amd64.deb")"
+            deb_magic="$(od -An -tx1 -j0 -N8 "$deb" | tr -d ' \t\r\n')"
+            [ "$deb_magic" = 213c617263683e0a ] || fail "$(basename "$deb") is not a valid Debian ar archive"
+            deb_arch="$(dpkg-deb --field "$deb" Architecture | tr -d '\r\n')"
+            [ "$deb_arch" = "amd64" ] || fail "$(basename "$deb") has Architecture=$deb_arch, expected amd64"
+            deb_contents="$(dpkg-deb --contents "$deb")"
+            grep -Eq '(^|[[:space:]])(\./|/)?usr/bin/oah-desktop$' <<<"$deb_contents" || fail "$(basename "$deb") is missing /usr/bin/oah-desktop"
+            grep -Eq '(^|[[:space:]])(\./|/)?usr/bin/oah$' <<<"$deb_contents" || fail "$(basename "$deb") is missing /usr/bin/oah"
+            record_artifact "$deb"
+
+            version="$(node -e 'import("./apps/desktop/scripts/stage-cli.mjs").then((m) => process.stdout.write(m.workspaceVersion()))')"
+            cli_stage="$(mktemp -d "$RUNNER_TEMP/oah-cli-tar-XXXXXX")"
+            trap 'rm -rf "$cli_stage"' EXIT
+            install -m 0755 "apps/desktop/src-tauri/binaries/oah-$TARGET" "$cli_stage/oah"
+            cli_ver="$("$cli_stage/oah" --version | head -n 1 | tr -d '\r')"
+            [ "$cli_ver" = "oah $version" ] || fail "standalone Linux CLI printed '$cli_ver', expected 'oah $version'"
+            cli_archive="oah-${version}-linux-x86_64.tar.gz"
+            tar --owner=0 --group=0 --numeric-owner -C "$cli_stage" -czf "$cli_stage/$cli_archive" oah
+            tar_members="$(tar -tzf "$cli_stage/$cli_archive")"
+            [ "$tar_members" = "oah" ] || fail "$cli_archive has unexpected members: $tar_members"
+            record_artifact "$cli_stage/$cli_archive"
+          else
+            fail "unsupported bundle configuration: $BUNDLE"
           fi
-          out="$workspace/installer-out"
-          mkdir "$out"
-          cp "$file" "$out/$name"
-          hash="$( (sha256sum "$out/$name" 2>/dev/null || shasum -a 256 "$out/$name") | awk '{print $1}' | tr -d '\\*')"
-          if ! printf '%s\n' "$hash" | grep -Eqx '[0-9a-f]{64}'; then
-            echo "::error::could not hash $name"
-            exit 1
-          fi
-          printf '%s  %s\n' "$hash" "$name" > "$out/$name.sha256"
-          cat "$out/$name.sha256"
       - name: Verify and start the native app inside the DMG
         if: matrix.bundle == 'dmg'
         shell: bash
@@ -343,6 +450,37 @@ jobs:
           }
           node apps/desktop/scripts/smoke-start.mjs --native-release --app (Join-Path $destination 'oah-desktop.exe')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify and start the native Linux bundles and CLI
+        if: matrix.platform == 'linux-x64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -e 'import("./apps/desktop/scripts/stage-cli.mjs").then((m) => process.stdout.write(m.workspaceVersion()))')"
+
+          cli_dir="$RUNNER_TEMP/oah-cli-verify"
+          mkdir -p "$cli_dir"
+          tar -xzf installer-out/oah-*-linux-x86_64.tar.gz -C "$cli_dir"
+          [ "$("$cli_dir/oah" --version)" = "oah $version" ]
+          cli_state="$RUNNER_TEMP/oah-cli-state"
+          cli_status="$(OAH_STATE_DIR="$cli_state" "$cli_dir/oah" status --json)"
+          node -e 'const s = JSON.parse(process.argv[1]); if (!Array.isArray(s.leases) || s.leases.length !== 0) process.exit(1);' "$cli_status"
+          [ ! -e "$cli_state" ]
+
+          deb="$(ls installer-out/*.deb)"
+          deb_dir="$RUNNER_TEMP/oah-deb-verify"
+          mkdir -p "$deb_dir"
+          dpkg-deb -x "$deb" "$deb_dir"
+          node apps/desktop/scripts/native-package.mjs "$deb_dir/usr/bin/oah-desktop"
+          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a node apps/desktop/scripts/smoke-start.mjs --native-release --app "$deb_dir/usr/bin/oah-desktop"
+
+          appimage="$(ls installer-out/*.AppImage)"
+          ai_dir="$RUNNER_TEMP/oah-appimage-verify"
+          mkdir -p "$ai_dir"
+          cp "$appimage" "$ai_dir/OAH.AppImage"
+          chmod +x "$ai_dir/OAH.AppImage"
+          (cd "$ai_dir" && ./OAH.AppImage --appimage-extract >/dev/null)
+          node apps/desktop/scripts/native-package.mjs "$ai_dir/squashfs-root/usr/bin/oah-desktop"
+          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a node apps/desktop/scripts/smoke-start.mjs --native-release --app "$ai_dir/squashfs-root/usr/bin/oah-desktop"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: oah-installer-${{ matrix.platform }}-${{ github.sha }}-${{ github.run_attempt }}
@@ -350,7 +488,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # Combines the two installers for one candidate into one artifact: both files, a SHA256SUMS that lists both and
+  # Combines the installers for one candidate into one artifact: macOS DMG, Windows NSIS setup,
+  # Linux AppImage, Linux deb and standalone Linux CLI tar.gz, a SHA256SUMS that lists all five and
   # SOURCE.txt with the exact commit. Each per-platform hash is checked against the downloaded bytes first.
   # Artifact names carry the run attempt and only this attempt's files are downloaded, so one package set always
   # comes from one attempt: after a failure use "Re-run all jobs"; "Re-run failed jobs" leaves this job without the
@@ -366,25 +505,34 @@ jobs:
         with:
           pattern: oah-installer-*-${{ github.sha }}-${{ github.run_attempt }}
           path: parts
-      - name: Check both installers and write SHA256SUMS
+      - name: Check all installers and write SHA256SUMS
         shell: bash
         run: |
           set -euo pipefail
           mapfile -t dmg < <(find parts -type f -name '*.dmg')
           mapfile -t exe < <(find parts -type f -name '*.exe')
+          mapfile -t appimage < <(find parts -type f -name '*.AppImage')
+          mapfile -t deb < <(find parts -type f -name '*.deb')
+          mapfile -t cli_tar < <(find parts -type f -name 'oah-*-linux-x86_64.tar.gz')
           mapfile -t sums < <(find parts -type f -name '*.sha256')
-          if [ "${#dmg[@]}" -ne 1 ] || [ "${#exe[@]}" -ne 1 ] || [ "${#sums[@]}" -ne 2 ]; then
-            echo "::error::expected one .dmg, one .exe and two .sha256 files; found ${#dmg[@]}, ${#exe[@]} and ${#sums[@]}"
+          if [ "${#dmg[@]}" -ne 1 ] || [ "${#exe[@]}" -ne 1 ] || [ "${#appimage[@]}" -ne 1 ] || [ "${#deb[@]}" -ne 1 ] || [ "${#cli_tar[@]}" -ne 1 ] || [ "${#sums[@]}" -ne 5 ]; then
+            echo "::error::expected 1 .dmg, 1 .exe, 1 .AppImage, 1 .deb, 1 linux CLI .tar.gz and 5 .sha256 files; found ${#dmg[@]}, ${#exe[@]}, ${#appimage[@]}, ${#deb[@]}, ${#cli_tar[@]} and ${#sums[@]}"
             find parts -type f
             exit 1
           fi
-          for installer in "${dmg[0]}" "${exe[0]}"; do
-            (cd "$(dirname "$installer")" && sha256sum --check --strict "$(basename "$installer").sha256")
+          artifacts=("${dmg[0]}" "${exe[0]}" "${appimage[0]}" "${deb[0]}" "${cli_tar[0]}")
+          for artifact in "${artifacts[@]}"; do
+            (cd "$(dirname "$artifact")" && sha256sum --check --strict "$(basename "$artifact").sha256")
           done
           mkdir release
-          cp "${dmg[0]}" "${exe[0]}" release/
+          cp "${artifacts[@]}" release/
           cd release
-          sha256sum -- "$(basename "${dmg[0]}")" "$(basename "${exe[0]}")" > SHA256SUMS
+          sha256sum -- \
+            "$(basename "${dmg[0]}")" \
+            "$(basename "${exe[0]}")" \
+            "$(basename "${appimage[0]}")" \
+            "$(basename "${deb[0]}")" \
+            "$(basename "${cli_tar[0]}")" > SHA256SUMS
           diff <(cat "${sums[@]/#/../}" | sort) <(sort SHA256SUMS)
           sha256sum --check --strict SHA256SUMS
           {
@@ -393,7 +541,8 @@ jobs:
             echo "source: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$GITHUB_SHA"
             echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (attempt $GITHUB_RUN_ATTEMPT)"
             echo "windows-payload: native-only installation verified"
-            echo "signing: macOS ad-hoc only (no Developer ID, not notarized); Windows unsigned"
+            echo "linux-payload: native-only AppImage, deb and standalone CLI tar.gz verified"
+            echo "signing: macOS ad-hoc only (no Developer ID, not notarized); Windows unsigned; Linux unsigned"
           } > SOURCE.txt
           cat SHA256SUMS SOURCE.txt | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

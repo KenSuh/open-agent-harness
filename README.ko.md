@@ -43,7 +43,7 @@
    - **macOS.** 검증한 DMG를 열고 OAH를 **응용 프로그램** 폴더로 옮긴 뒤 실행합니다. 앱은 ad hoc 서명(Apple 미공증) 상태이므로 처음 실행이 막힐 수 있습니다. 이 경우 **시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기**를 눌러 확인하세요. 이 Mac은 OAH에 대한 선택을 기억합니다. [앱 열기에 관한 Apple 안내](https://support.apple.com/ko-kr/102445)
    - **Windows.** 검증한 NSIS 설치 파일(`OAH_1.8.0_x64-setup.exe`)을 실행합니다. 서명되지 않은 설치 파일이므로 Microsoft Defender SmartScreen 경고(“Windows의 PC 보호” / 알 수 없는 앱)가 표시될 수 있습니다. `SHA256SUMS` 해시 일치를 확인한 뒤 **추가 정보(More info) → 실행(Run anyway)**을 누르세요(조직 정책에 따라 설치가 제한될 수 있습니다). 실행 시 2.31 미만의 Git이 감지되면 OAH가 설치된 버전과 필요한 버전을 안내한 뒤 종료하므로 Git for Windows를 업데이트하고 다시 열어 주세요.
 
-이미 OAH를 사용 중이면 **설정 → 일반 → 앱 업데이트 확인**에서 **설치 후 다시 시작**을 누르세요. OAH가 배포 서명을 검증한 뒤 업데이트를 설치합니다. v1.2.0 이전 버전을 사용 중이면 최신 설치 파일을 받으세요. 터미널에서 네이티브 CLI를 직접 쓰려면 [네이티브 CLI](#소스-cli)([macOS 안내](docs/ko/install-macos.md) · [Windows 안내](docs/ko/install-windows.md))를 참고하세요.
+이미 OAH를 사용 중이면 **설정 → 일반 → 앱 업데이트 확인**에서 **설치 후 다시 시작**을 누르세요. OAH가 배포 서명을 검증한 뒤 업데이트를 설치합니다. v1.2.0 이전 버전을 사용 중이면 최신 설치 파일을 받으세요. 터미널에서 네이티브 CLI를 직접 쓰려면 [네이티브 CLI](#소스-cli)([macOS 안내](docs/ko/install-macos.md) · [Windows 안내](docs/ko/install-windows.md) · [Linux 안내](docs/ko/install-linux.md))를 참고하세요.
 
 ## 처음 실행하기
 
@@ -246,6 +246,7 @@ OAH 데스크톱의 **설정 → 일반 → 터미널 명령 → 'oah' CLI를 PA
 
 - **macOS.** [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.0/install.sh) 또는 [v1.8.0 릴리스](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.8.0)에서 받는다. [macOS CLI 설치 안내](docs/ko/install-macos.md)
 - **Windows.** [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.0/install.ps1) 또는 [v1.8.0 릴리스](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.8.0)에서 받는다. [Windows CLI 설치 안내](docs/ko/install-windows.md)
+- **Linux(`x86_64`).** GitHub Releases에서 단독 CLI `.tar.gz`나 데스크톱 `.AppImage` / `.deb`를 받거나 소스에서 빌드한다. [Linux 설치 안내](docs/ko/install-linux.md)
 
 그다음 새 터미널을 열어 버전을 확인한다.
 
@@ -409,7 +410,7 @@ v1.8.0부터 OAH CLI(`oah-cli`), 공용 라이브러리(`oah-core`), OAH 데스�
 | [문제 해결](docs/ko/troubleshooting.md) | 자주 만나는 `OAH_*` 거절의 뜻과 다음에 실행할 명령. |
 | [키](docs/ko/keys.md) | 선택 기능의 키를 어디에 두는지, 없으면 무엇이 꺼지는지. |
 | [업그레이드](docs/ko/upgrade.md) | `oah`, 프로젝트 파일, 스킬, MCP 템플릿, 모델 업데이트와 릴리스별 변경 사항. |
-| [macOS에 설치하기](docs/ko/install-macos.md), [Windows에 설치하기](docs/ko/install-windows.md) | 설치 프로그램 단계별 안내. |
+| [macOS에 설치하기](docs/ko/install-macos.md), [Windows에 설치하기](docs/ko/install-windows.md), [Linux에 설치하기](docs/ko/install-linux.md) | 설치 프로그램 단계별 안내. |
 | [CI 스타터](docs/ko/ci-starter.md) | `oah ci init`, CI 결과 읽기, 검사를 필수로 만들기. |
 | [동반 앱](docs/ko/companions.md) | Orca와 Aside가 더해 주는 것과 설정 방법. |
 | [툴킷](docs/ko/toolkit.md) | 함께 싣거나 연결한 스킬, MCP 템플릿, 명령줄 도구와 각각의 출처, 라이선스. |
