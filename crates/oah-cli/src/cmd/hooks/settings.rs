@@ -11,11 +11,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub(super) fn path(root: &Path, shared: bool) -> PathBuf {
-    root.join(if shared {
+    let relative = if shared {
         ".claude/settings.json"
     } else {
         CLAUDE_SETTINGS
-    })
+    };
+    let mut path = root.to_path_buf();
+    path.extend(Path::new(relative).components());
+    path
 }
 
 pub(in crate::cmd) fn has_unlazy_stop(root: &Path, home: Option<&Path>) -> bool {

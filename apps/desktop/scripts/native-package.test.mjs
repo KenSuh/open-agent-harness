@@ -66,7 +66,7 @@ function publicNsisHook() {
   const config = JSON.parse(readFileSync(new URL("tauri.conf.json", tauri), "utf8"));
   const hook = config.bundle.windows?.nsis?.installerHooks;
   assert.ok(hook?.endsWith(".nsh"), "the NSIS hook file must be configured");
-  return readFileSync(new URL(hook, tauri), "utf8");
+  return readFileSync(new URL(hook, tauri), "utf8").replaceAll("\r\n", "\n");
 }
 
 function nsisMacro(source, name) {
