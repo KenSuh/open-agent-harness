@@ -378,6 +378,7 @@ def product_inputs():
         "crates/oah-conformance/src/runner.rs", "crates/oah-conformance/tests/config.rs",
         "crates/oah-conformance/tests/config_source.rs", "crates/oah-core/tests/config_read.rs",
         "crates/oah-core/tests/config_save.rs",
+        "src/oah/impact/ts_project_host.cjs", "src/oah/impact/ts_call_sites.cjs",
     )] + [OBSERVER]
     for folder in ("crates/oah-core/src", "src/oah/templates", "skills/mattpocock-skills"):
         names.extend(p.relative_to(phase.ROOT) for p in (phase.ROOT / folder).rglob("*") if p.is_file())
