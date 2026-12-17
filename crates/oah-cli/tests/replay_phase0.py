@@ -360,9 +360,14 @@ class Product(unittest.TestCase):
         shutil.copy2(sys.executable, self.work / NAME)
         env = dict(self.env, PATH=str(self.work), PYTHONPATH=str(self.work), PYTHONHOME=str(self.work),
                    PYTHONEXECUTABLE=str(self.work / "fake"), __PYVENV_LAUNCHER__=str(self.work / "fake"))
-        actual = invoke(PRODUCT, "hook", "unknown", cwd=self.work, env=env)
-        self.assertTrue(actual == invoke(SOURCE, "hook", "unknown", cwd=self.work, env=self.env))
+        args = ("land", "--check")
+        actual = invoke(PRODUCT, *args, cwd=self.work, env=env)
+        self.assertTrue(actual == invoke(SOURCE, *args, cwd=self.work, env=self.env))
         self.assertEqual(actual[0], 2)
+        invalid = dict(env, **{ROUTE: str(self.work / "absent")})
+        refused = invoke(PRODUCT, *args, cwd=self.work, env=invalid)
+        self.assertEqual(refused[:2], (69, b""))
+        self.assertTrue(refused[2].startswith(b"OAH_SOURCE_PYTHON_INVALID:"))
         self.assertFalse((self.work / "shadow").exists())
 
     def probe(self, *, system_site_packages: bool = False) -> dict[str, str]:
@@ -376,7 +381,7 @@ class Product(unittest.TestCase):
             with self.subTest(utf8_mode=mode):
                 env = dict(self.env, PYTHONIOENCODING="ascii", PYTHONUTF8=mode,
                            PYTHONUNBUFFERED="1", PYTHONWARNINGS="ignore::RuntimeWarning")
-                args = ("hook", "한글")
+                args = ("skills", "read", "--run", "fixture", "--item", "한글")
                 expected = invoke(SOURCE, *args, cwd=self.work, env=env)
                 self.assertTrue(expected[0] == 2 and b"\\ud55c\\uae00" in expected[2],
                                 "source did not exercise the encoding")
@@ -496,7 +501,7 @@ class Product(unittest.TestCase):
         args.append("\ud800" if WINDOWS else os.fsdecode(b"raw-\xff"))
         data = b"stdin\x00\xff\r\n"
         for count, code in enumerate([1, 2, 69, 75, 0x1234 if WINDOWS else 255], 1):
-            status, stdout, stderr = invoke(PRODUCT, "hook", str(code), *args, cwd=self.work, env=env, data=data)
+            status, stdout, stderr = invoke(PRODUCT, "land", str(code), *args, cwd=self.work, env=env, data=data)
             self.assertEqual(status, code)
             self.assertEqual(stderr, b"stderr\x00\xfe\r\n")
             self.assertEqual(stdout, json.dumps(args).encode() + b"\n" + data)
