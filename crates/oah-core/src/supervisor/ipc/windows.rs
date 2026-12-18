@@ -11,9 +11,11 @@ use std::mem::size_of;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{NonNull, null_mut};
+use std::time::Duration;
 use tokio::net::windows::named_pipe::{
     ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
 };
+use tokio::time;
 use windows_sys::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_NOT_CONNECTED, FILETIME,
     LocalFree,
@@ -168,11 +170,33 @@ impl IpcListener {
     }
 }
 
+/// Bounded retry budget when a Windows Named Pipe temporarily reports `ERROR_PIPE_BUSY`
+/// between server accept handoff and creation of the next pipe instance.
+const CONNECT_BUSY_TIMEOUT: Duration = Duration::from_secs(2);
+const CONNECT_BUSY_BACKOFF: Duration = Duration::from_millis(10);
+
 pub async fn connect(key: &str, _env: &Env) -> io::Result<IpcClient> {
-    // `SECURITY_IDENTIFICATION` prevents server impersonation of client privileges (§10.1).
-    ClientOptions::new()
-        .security_qos_flags(SECURITY_IDENTIFICATION)
-        .open(pipe_name(key))
+    let name = pipe_name(key);
+    let deadline = time::Instant::now() + CONNECT_BUSY_TIMEOUT;
+    loop {
+        // `SECURITY_IDENTIFICATION` prevents server impersonation of client privileges (§10.1).
+        match ClientOptions::new()
+            .security_qos_flags(SECURITY_IDENTIFICATION)
+            .open(&name)
+        {
+            Ok(client) => return Ok(client),
+            Err(err) if is_busy_error(&err) => {
+                if time::Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "Windows named pipe connect timed out while pipe was busy",
+                    ));
+                }
+                time::sleep(CONNECT_BUSY_BACKOFF).await;
+            }
+            Err(err) => return Err(err),
+        }
+    }
 }
 
 pub async fn authenticate_client_initial(

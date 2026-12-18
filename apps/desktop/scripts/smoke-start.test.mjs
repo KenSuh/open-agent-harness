@@ -342,3 +342,52 @@ test("the original command still emits its original startup JSON", { skip: proce
   assert.equal(readFileSync(candidate.launches, "utf8"), "started\nstarted\n");
   assert.equal(existsSync(summary.cli_path), false);
 });
+
+test("smoke cleanup stops the Supervisor daemon before deleting disposable OAH_HOME", mac, async (t) => {
+  const root = tempDir(t);
+  const stopLog = join(root, "supervisor-stop-calls");
+  const bundle = join(root, "SupervisorCleanup.app");
+  const macos = join(bundle, "Contents", "MacOS");
+  const app = join(macos, "oah-desktop");
+  const cli = join(macos, "oah");
+  mkdirSync(macos, { recursive: true });
+  executable(cli, `
+    const assert = require("node:assert/strict");
+    const fs = require("node:fs");
+    const path = require("node:path");
+    ${assertIsolation}
+    if (process.argv[1] === "--version") {
+      console.log(${JSON.stringify(`oah ${candidateVersion}`)});
+    } else if (process.argv[1] === "supervisor") {
+      assert.deepEqual(process.argv.slice(1), ["supervisor", "stop", "--force"]);
+      fs.appendFileSync(${JSON.stringify(stopLog)}, process.env.OAH_HOME + "\\n");
+      const lock = path.join(process.env.OAH_HOME, "supervisor", "daemon.lock");
+      if (fs.existsSync(lock)) fs.unlinkSync(lock);
+    } else {
+      assert.deepEqual(process.argv.slice(1), ["status", "--json"]);
+      console.log(JSON.stringify({ leases: [] }));
+    }
+  `);
+  executable(app, `
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const home = process.env.OAH_HOME;
+    const installed = path.join(home, "bin", "oah");
+    const source = ${JSON.stringify(cli)};
+    if (!fs.existsSync(installed) || !fs.readFileSync(installed).equals(fs.readFileSync(source))) {
+      fs.mkdirSync(path.dirname(installed), { recursive: true });
+      fs.copyFileSync(source, installed);
+      fs.chmodSync(installed, 0o755);
+    }
+    const supDir = path.join(home, "supervisor");
+    fs.mkdirSync(supDir, { recursive: true });
+    fs.writeFileSync(path.join(supDir, "daemon.lock"), "locked");
+    setInterval(() => {}, 1000);
+  `);
+  const summary = await runNative(bundle);
+  assertCandidate(summary);
+  assert.equal(existsSync(stopLog), true, "expected cleanup to invoke oah supervisor stop --force");
+  const recorded = readFileSync(stopLog, "utf8").trim().split("\n");
+  assert.equal(recorded.length, 1);
+  assert.equal(recorded[0], dirname(dirname(summary.cli_path)));
+});

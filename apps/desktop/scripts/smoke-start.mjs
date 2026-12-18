@@ -96,6 +96,26 @@ async function waitFor(predicate, timeoutMs, running) {
   return predicate();
 }
 
+async function stopSupervisorDaemon(cli, env, oahHome, cwd) {
+  if (!cli || !existsSync(cli)) return;
+  try {
+    spawnSync(cli, ["supervisor", "stop", "--force"], {
+      ...(cwd ? { cwd } : {}),
+      env: { ...env, OAH_HOME: oahHome },
+      encoding: "utf8",
+      timeout: 10_000,
+      shell: false,
+    });
+  } catch {
+    // Best-effort cleanup: ignore if the daemon was not running or the CLI cannot execute.
+  }
+  const lockFile = join(oahHome, "supervisor", "daemon.lock");
+  const deadline = Date.now() + 3_000;
+  while (existsSync(lockFile) && Date.now() < deadline) {
+    await sleep(50);
+  }
+}
+
 export async function smoke({ app, timeout }) {
   const oahHome = mkdtempSync(join(tmpdir(), "oah-smoke-home-"));
   const cli = join(oahHome, "bin", process.platform === "win32" ? "oah.exe" : "oah");
@@ -136,7 +156,8 @@ export async function smoke({ app, timeout }) {
     summary.error = error.message;
     return summary;
   } finally {
-    rmSync(oahHome, { recursive: true, force: true });
+    await stopSupervisorDaemon(cli, process.env, oahHome);
+    rmSync(oahHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 });
   }
 }
 
@@ -279,6 +300,8 @@ export async function nativeReleaseSmoke(
   const summary = { mode: "native-release", app, first: {}, second: {}, ok: false };
   const platform = `${process.platform}/${process.arch}`;
   let root;
+  let cli;
+  let isolation;
   try {
     if (!["darwin/arm64", "win32/x64", "linux/x64"].includes(platform)) {
       throw new Error(`native release smoke requires macOS arm64, Windows x64 or Linux x64, found ${platform}`);
@@ -305,8 +328,8 @@ export async function nativeReleaseSmoke(
     summary.candidate.expected_version = expectedVersion ?? workspaceVersion();
     checkDesktopIdle();
     root = mkdtempSync(join(realpathSync(tmpdir()), "oah-native-smoke-"));
-    const isolation = releaseEnvironment(root);
-    const cli = join(isolation.env.OAH_HOME, "bin", basename(summary.candidate.bundled_cli));
+    isolation = releaseEnvironment(root);
+    cli = join(isolation.env.OAH_HOME, "bin", basename(summary.candidate.bundled_cli));
     summary.oah_home_was_empty = true;
     summary.cli_path = cli;
     summary.python_override = "unset";
@@ -336,7 +359,10 @@ export async function nativeReleaseSmoke(
   } catch (error) {
     summary.error = error.message;
   } finally {
-    if (root) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    if (cli && isolation) {
+      await stopSupervisorDaemon(cli, isolation.env, isolation.env.OAH_HOME, isolation.cwd);
+    }
+    if (root) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 });
   }
   return summary;
 }

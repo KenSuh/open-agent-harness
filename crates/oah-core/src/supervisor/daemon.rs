@@ -33,9 +33,10 @@ use crate::paths::Env;
 use crate::worker_effort::{AUTO_EFFORT_CAP, cap_auto_label, effective_auto_cap};
 use serde_json::json;
 use std::collections::HashMap;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -205,7 +206,7 @@ pub async fn ensure_started_async(
     };
 
     if should_spawn {
-        spawn_detached_daemon(env, &cfg, &state_paths, &daemon_bin, options)?;
+        spawn_detached_daemon(env, &cfg, &daemon_bin, options)?;
     }
 
     // 4. Wait for readiness with exponential backoff (20ms -> 50ms -> 100ms -> 250ms) up to 5s.
@@ -270,63 +271,396 @@ fn resolve_daemon_binary(env: &Env, options: &ClientOptions) -> Result<PathBuf, 
 fn spawn_detached_daemon(
     env: &Env,
     cfg: &EffectiveSupervisorConfig,
-    state_paths: &StatePaths,
     daemon_bin: &Path,
     options: &ClientOptions,
 ) -> Result<(), SupervisorError> {
     let launch_bin = prepare_launch_binary(cfg, daemon_bin)?;
+    let work_dir = crate::paths::user_home(env).unwrap_or_else(|_| cfg.oah_home.clone());
 
-    let mut cmd = crate::proc::background_command(&launch_bin);
-    cmd.args(["supervisor", "serve", "--home"])
-        .arg(&cfg.oah_home);
+    #[cfg(not(windows))]
+    {
+        let mut cmd = crate::proc::background_command(&launch_bin);
+        cmd.args(["supervisor", "serve", "--home"])
+            .arg(&cfg.oah_home);
 
-    if let Some(idle_secs) = options.idle_timeout_secs {
-        cmd.args(["--idle-timeout", &idle_secs.to_string()]);
+        if let Some(idle_secs) = options.idle_timeout_secs {
+            cmd.args(["--idle-timeout", &idle_secs.to_string()]);
+        }
+        if matches!(cfg.scope, super::config::InstanceScope::Project(_)) {
+            cmd.arg("--isolated");
+            if let Some(ref project_root) = cfg.project_root {
+                cmd.arg("--project").arg(project_root);
+            }
+        }
+
+        cmd.current_dir(work_dir)
+            .env_clear()
+            .envs(
+                DAEMON_ENV_ALLOWLIST
+                    .iter()
+                    .filter_map(|name| env.var(name).map(|val| (*name, val))),
+            )
+            .env("OAH_HOME", &cfg.oah_home)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        let mut child = cmd.spawn().map_err(|err| {
+            SupervisorError::start_failed(format!("failed to spawn daemon: {err}"))
+        })?;
+        // Reap in a detached helper thread so the parent CLI does not leave zombies while still running.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
     }
-    if matches!(cfg.scope, super::config::InstanceScope::Project(_)) {
-        cmd.arg("--isolated");
-        if let Some(ref project_root) = cfg.project_root {
-            cmd.arg("--project").arg(project_root);
+
+    #[cfg(windows)]
+    {
+        spawn_detached_daemon_windows(env, cfg, &launch_bin, &work_dir, options)
+    }
+}
+
+#[cfg(windows)]
+fn spawn_detached_daemon_windows(
+    env: &Env,
+    cfg: &EffectiveSupervisorConfig,
+    launch_bin: &Path,
+    work_dir: &Path,
+    options: &ClientOptions,
+) -> Result<(), SupervisorError> {
+    use std::ffi::{OsStr, OsString};
+    use std::mem::{size_of, size_of_val};
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::Threading::{
+        CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+        DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
+        InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+        PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
+        STARTUPINFOEXW, STARTUPINFOW, UpdateProcThreadAttribute,
+    };
+
+    fn wide_no_nul(value: &OsStr) -> Result<Vec<u16>, SupervisorError> {
+        let wide: Vec<u16> = value.encode_wide().collect();
+        if wide.contains(&0) {
+            return Err(SupervisorError::start_failed(
+                "daemon launch parameter contains embedded NUL",
+            ));
+        }
+        Ok(wide)
+    }
+
+    struct AttrListGuard {
+        _storage: Vec<usize>,
+        ptr: LPPROC_THREAD_ATTRIBUTE_LIST,
+    }
+
+    impl Drop for AttrListGuard {
+        fn drop(&mut self) {
+            // SAFETY: `self.ptr` was initialized by `InitializeProcThreadAttributeList`.
+            unsafe { DeleteProcThreadAttributeList(self.ptr) };
         }
     }
 
-    let work_dir = crate::paths::user_home(env).unwrap_or_else(|_| cfg.oah_home.clone());
-    cmd.current_dir(work_dir).env_clear().envs(
-        DAEMON_ENV_ALLOWLIST
-            .iter()
-            .filter_map(|name| env.var(name).map(|val| (*name, val))),
-    );
-    cmd.env("OAH_HOME", &cfg.oah_home);
+    // Build arguments matching the Unix launcher.
+    let mut raw_args: Vec<OsString> = vec![
+        OsString::from("supervisor"),
+        OsString::from("serve"),
+        OsString::from("--home"),
+        cfg.oah_home.as_os_str().to_os_string(),
+    ];
+    if let Some(idle_secs) = options.idle_timeout_secs {
+        raw_args.push(OsString::from("--idle-timeout"));
+        raw_args.push(OsString::from(idle_secs.to_string()));
+    }
+    if matches!(cfg.scope, super::config::InstanceScope::Project(_)) {
+        raw_args.push(OsString::from("--isolated"));
+        if let Some(ref project_root) = cfg.project_root {
+            raw_args.push(OsString::from("--project"));
+            raw_args.push(project_root.as_os_str().to_os_string());
+        }
+    }
 
-    let (stdout_stdio, stderr_stdio) = open_daemon_log_stdio(&state_paths.daemon_log);
-    cmd.stdin(Stdio::null())
-        .stdout(stdout_stdio)
-        .stderr(stderr_stdio);
+    let app_units = wide_no_nul(launch_bin.as_os_str())?;
+    let mut app_wide = app_units.clone();
+    app_wide.push(0);
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|err| SupervisorError::start_failed(format!("failed to spawn daemon: {err}")))?;
-    // Reap in a detached helper thread so the parent CLI does not leave zombies while still running.
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
+    let arg_units: Vec<Vec<u16>> = raw_args
+        .iter()
+        .map(|arg| wide_no_nul(arg.as_os_str()))
+        .collect::<Result<_, _>>()?;
+    let mut cmdline_wide = encode_windows_command_line(&app_units, &arg_units);
+
+    let mut env_entries: Vec<(Vec<u16>, Vec<u16>)> = Vec::new();
+    for name in DAEMON_ENV_ALLOWLIST {
+        if let Some(val) = env.var(name) {
+            env_entries.push((wide_no_nul(OsStr::new(name))?, wide_no_nul(val)?));
+        }
+    }
+    env_entries.push((
+        wide_no_nul(OsStr::new("OAH_HOME"))?,
+        wide_no_nul(cfg.oah_home.as_os_str())?,
+    ));
+    let env_block = encode_windows_env_block(&env_entries);
+
+    let mut cwd_wide = strip_windows_verbatim_prefix(&wide_no_nul(work_dir.as_os_str())?);
+    cwd_wide.push(0);
+
+    // Open `\\.\NUL` as the ONLY inheritable handle for the detached daemon's stdio.
+    // Using `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` prevents the detached daemon from inheriting
+    // the parent CLI's piped stdout/stderr handles (which would otherwise keep `Command::output()`
+    // blocked until the daemon exits).
+    let nul_path: Vec<u16> = r"\\.\NUL".encode_utf16().chain([0]).collect();
+    let nul_sa = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: null_mut(),
+        bInheritHandle: 1,
+    };
+    // SAFETY: `nul_path` is NUL-terminated UTF-16 and `nul_sa` stays live during `CreateFileW`.
+    let raw_nul = unsafe {
+        CreateFileW(
+            nul_path.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            &nul_sa,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            null_mut(),
+        )
+    };
+    if raw_nul == INVALID_HANDLE_VALUE || raw_nul.is_null() {
+        return Err(SupervisorError::start_failed(format!(
+            "failed to open Windows NUL device for daemon stdio: {}",
+            io::Error::last_os_error()
+        )));
+    }
+    // SAFETY: `raw_nul` is a valid owned handle returned by `CreateFileW`.
+    let nul_handle = unsafe { OwnedHandle::from_raw_handle(raw_nul) };
+    let handle_list: [HANDLE; 1] = [nul_handle.as_raw_handle()];
+
+    let mut attr_bytes: usize = 0;
+    // SAFETY: Querying required byte size for a 1-attribute list.
+    unsafe {
+        InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut attr_bytes);
+    }
+    if attr_bytes == 0 {
+        return Err(SupervisorError::start_failed(format!(
+            "InitializeProcThreadAttributeList size query failed: {}",
+            io::Error::last_os_error()
+        )));
+    }
+    let mut attr_storage = vec![0usize; attr_bytes.div_ceil(size_of::<usize>())];
+    let attr_ptr: LPPROC_THREAD_ATTRIBUTE_LIST = attr_storage.as_mut_ptr().cast();
+    // SAFETY: `attr_storage` is pointer-aligned and holds at least `attr_bytes` bytes.
+    if unsafe { InitializeProcThreadAttributeList(attr_ptr, 1, 0, &mut attr_bytes) } == 0 {
+        return Err(SupervisorError::start_failed(format!(
+            "InitializeProcThreadAttributeList failed: {}",
+            io::Error::last_os_error()
+        )));
+    }
+    let attr_guard = AttrListGuard {
+        _storage: attr_storage,
+        ptr: attr_ptr,
+    };
+
+    // SAFETY: `handle_list` stays alive until after `CreateProcessW` returns and `attr_guard` drops.
+    let updated = unsafe {
+        UpdateProcThreadAttribute(
+            attr_guard.ptr,
+            0,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+            handle_list.as_ptr().cast(),
+            size_of_val(&handle_list),
+            null_mut(),
+            null(),
+        )
+    };
+    if updated == 0 {
+        return Err(SupervisorError::start_failed(format!(
+            "UpdateProcThreadAttribute(HANDLE_LIST) failed: {}",
+            io::Error::last_os_error()
+        )));
+    }
+
+    let si_ex = STARTUPINFOEXW {
+        StartupInfo: STARTUPINFOW {
+            cb: size_of::<STARTUPINFOEXW>() as u32,
+            dwFlags: STARTF_USESTDHANDLES,
+            hStdInput: nul_handle.as_raw_handle(),
+            hStdOutput: nul_handle.as_raw_handle(),
+            hStdError: nul_handle.as_raw_handle(),
+            ..STARTUPINFOW::default()
+        },
+        lpAttributeList: attr_guard.ptr,
+    };
+
+    let mut pi = PROCESS_INFORMATION::default();
+    let creation_flags = CREATE_NEW_PROCESS_GROUP
+        | DETACHED_PROCESS
+        | CREATE_NO_WINDOW
+        | CREATE_UNICODE_ENVIRONMENT
+        | EXTENDED_STARTUPINFO_PRESENT;
+
+    // SAFETY: All UTF-16 buffers, `si_ex`, `attr_guard`, `nul_handle`, and `handle_list` remain
+    // valid and pinned in place for the full duration of `CreateProcessW`.
+    let ok = unsafe {
+        CreateProcessW(
+            app_wide.as_ptr(),
+            cmdline_wide.as_mut_ptr(),
+            null(),
+            null(),
+            1, // bInheritHandles = TRUE; restricted strictly to `handle_list` (`\\.\NUL`).
+            creation_flags,
+            env_block.as_ptr().cast(),
+            cwd_wide.as_ptr(),
+            (&raw const si_ex).cast::<STARTUPINFOW>(),
+            &mut pi,
+        )
+    };
+    if ok == 0 {
+        return Err(SupervisorError::start_failed(format!(
+            "failed to spawn detached Windows daemon: {}",
+            io::Error::last_os_error()
+        )));
+    }
+
+    // Drop our process/thread handles immediately so the daemon is fully detached and leaves no
+    // lingering kernel handle references in the parent CLI process.
+    // SAFETY: Handles returned by `CreateProcessW` are owned by this caller.
+    unsafe {
+        if !pi.hThread.is_null() {
+            CloseHandle(pi.hThread);
+        }
+        if !pi.hProcess.is_null() {
+            CloseHandle(pi.hProcess);
+        }
+    }
+    drop(attr_guard);
+    drop(nul_handle);
     Ok(())
 }
 
-fn open_daemon_log_stdio(log_path: &Path) -> (Stdio, Stdio) {
-    let mut opts = OpenOptions::new();
-    opts.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+#[cfg(any(windows, test))]
+fn append_windows_arg(cmd: &mut Vec<u16>, arg: &[u16]) {
+    let quote = arg.is_empty()
+        || arg
+            .iter()
+            .any(|&u| u == u16::from(b' ') || u == u16::from(b'\t') || u == u16::from(b'"'));
+    if quote {
+        cmd.push(u16::from(b'"'));
     }
-    match opts.open(log_path) {
-        Ok(file) => match file.try_clone() {
-            Ok(cloned) => (Stdio::from(file), Stdio::from(cloned)),
-            Err(_) => (Stdio::null(), Stdio::from(file)),
-        },
-        Err(_) => (Stdio::null(), Stdio::null()),
+    let mut backslashes = 0usize;
+    for &u in arg {
+        if u == u16::from(b'\\') {
+            backslashes += 1;
+        } else if u == u16::from(b'"') {
+            for _ in 0..(backslashes * 2 + 1) {
+                cmd.push(u16::from(b'\\'));
+            }
+            cmd.push(u16::from(b'"'));
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                cmd.push(u16::from(b'\\'));
+            }
+            backslashes = 0;
+            cmd.push(u);
+        }
+    }
+    if quote {
+        for _ in 0..(backslashes * 2) {
+            cmd.push(u16::from(b'\\'));
+        }
+        cmd.push(u16::from(b'"'));
+    } else {
+        for _ in 0..backslashes {
+            cmd.push(u16::from(b'\\'));
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn encode_windows_command_line(program: &[u16], args: &[Vec<u16>]) -> Vec<u16> {
+    let mut cmd = Vec::new();
+    cmd.push(u16::from(b'"'));
+    cmd.extend_from_slice(program);
+    cmd.push(u16::from(b'"'));
+    for arg in args {
+        cmd.push(u16::from(b' '));
+        append_windows_arg(&mut cmd, arg);
+    }
+    cmd.push(0);
+    cmd
+}
+
+#[cfg(any(windows, test))]
+fn encode_windows_env_block(entries: &[(Vec<u16>, Vec<u16>)]) -> Vec<u16> {
+    let mut sorted = std::collections::BTreeMap::<Vec<u16>, (Vec<u16>, Vec<u16>)>::new();
+    for (k, v) in entries {
+        let upper_key: Vec<u16> = k
+            .iter()
+            .map(|&u| {
+                if (u16::from(b'a')..=u16::from(b'z')).contains(&u) {
+                    u - 32
+                } else {
+                    u
+                }
+            })
+            .collect();
+        sorted.insert(upper_key, (k.clone(), v.clone()));
+    }
+    let mut blk = Vec::new();
+    if sorted.is_empty() {
+        blk.push(0);
+    }
+    for (_, (k, v)) in sorted {
+        blk.extend_from_slice(&k);
+        blk.push(u16::from(b'='));
+        blk.extend_from_slice(&v);
+        blk.push(0);
+    }
+    blk.push(0);
+    blk
+}
+
+#[cfg(any(windows, test))]
+fn strip_windows_verbatim_prefix(path: &[u16]) -> Vec<u16> {
+    const VERBATIM_UNC: &[u16] = &[
+        b'\\' as u16,
+        b'\\' as u16,
+        b'?' as u16,
+        b'\\' as u16,
+        b'U' as u16,
+        b'N' as u16,
+        b'C' as u16,
+        b'\\' as u16,
+    ];
+    const VERBATIM: &[u16] = &[b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16];
+    if let Some(rest) = path.strip_prefix(VERBATIM_UNC) {
+        let mut out = Vec::with_capacity(rest.len() + 2);
+        out.push(u16::from(b'\\'));
+        out.push(u16::from(b'\\'));
+        out.extend_from_slice(rest);
+        out
+    } else if let Some(rest) = path.strip_prefix(VERBATIM)
+        && rest.len() >= 3
+        && ((u16::from(b'A')..=u16::from(b'Z')).contains(&rest[0])
+            || (u16::from(b'a')..=u16::from(b'z')).contains(&rest[0]))
+        && rest[1] == u16::from(b':')
+        && rest[2] == u16::from(b'\\')
+    {
+        rest.to_vec()
+    } else {
+        path.to_vec()
     }
 }
 
@@ -2136,5 +2470,66 @@ mod tests {
             ResponsePayload::Error(err) => assert_eq!(err.code, codes::SUP_WORKER_NOT_FOUND),
             other => panic!("expected SUP_WORKER_NOT_FOUND on closed heartbeat, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn windows_detached_spawn_encoding_helpers_handle_spaces_backslashes_env_and_verbatim() {
+        let to_u16 = |s: &str| -> Vec<u16> { s.encode_utf16().collect() };
+        let from_u16 = |u: &[u16]| -> String { String::from_utf16_lossy(u) };
+
+        let cmd = encode_windows_command_line(
+            &to_u16(r"C:\Program Files\OAH\oah.exe"),
+            &[
+                to_u16("supervisor"),
+                to_u16("serve"),
+                to_u16("--home"),
+                to_u16(r"C:\Users\Test User\.oah\"),
+                to_u16(r#"a "quoted" arg"#),
+            ],
+        );
+        assert_eq!(cmd.last(), Some(&0));
+        assert_eq!(
+            from_u16(&cmd[..cmd.len() - 1]),
+            r#""C:\Program Files\OAH\oah.exe" supervisor serve --home "C:\Users\Test User\.oah\\" "a \"quoted\" arg""#
+        );
+
+        let env_blk = encode_windows_env_block(&[
+            (to_u16("oah_home"), to_u16(r"C:\old")),
+            (to_u16("SystemRoot"), to_u16(r"C:\Windows")),
+            (to_u16("OAH_HOME"), to_u16(r"C:\new")),
+            (to_u16("APPDATA"), to_u16(r"C:\AppData")),
+        ]);
+        assert!(env_blk.ends_with(&[0, 0]));
+        let parts: Vec<String> = env_blk[..env_blk.len() - 2]
+            .split(|&u| u == 0)
+            .map(from_u16)
+            .collect();
+        assert_eq!(
+            parts,
+            vec![
+                r"APPDATA=C:\AppData",
+                r"OAH_HOME=C:\new",
+                r"SystemRoot=C:\Windows",
+            ]
+        );
+
+        assert_eq!(
+            from_u16(&strip_windows_verbatim_prefix(&to_u16(
+                r"\\?\C:\Users\test\home"
+            ))),
+            r"C:\Users\test\home"
+        );
+        assert_eq!(
+            from_u16(&strip_windows_verbatim_prefix(&to_u16(
+                r"\\?\UNC\server\share\home"
+            ))),
+            r"\\server\share\home"
+        );
+        assert_eq!(
+            from_u16(&strip_windows_verbatim_prefix(&to_u16(
+                r"C:\Users\test\home"
+            ))),
+            r"C:\Users\test\home"
+        );
     }
 }

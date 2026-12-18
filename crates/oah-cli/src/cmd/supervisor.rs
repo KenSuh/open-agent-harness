@@ -581,7 +581,7 @@ pub fn run(matches: &ArgMatches, no_supervisor: bool) -> ExitCode {
                             ev.summary
                         );
                     }
-                    if until_done
+                    !(until_done
                         && matches!(
                             ev.kind,
                             EventKind::WorkerExited
@@ -591,11 +591,7 @@ pub fn run(matches: &ArgMatches, no_supervisor: bool) -> ExitCode {
                         )
                         && worker_filter
                             .as_deref()
-                            .is_none_or(|w| ev.worker_id.as_deref() == Some(w))
-                    {
-                        return false;
-                    }
-                    true
+                            .is_none_or(|w| ev.worker_id.as_deref() == Some(w)))
                 }
                 StreamItem::Keepalive { .. } => true,
                 StreamItem::End { .. } => false,
