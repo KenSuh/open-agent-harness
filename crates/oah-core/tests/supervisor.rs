@@ -1762,13 +1762,13 @@ async fn supervisor_complete_worker_on_managed_worker_does_not_drop_kill_process
         std::env::var_os("SystemRoot")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
+            .join(r"System32\cmd.exe")
             .to_string_lossy()
             .into_owned(),
         vec![
-            "-NoProfile".to_string(),
-            "-Command".to_string(),
-            "Write-Output BEFORE_COMPLETE; Start-Sleep -Milliseconds 600; Write-Output AFTER_COMPLETE; exit 0".to_string(),
+            "/D".to_string(),
+            "/C".to_string(),
+            "echo BEFORE_COMPLETE & ping -n 2 127.0.0.1 >nul & echo AFTER_COMPLETE".to_string(),
         ],
     );
 

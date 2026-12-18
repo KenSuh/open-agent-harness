@@ -305,7 +305,7 @@ export function releaseEnvironment(root, platform = process.platform) {
   const state = join(root, "lease-state");
   for (const dir of [home, temp, cwd, oahHome]) mkdirSync(dir);
   const linuxDisplay = platform === "linux"
-    ? /^(DISPLAY|XAUTHORITY|WAYLAND_DISPLAY|XDG_RUNTIME_DIR|DBUS_SESSION_BUS_ADDRESS|WEBKIT_DISABLE_DMABUF_RENDERER)$/
+    ? /^(DISPLAY|XAUTHORITY|WAYLAND_DISPLAY|XDG_RUNTIME_DIR|DBUS_SESSION_BUS_ADDRESS|WEBKIT_DISABLE_DMABUF_RENDERER|OAH_NO_SUPERVISOR)$/
     : null;
   const env = {
     // Forward only system and command-discovery settings (plus display session variables on Linux).
