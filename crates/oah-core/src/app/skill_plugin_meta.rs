@@ -185,7 +185,7 @@ pub fn plugin_meta_key(
 }
 
 fn canonical_or_self(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    paths::simplify_verbatim(fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
 }
 
 fn normalize_target_path(install_root: &Path, target: &Path) -> (PathBuf, PathBuf) {
