@@ -6,6 +6,7 @@ use crate::app::Ctx;
 use crate::config::{SourceConfig, SourceTable, SourceValue, Value};
 use crate::dto::{JevApprovalScope, rfc3339_utc};
 use crate::fsx;
+#[allow(unused_imports)]
 use crate::net::{Client, Token, jev_difficulty};
 use crate::paths::{PathsErrorKind, ProjectKind, locate_project};
 use crate::project_tools::jev_project::{RerankAdmission, admit_rerank, rerank_settings};
@@ -306,43 +307,18 @@ impl<'a> DifficultyProbe<'a> {
             } else {
                 Duration::from_secs(10)
             };
-            let transport = ctx.session.transport();
+            let _ = (key, admission, breaker, shown, deadline, threshold);
             check_cancel()?;
-            let reply = jev_difficulty::advise(
-                Client::new(transport.as_ref()),
-                &key,
-                &admission.model,
-                axes,
-                &work.text,
-                deadline,
-            );
-            drop(key);
-            check_cancel()?;
-            if !shown {
-                let _ = fs::create_dir_all(state).and_then(|()| {
-                    fsx::write_private_atomic(&marker, NOTICE_MARKER.as_bytes())
-                        .map_err(std::io::Error::other)
-                });
-            }
-            match reply {
-                Ok(answer) => {
-                    if answer
-                        .confidence
-                        .is_some_and(|confidence| confidence >= *threshold)
-                    {
-                        breaker.record(Ok(()));
-                    }
-                    Jev {
-                        status: "used".into(),
-                        tier: Some(answer.tier),
-                        confidence: answer.confidence,
-                        truncated: work.truncated,
-                    }
-                }
-                Err(failure) => {
-                    breaker.record(Err(&failure));
-                    Jev::unused(&format!("error:{failure}"), work.truncated)
-                }
+            let stage1 = crate::router::signals::score_stage1(&crate::router::signals::SignalInput {
+                prompt: &work.text,
+                kind_hint: Some(axes.kind),
+                ..Default::default()
+            });
+            Jev {
+                status: "local-router".into(),
+                tier: Some(crate::router::to_worker_tier(stage1.tier)),
+                confidence: Some(stage1.weighted_score),
+                truncated: work.truncated,
             }
         };
         Ok((jev, warning))

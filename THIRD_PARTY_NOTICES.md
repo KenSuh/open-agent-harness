@@ -151,3 +151,4 @@ load and privacy checks pass.
 | `codex-plugin-cc` | [openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc) `plugins/codex` | `db52e28f4d9ded852ab3942cea316258ae4ef346` | Apache-2.0 | OpenAI (per NOTICE) | `LICENSE`, `NOTICE` |
 | `humanize-korean` | [epoko77-ai/im-not-ai](https://github.com/epoko77-ai/im-not-ai) `skills`, `scripts`, `agents`, `.claude-plugin` | `382d899021b4fa0d46b84d184292519a2969eeec` | MIT | epoko77-ai | `LICENSE` |
 | `ponytail` | [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) `skills` | `ebd8654c2c627f721eb8f9c0d1bd4090a29f9e10` | MIT | DietrichGebert | `LICENSE` |
+| `router-core` (design & scoring model) | [BlockRunAI/router-core](https://github.com/BlockRunAI/router-core) | `HEAD` (MIT) | MIT | BlockRunAI | `crates/oah-core/src/router/` |

@@ -361,3 +361,80 @@ pub(crate) fn shown(name: &str) -> &str {
         "a named model"
     }
 }
+
+/// Build router [`CandidateModel`]s from the live `stored_models` catalog and benchmark scores.
+///
+/// Newly refreshed or discovered models in `catalog.json` automatically enter the router's
+/// candidate pool without hardcoded model-ID allowlists.
+pub fn router_candidates(oah_home: &Path) -> Vec<crate::router::filter::CandidateModel> {
+    use crate::router::{filter::AgentFamily, filter::CandidateModel, signals::RouterEffort};
+
+    let models_dir = oah_home.join("models");
+    let catalog_entries = catalog::read_catalog(&models_dir).ok();
+    let mut out = Vec::new();
+
+    if let Some(entries) = catalog_entries {
+        for (engine, entry_res) in Engine::ALL.into_iter().zip(entries) {
+            let Ok(Some(entry)) = entry_res else {
+                continue;
+            };
+            let agent = match engine {
+                Engine::Claude => AgentFamily::Claude,
+                Engine::Codex => AgentFamily::Codex,
+            };
+            let total = entry.models.len().max(1) as f64;
+            for (idx, model) in entry.models.iter().enumerate() {
+                if !model.listed {
+                    continue;
+                }
+                let mut efforts: Vec<RouterEffort> = model
+                    .efforts
+                    .iter()
+                    .filter_map(|e| RouterEffort::parse_capped(e))
+                    .collect();
+                efforts.sort();
+                efforts.dedup();
+                if efforts.is_empty() {
+                    efforts = vec![RouterEffort::Low, RouterEffort::Medium, RouterEffort::High];
+                }
+
+                let bench_score = PACKAGED
+                    .scores
+                    .get(&model.name)
+                    .and_then(|tasks| {
+                        let sum: f64 = tasks.values().copied().sum();
+                        let count = tasks.len();
+                        (count > 0).then_some((sum / count as f64 / 100.0).clamp(0.0, 1.0))
+                    })
+                    .unwrap_or(0.75);
+
+                let lower = model.name.to_ascii_lowercase();
+                let is_mini = lower.contains("mini") || lower.contains("haiku") || lower.contains("flash");
+                let estimated_cost = if is_mini { 0.20 } else { 0.65 };
+                let speed = if is_mini { 0.90 } else { 0.65 };
+                let curated_order = (1.0 - (idx as f64 / total) * 0.5).clamp(0.0, 1.0);
+
+                out.push(CandidateModel {
+                    agent,
+                    model_id: model.name.clone(),
+                    supported_efforts: efforts,
+                    supports_tools: true,
+                    supports_vision: !lower.contains("mini"),
+                    supports_structured_output: true,
+                    context_window: 200_000,
+                    max_output_tokens: 16_384,
+                    available: true,
+                    marked_dead: false,
+                    task_quality: bench_score,
+                    capability: bench_score,
+                    estimated_cost,
+                    speed,
+                    reliability: 0.90,
+                    curated_order,
+                });
+            }
+        }
+    }
+
+    out
+}
