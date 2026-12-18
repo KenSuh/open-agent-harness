@@ -15,18 +15,14 @@ use windows_sys::Win32::{
 use crate::bundled::SIDECAR_NAME;
 
 pub(super) fn require_cli_unlocked() -> Result<(), ErrorDto> {
+    let env = Env::from_process().map_err(|error| check_failed("maintained", error))?;
+    // Drop Desktop's live event forwarder and stop an idle Supervisor daemon BEFORE checking
+    // either the bundled sidecar or maintained CLI locks so updates proceed cleanly (§3.3, §11.1).
+    crate::commands::supervisor::stop_idle_for_update(&env);
+
     let executable = std::env::current_exe().map_err(|error| check_failed("bundled", error))?;
     require_unlocked(&executable.with_file_name(SIDECAR_NAME), "bundled")?;
 
-    let env = Env::from_process().map_err(|error| check_failed("maintained", error))?;
-    // Stop an idle Supervisor daemon before checking CLI locks so updates proceed cleanly (§3.3, §11.1).
-    let _ = oah_core::supervisor::stop_daemon(
-        &env,
-        false,
-        true,
-        Some("desktop_update".into()),
-        &oah_core::supervisor::ClientOptions::default(),
-    );
     let maintained = paths::cli_bin(&env).map_err(|error| check_failed("maintained", error))?;
     require_unlocked(&maintained, "maintained")
 }

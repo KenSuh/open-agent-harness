@@ -1729,17 +1729,21 @@ async fn handle_stop(
     params: StopParams,
     runtime: &Arc<DaemonRuntime>,
 ) -> IpcResponse {
-    let active_managed = {
+    let (active_managed, active_external) = {
         let guard = runtime.state.lock().expect("state lock");
-        guard.active_managed_worker_ids()
+        (guard.active_managed_worker_ids(), guard.active_counts().1)
     };
+    let active_workers = active_managed.len() + active_external;
 
-    if params.if_idle && !runtime.is_idle() {
+    // Passive event subscribers (e.g. Desktop UI forwarder) must NOT block an
+    // explicit `if_idle=true` stop (such as during app updates); only active
+    // workers keep the daemon busy for `if_idle`.
+    if params.if_idle && active_workers > 0 {
         return IpcResponse::ok(
             request_id,
             ResponsePayload::Stopped(StopResult {
                 draining: false,
-                active_workers: active_managed.len(),
+                active_workers,
             }),
         );
     }
@@ -1824,13 +1828,38 @@ async fn handle_complete_worker(
     runtime: &Arc<DaemonRuntime>,
 ) -> IpcResponse {
     let target_id = if let Some(wid) = params.worker_id {
+        // Enforce project isolation boundary (§10.3 #5), matching `handle_kill`.
+        let guard = runtime.state.lock().expect("state lock");
+        let Some(worker) = guard.worker(&wid) else {
+            return IpcResponse::err(
+                request_id,
+                codes::SUP_WORKER_NOT_FOUND,
+                format!("worker {wid} not found"),
+                crate::error::hint_for(codes::SUP_WORKER_NOT_FOUND).map(ToOwned::to_owned),
+            );
+        };
+        if let Some(ref req_proj) = params.project_id
+            && worker.project_id.as_deref() != Some(req_proj.as_str())
+        {
+            return IpcResponse::err(
+                request_id,
+                codes::SUP_SCOPE_VIOLATION,
+                format!(
+                    "worker {wid} belongs to another project and cannot be completed from project {req_proj}"
+                ),
+                crate::error::hint_for(codes::SUP_SCOPE_VIOLATION).map(ToOwned::to_owned),
+            );
+        }
         Some(wid)
     } else if let Some(ref task) = params.task {
+        // Task-based `CompleteWorker` (invoked by `oah finish`) only targets external
+        // checked-in workers; managed workers finish naturally when their OS process
+        // exits so `oah finish` inside a managed worker never triggers premature Drop kill.
         let guard = runtime.state.lock().expect("state lock");
         guard
             .list_summaries(params.project_id.as_deref(), 0)
             .into_iter()
-            .find(|w| w.state.is_active() && w.task == *task)
+            .find(|w| w.origin == WorkerOrigin::External && w.state.is_active() && w.task == *task)
             .map(|w| w.worker_id)
     } else {
         None

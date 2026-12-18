@@ -10,17 +10,18 @@ use oah_core::supervisor::config::EffectiveSupervisorConfig;
 use oah_core::supervisor::daemon::{
     self, ServeOptions, ensure_started_async, ping_once, request_once,
 };
-use oah_core::supervisor::ipc::IO_TIMEOUT;
 #[cfg(unix)]
-use oah_core::supervisor::ipc::{self, read_reply, write_request};
+use oah_core::supervisor::ipc;
+use oah_core::supervisor::ipc::IO_TIMEOUT;
+use oah_core::supervisor::ipc::{read_reply, write_request};
 #[cfg(unix)]
 use oah_core::supervisor::protocol::{
-    AckAlertParams, DaemonMetadata, EventSeverity, HeartbeatParams, IpcRequest, IpcResponse,
-    StopParams, StreamItem, SubscribeParams, WorkerHealth,
+    AckAlertParams, DaemonMetadata, EventSeverity, HeartbeatParams, WorkerHealth,
 };
 use oah_core::supervisor::protocol::{
-    CheckinParams, EventKind, EventsParams, InspectParams, KillParams, OutputStream, RequestOp,
-    ResponsePayload, SpawnParams, StatusParams, WorkerState,
+    CheckinParams, CompleteWorkerParams, EventKind, EventsParams, InspectParams, IpcRequest,
+    IpcResponse, KillParams, OutputStream, RequestOp, ResponsePayload, SpawnParams, StatusParams,
+    StopParams, StreamItem, SubscribeParams, WorkerState,
 };
 use oah_core::supervisor::state::StatePaths;
 #[cfg(unix)]
@@ -1542,6 +1543,383 @@ async fn supervisor_windows_managed_spawn_output_capture_effort_clamp_and_job_tr
     assert!(
         !dir.path().join("mark.txt").exists(),
         "Windows Job Object descendant must not outlive Kill"
+    );
+
+    let _ = shutdown_tx.send(true);
+    handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn supervisor_stop_if_idle_ignores_passive_event_subscribers() {
+    let dir = tempfile::tempdir().unwrap();
+    let (env, _home) = test_env(dir.path());
+    let (cfg, _shutdown_tx, handle, _info) =
+        start_in_process_daemon(&env, Some(Duration::ZERO)).await;
+
+    // Connect a passive event subscriber (simulating Desktop's `ensure_event_forwarder`).
+    let mut sub_stream = daemon::connect_authenticated(&cfg.instance_key, &env, IO_TIMEOUT)
+        .await
+        .unwrap();
+    write_request(
+        &mut sub_stream,
+        &IpcRequest::new(
+            1,
+            RequestOp::Subscribe(SubscribeParams {
+                since_seq: Some(0),
+                worker_id: None,
+                project_id: None,
+                min_severity: None,
+            }),
+        ),
+    )
+    .await
+    .unwrap();
+
+    // Wait briefly until subscriber is registered.
+    let deadline = time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let info = ping_once(&cfg.instance_key, &env, IO_TIMEOUT)
+            .await
+            .unwrap();
+        if info.active_subscribers >= 1 {
+            break;
+        }
+        assert!(
+            time::Instant::now() < deadline,
+            "subscriber never registered"
+        );
+        time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // With 0 active workers and >=1 passive subscriber, `Stop(if_idle=true)` MUST still drain.
+    let stop_res = match request_once(
+        &cfg.instance_key,
+        &env,
+        RequestOp::Stop(StopParams {
+            force: false,
+            if_idle: true,
+            reason: Some("desktop_update".into()),
+        }),
+        IO_TIMEOUT,
+    )
+    .await
+    .unwrap()
+    {
+        ResponsePayload::Stopped(res) => res,
+        other => panic!("expected Stopped, got {other:?}"),
+    };
+    assert!(
+        stop_res.draining,
+        "passive subscribers must not block if_idle stop"
+    );
+    assert_eq!(stop_res.active_workers, 0);
+
+    // Subscriber receives End frame and daemon exits cleanly.
+    let mut saw_end = false;
+    let end_deadline = time::Instant::now() + Duration::from_secs(3);
+    while time::Instant::now() < end_deadline {
+        if let Ok(Ok(resp)) = time::timeout(
+            Duration::from_millis(500),
+            read_reply::<_, IpcResponse>(&mut sub_stream),
+        )
+        .await
+            && matches!(
+                resp.payload,
+                ResponsePayload::StreamItem(StreamItem::End { .. })
+            )
+        {
+            saw_end = true;
+            break;
+        }
+    }
+    assert!(
+        saw_end,
+        "subscriber should receive StreamItem::End on drain"
+    );
+    time::timeout(Duration::from_secs(5), handle)
+        .await
+        .expect("daemon should exit promptly after if_idle stop")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn supervisor_complete_worker_enforces_cross_project_isolation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (env, _home) = test_env(dir.path());
+    let (cfg, shutdown_tx, handle, _info) =
+        start_in_process_daemon(&env, Some(Duration::ZERO)).await;
+
+    let checked_in = match request_once(
+        &cfg.instance_key,
+        &env,
+        RequestOp::Checkin(CheckinParams {
+            project_id: Some("proj-alpha".into()),
+            task: "TASK-ISO".into(),
+            engine: "codex".into(),
+            role: "implementation".into(),
+            multiplexer: "orca".into(),
+            external_id: Some("pane-1".into()),
+            pid: std::process::id(),
+            pid_started_at: None,
+            cwd: dir.path().display().to_string(),
+            worktree: None,
+            scope: vec!["src".into()],
+            lease_id: Some("lease-alpha".into()),
+            lease_expires_at: None,
+            bundle_digest: None,
+            effort: Some("high".into()),
+            stall_warn_secs: Some(60),
+            stall_timeout_secs: Some(120),
+        }),
+        IO_TIMEOUT,
+    )
+    .await
+    .unwrap()
+    {
+        ResponsePayload::CheckedIn(w) => w,
+        other => panic!("expected CheckedIn, got {other:?}"),
+    };
+
+    // Completing from a different project_id must fail with SUP_SCOPE_VIOLATION.
+    let err = match request_once(
+        &cfg.instance_key,
+        &env,
+        RequestOp::CompleteWorker(CompleteWorkerParams {
+            worker_id: Some(checked_in.worker_id.clone()),
+            task: None,
+            project_id: Some("proj-beta".into()),
+            summary: Some("cross-project hijack attempt".into()),
+        }),
+        IO_TIMEOUT,
+    )
+    .await
+    .unwrap()
+    {
+        ResponsePayload::Error(e) => e,
+        other => panic!("expected Error(SUP_SCOPE_VIOLATION), got {other:?}"),
+    };
+    assert_eq!(err.code, codes::SUP_SCOPE_VIOLATION);
+
+    // Worker must still be active.
+    let detail = match request_once(
+        &cfg.instance_key,
+        &env,
+        RequestOp::Inspect(InspectParams {
+            worker_id: checked_in.worker_id.clone(),
+            tail_lines: Some(0),
+        }),
+        IO_TIMEOUT,
+    )
+    .await
+    .unwrap()
+    {
+        ResponsePayload::Inspect(d) => d,
+        other => panic!("expected Inspect, got {other:?}"),
+    };
+    assert_eq!(detail.summary.state, WorkerState::Running);
+
+    // Completing from the owning project_id succeeds.
+    let completed = match request_once(
+        &cfg.instance_key,
+        &env,
+        RequestOp::CompleteWorker(CompleteWorkerParams {
+            worker_id: Some(checked_in.worker_id.clone()),
+            task: None,
+            project_id: Some("proj-alpha".into()),
+            summary: Some("legitimate completion".into()),
+        }),
+        IO_TIMEOUT,
+    )
+    .await
+    .unwrap()
+    {
+        ResponsePayload::Completed(w) => w,
+        other => panic!("expected Completed, got {other:?}"),
+    };
+    assert_eq!(completed.state, WorkerState::Succeeded);
+
+    let _ = shutdown_tx.send(true);
+    handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn supervisor_complete_worker_on_managed_worker_does_not_drop_kill_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let (env, _home) = test_env(dir.path());
+    let (cfg, shutdown_tx, handle, _info) =
+        start_in_process_daemon(&env, Some(Duration::ZERO)).await;
+
+    #[cfg(unix)]
+    let (program, args) = (
+        "/bin/sh".to_string(),
+        vec![
+            "-c".to_string(),
+            "echo BEFORE_COMPLETE; sleep 0.4; echo AFTER_COMPLETE; exit 0".to_string(),
+        ],
+    );
+    #[cfg(windows)]
+    let (program, args) = (
+        "powershell.exe".to_string(),
+        vec![
+            "-NoProfile".to_string(),
+            "-Command".to_string(),
+            "Write-Output BEFORE_COMPLETE; Start-Sleep -Milliseconds 600; Write-Output AFTER_COMPLETE; exit 0".to_string(),
+        ],
+    );
+
+    let spawned = match request_once(
+        &cfg.instance_key,
+        &env,
+        RequestOp::Spawn(SpawnParams {
+            program,
+            args,
+            cwd: dir.path().display().to_string(),
+            env_overrides: BTreeMap::new(),
+            project_id: Some("proj-managed".into()),
+            task: "T-MGD-COMPLETE".into(),
+            engine: "codex".into(),
+            role: "implementation".into(),
+            effort: Some("high".into()),
+            worktree: None,
+            lease_id: None,
+            lease_expires_at: None,
+            scope: vec![],
+            bundle_digest: None,
+            timeout_secs: Some(30),
+            stall_warn_secs: Some(0),
+            stall_timeout_secs: Some(0),
+        }),
+        IO_TIMEOUT,
+    )
+    .await
+    .unwrap()
+    {
+        ResponsePayload::Spawned(w) => w,
+        other => panic!("expected Spawned, got {other:?}"),
+    };
+
+    // Wait until BEFORE_COMPLETE is observed so we know the managed worker is running.
+    let deadline = time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let detail = match request_once(
+            &cfg.instance_key,
+            &env,
+            RequestOp::Inspect(InspectParams {
+                worker_id: spawned.worker_id.clone(),
+                tail_lines: Some(50),
+            }),
+            IO_TIMEOUT,
+        )
+        .await
+        .unwrap()
+        {
+            ResponsePayload::Inspect(d) => d,
+            other => panic!("expected Inspect, got {other:?}"),
+        };
+        if detail
+            .summary
+            .tail
+            .iter()
+            .any(|l| l.text.contains("BEFORE_COMPLETE"))
+        {
+            break;
+        }
+        assert!(
+            time::Instant::now() < deadline,
+            "managed worker did not print BEFORE_COMPLETE"
+        );
+        time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // 1. Task-based CompleteWorker (used by `oah finish`) must NOT match managed workers.
+    let task_complete = request_once(
+        &cfg.instance_key,
+        &env,
+        RequestOp::CompleteWorker(CompleteWorkerParams {
+            worker_id: None,
+            task: Some("T-MGD-COMPLETE".into()),
+            project_id: Some("proj-managed".into()),
+            summary: Some("Lease finished".into()),
+        }),
+        IO_TIMEOUT,
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(
+            task_complete,
+            ResponsePayload::Error(ref e) if e.code == codes::SUP_WORKER_NOT_FOUND
+        ),
+        "task-based CompleteWorker must skip managed workers, got {task_complete:?}"
+    );
+
+    // 2. Explicit worker_id CompleteWorker on a managed worker must record finish_signaled
+    //    WITHOUT dropping ManagedProcess / SIGKILLing the worker mid-flight.
+    let signaled = match request_once(
+        &cfg.instance_key,
+        &env,
+        RequestOp::CompleteWorker(CompleteWorkerParams {
+            worker_id: Some(spawned.worker_id.clone()),
+            task: None,
+            project_id: Some("proj-managed".into()),
+            summary: Some("finish_signaled from test".into()),
+        }),
+        IO_TIMEOUT,
+    )
+    .await
+    .unwrap()
+    {
+        ResponsePayload::Completed(w) => w,
+        other => panic!("expected Completed summary, got {other:?}"),
+    };
+    assert_eq!(
+        signaled.state,
+        WorkerState::Running,
+        "managed worker must remain Running until natural process exit"
+    );
+
+    // Wait for natural exit and confirm AFTER_COMPLETE was printed (proving no Drop SIGKILL).
+    let exit_deadline = time::Instant::now() + Duration::from_secs(10);
+    let final_detail = loop {
+        let detail = match request_once(
+            &cfg.instance_key,
+            &env,
+            RequestOp::Inspect(InspectParams {
+                worker_id: spawned.worker_id.clone(),
+                tail_lines: Some(50),
+            }),
+            IO_TIMEOUT,
+        )
+        .await
+        .unwrap()
+        {
+            ResponsePayload::Inspect(d) => d,
+            other => panic!("expected Inspect, got {other:?}"),
+        };
+        if detail.summary.state.is_terminal() {
+            break detail;
+        }
+        assert!(
+            time::Instant::now() < exit_deadline,
+            "managed worker did not exit naturally"
+        );
+        time::sleep(Duration::from_millis(30)).await;
+    };
+
+    assert_eq!(final_detail.summary.state, WorkerState::Succeeded);
+    assert_eq!(final_detail.summary.exit_code, Some(0));
+    assert!(
+        final_detail
+            .summary
+            .tail
+            .iter()
+            .any(|l| l.text.contains("AFTER_COMPLETE")),
+        "managed worker must survive CompleteWorker and emit AFTER_COMPLETE, tail={:?}",
+        final_detail.summary.tail
+    );
+    assert_eq!(
+        final_detail.last_note.as_deref(),
+        Some("finish_signaled from test")
     );
 
     let _ = shutdown_tx.send(true);

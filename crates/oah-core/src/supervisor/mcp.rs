@@ -906,6 +906,20 @@ fn resolve_project_root(env: &Env, config: &McpServerConfig, arg: Option<&str>) 
     env.cwd().to_path_buf()
 }
 
+fn scoped_project_id(
+    env: &Env,
+    config: &McpServerConfig,
+    arg: Option<&str>,
+    resolved_root: &Path,
+) -> Option<String> {
+    let has_scoped_project = arg.is_some_and(|s| !s.trim().is_empty())
+        || config.project_root.is_some()
+        || config.client_options.project_root.is_some();
+    has_scoped_project
+        .then(|| resolve_project_id(env, resolved_root))
+        .flatten()
+}
+
 fn client_opts_for(config: &McpServerConfig, project_root: &Path) -> ClientOptions {
     let mut opts = config.client_options.clone();
     opts.project_root = Some(project_root.to_path_buf());
@@ -977,10 +991,7 @@ async fn call_worker_status(env: &Env, config: &McpServerConfig, args: WorkerSta
 
     let tail = args.include_tail_lines.unwrap_or(20).min(200);
     let include_alerts = args.include_alerts.unwrap_or(true);
-    let project_id = args
-        .project
-        .as_deref()
-        .and_then(|_| resolve_project_id(env, &project_root));
+    let project_id = scoped_project_id(env, config, args.project.as_deref(), &project_root);
 
     let resp = match request_once(
         &cfg.instance_key,
@@ -1058,10 +1069,7 @@ async fn call_worker_watch(env: &Env, config: &McpServerConfig, args: WorkerWatc
     let mut since_seq = args.since_seq.unwrap_or(0);
     let wait_secs = args.wait_secs.unwrap_or(30).min(120);
     let until_terminal = args.until_terminal.unwrap_or(false);
-    let project_id = args
-        .project
-        .as_deref()
-        .and_then(|_| resolve_project_id(env, &project_root));
+    let project_id = scoped_project_id(env, config, args.project.as_deref(), &project_root);
 
     let deadline = Instant::now() + Duration::from_secs(wait_secs);
     let mut collected = Vec::new();
@@ -1156,7 +1164,8 @@ async fn call_worker_watch(env: &Env, config: &McpServerConfig, args: WorkerWatc
 async fn call_lease_status(env: &Env, config: &McpServerConfig, args: LeaseStatusArgs) -> Value {
     let project_root = resolve_project_root(env, config, args.project.as_deref());
     let opts = client_opts_for(config, &project_root);
-    let project_id = resolve_project_id(env, &project_root).unwrap_or_default();
+    let project_id_opt = resolve_project_id(env, &project_root);
+    let project_id = project_id_opt.clone().unwrap_or_default();
 
     let all_leases = match load_active_leases(env, &project_root) {
         Ok(l) => l,
@@ -1174,7 +1183,7 @@ async fn call_lease_status(env: &Env, config: &McpServerConfig, args: LeaseStatu
             &cfg.instance_key,
             env,
             RequestOp::Status(StatusParams {
-                project_id: None,
+                project_id: project_id_opt.clone(),
                 include_tail_lines: Some(0),
             }),
             Duration::from_millis(500),
@@ -1197,7 +1206,13 @@ async fn call_lease_status(env: &Env, config: &McpServerConfig, args: LeaseStatu
         .map(|l| {
             let bound_worker_ids: Vec<String> = active_workers
                 .iter()
-                .filter(|w| w.state.is_active() && w.task == l.task)
+                .filter(|w| {
+                    w.state.is_active()
+                        && w.task == l.task
+                        && project_id_opt
+                            .as_deref()
+                            .is_none_or(|pid| w.project_id.as_deref() == Some(pid))
+                })
                 .map(|w| w.worker_id.clone())
                 .collect();
             json!({

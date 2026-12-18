@@ -195,7 +195,7 @@ Antigravity가 설치돼 있으면 워크플로 에이전트로 선택할 수 �
 | 영역 | v1.9.0 주요 변경 |
 |---|---|
 | **내장 자동 시작 Supervisor** | OAH 데스크톱과 `oah` CLI가 로컬 Supervisor를 자동으로 띄우고 유지해 실시간 실행 상태, 하트비트, 워커 복구, 구조화된 협업을 별도 수동 실행 없이 처리합니다. |
-| **`oah mcp serve`** | Supervisor·리스·게이트·영향 지도 도구를 표준 stdio MCP 서버로 노출해 MCP를 지원하는 모든 클라이언트와 IDE 에이전트가 OAH를 직접 호출할 수 있습니다. |
+| **`oah mcp serve`** | 6개 정본 Supervisor 도구(`oah_worker_spawn`, `oah_worker_status`, `oah_worker_watch`, `oah_lease_status`, `oah_rule_bundle`, `oah_evidence_check`)와 SHA-256 고정 규칙 번들 힌트, 실시간 워치독 알림을 표준 stdio MCP 서버로 노출해 MCP를 지원하는 모든 클라이언트와 IDE 에이전트가 OAH를 직접 호출할 수 있습니다. |
 | **`oah checkin`** | 가벼운 CLI 체크인 명령으로 어떤 터미널이나 훅에서든 실행 중인 에이전트가 상태를 등록하고 진행 상황을 보고하며 Supervisor 지시를 받을 수 있습니다. |
 | **엔진·멀티플렉서 중립 오케스트레이션** | Orca, tmux, VS Code, Cursor, 단독 CLI 터미널에서 Claude Code, Codex, Antigravity, Gemini CLI, OpenCode 등 로그인된 단일 에이전트만으로 동작합니다. |
 

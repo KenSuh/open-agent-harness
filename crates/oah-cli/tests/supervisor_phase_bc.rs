@@ -310,3 +310,163 @@ fn cli_checkin_heartbeat_precommit_guard_and_finish_lifecycle() {
         &["supervisor", "stop", "--force", "--isolated", "--json"],
     );
 }
+
+#[test]
+fn cli_oah_finish_inside_managed_worker_does_not_trigger_premature_drop_kill() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let oah_home = dir.path().join("oah-home");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(&oah_home).unwrap();
+    init_git_repo(&repo);
+
+    // 1. Start a lease (`oah start` auto-starts the project-scoped Supervisor daemon).
+    let start_out = oah_in(
+        &repo,
+        &oah_home,
+        &[
+            "start",
+            "--task",
+            "MGD-FIN-1",
+            "--agent",
+            "codex",
+            "--scope",
+            "src",
+        ],
+    );
+    assert!(
+        start_out.status.success(),
+        "start failed: {}",
+        String::from_utf8_lossy(&start_out.stderr)
+    );
+
+    // 2. Spawn a real managed worker whose process runs `oah finish` for the active lease,
+    //    then sleeps briefly and prints `POST_FINISH_ALIVE` before exiting 0.
+    //    If `CompleteWorker` prematurely dropped `ManagedProcess`, `Drop` would SIGKILL /
+    //    TerminateJobObject the process group mid-`oah finish` before `OAH_LEASE_FINISHED`
+    //    or `POST_FINISH_ALIVE` is printed.
+    let oah_exe = env!("CARGO_BIN_EXE_oah");
+    let env = oah_core::paths::Env::new(&repo)
+        .unwrap()
+        .with("HOME", &repo)
+        .with("USERPROFILE", &repo)
+        .with("OAH_HOME", &oah_home)
+        .with("OAH_SUPERVISOR_SCOPE", "project");
+    let canonical_repo = fs::canonicalize(&repo).unwrap();
+    let project_id = oah_core::paths::folder_id(&canonical_repo);
+
+    let mut env_overrides = std::collections::BTreeMap::new();
+    env_overrides.insert("HOME".into(), repo.display().to_string());
+    env_overrides.insert("USERPROFILE".into(), repo.display().to_string());
+    env_overrides.insert("OAH_HOME".into(), oah_home.display().to_string());
+    env_overrides.insert("OAH_SUPERVISOR_SCOPE".into(), "project".into());
+    env_overrides.insert("OAH_BIN".into(), oah_exe.to_string());
+
+    #[cfg(unix)]
+    let (program, args) = (
+        "/bin/sh".to_string(),
+        vec![
+            "-c".to_string(),
+            "\"$OAH_BIN\" finish --task MGD-FIN-1 --agent codex --summary 'managed finish ok' --allow-structural && sleep 0.15 && echo POST_FINISH_ALIVE".to_string(),
+        ],
+    );
+    #[cfg(windows)]
+    let (program, args) = (
+        "powershell.exe".to_string(),
+        vec![
+            "-NoProfile".to_string(),
+            "-Command".to_string(),
+            "& $env:OAH_BIN finish --task MGD-FIN-1 --agent codex --summary 'managed finish ok' --allow-structural; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; Start-Sleep -Milliseconds 150; Write-Output POST_FINISH_ALIVE".to_string(),
+        ],
+    );
+
+    let sup_opts = oah_core::supervisor::ClientOptions {
+        project_root: Some(repo.clone()),
+        isolated: true,
+        daemon_bin: Some(std::path::PathBuf::from(oah_exe)),
+        ..Default::default()
+    };
+    let spawned = oah_core::supervisor::spawn_worker(
+        &env,
+        oah_core::supervisor::protocol::SpawnParams {
+            program,
+            args,
+            cwd: repo.display().to_string(),
+            env_overrides,
+            project_id: Some(project_id),
+            task: "MGD-FIN-1".into(),
+            engine: "codex".into(),
+            role: "implementation".into(),
+            effort: Some("high".into()),
+            worktree: None,
+            lease_id: None,
+            lease_expires_at: None,
+            scope: vec!["src".into()],
+            bundle_digest: None,
+            timeout_secs: Some(30),
+            stall_warn_secs: Some(0),
+            stall_timeout_secs: Some(0),
+        },
+        &sup_opts,
+    )
+    .expect("spawn managed worker");
+
+    // 3. Wait for managed worker to finish naturally and verify both markers were captured.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let final_detail = loop {
+        let inspect_out = oah_in(
+            &repo,
+            &oah_home,
+            &[
+                "supervisor",
+                "inspect",
+                &spawned.worker_id,
+                "--tail",
+                "100",
+                "--isolated",
+                "--json",
+            ],
+        );
+        assert!(
+            inspect_out.status.success(),
+            "inspect failed: {}",
+            String::from_utf8_lossy(&inspect_out.stderr)
+        );
+        let detail: Value = serde_json::from_slice(&inspect_out.stdout).unwrap();
+        let state = detail["summary"]["state"].as_str().unwrap_or("");
+        if matches!(state, "succeeded" | "failed" | "killed" | "timed_out") {
+            break detail;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for managed worker to finish: {detail}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+
+    assert_eq!(
+        final_detail["summary"]["state"], "succeeded",
+        "managed worker should exit succeeded, detail={final_detail}"
+    );
+    assert_eq!(final_detail["summary"]["exit_code"], 0);
+    let tail_lines: Vec<&str> = final_detail["summary"]["tail"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|l| l["text"].as_str())
+        .collect();
+    assert!(
+        tail_lines.iter().any(|l| l.contains("OAH_LEASE_FINISHED")),
+        "expected OAH_LEASE_FINISHED in managed worker tail, got {tail_lines:?}"
+    );
+    assert!(
+        tail_lines.iter().any(|l| l.contains("POST_FINISH_ALIVE")),
+        "expected POST_FINISH_ALIVE after oah finish (no premature Drop kill), got {tail_lines:?}"
+    );
+
+    let _ = oah_in(
+        &repo,
+        &oah_home,
+        &["supervisor", "stop", "--force", "--isolated", "--json"],
+    );
+}

@@ -31,9 +31,35 @@ use protocol::{
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::runtime::{Builder, Runtime};
+use tokio::sync::Notify;
 use tokio::time;
+
+/// Cooperative cancellation handle for an active [`watch_events_cancelable`] subscription.
+#[derive(Debug, Clone, Default)]
+pub struct WatchCancel {
+    cancelled: Arc<AtomicBool>,
+    notify: Arc<Notify>,
+}
+
+impl WatchCancel {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Cancels the stream immediately, waking any blocked read and closing the IPC connection.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+}
 
 /// Why a caller is requesting the Supervisor daemon (§3.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -407,11 +433,29 @@ pub fn watch_events<F>(
     env: &Env,
     params: SubscribeParams,
     options: &ClientOptions,
+    on_item: F,
+) -> Result<(), SupervisorError>
+where
+    F: FnMut(StreamItem) -> bool,
+{
+    watch_events_cancelable(env, params, options, &WatchCancel::new(), on_item)
+}
+
+/// Opens a live streaming subscription to Supervisor events that can be cancelled cleanly from
+/// another thread (e.g. when Desktop stops the Supervisor daemon for an app update).
+pub fn watch_events_cancelable<F>(
+    env: &Env,
+    params: SubscribeParams,
+    options: &ClientOptions,
+    cancel: &WatchCancel,
     mut on_item: F,
 ) -> Result<(), SupervisorError>
 where
     F: FnMut(StreamItem) -> bool,
 {
+    if cancel.is_cancelled() {
+        return Ok(());
+    }
     let cfg = EffectiveSupervisorConfig::resolve(
         env,
         options.project_root.as_deref(),
@@ -419,7 +463,13 @@ where
         options.isolated,
     )?;
     build_runtime()?.block_on(async {
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
         let mut stream = connect_authenticated(&cfg.instance_key, env, IO_TIMEOUT).await?;
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
         let req = IpcRequest::new(1, RequestOp::Subscribe(params));
         time::timeout(IO_TIMEOUT, write_request(&mut stream, &req))
             .await
@@ -430,18 +480,30 @@ where
 
         let read_budget = ipc::STREAM_KEEPALIVE_INTERVAL + Duration::from_secs(15);
         loop {
-            let resp: IpcResponse = match time::timeout(read_budget, read_reply(&mut stream)).await
-            {
-                Ok(Ok(resp)) => resp,
-                Ok(Err(err)) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
-                Ok(Err(err)) => return Err(SupervisorError::io(err)),
-                Err(_) => {
-                    return Err(SupervisorError::io(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "Supervisor event stream keepalive timeout",
-                    )));
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
+            let resp: IpcResponse = tokio::select! {
+                _ = cancel.notify.notified() => {
+                    return Ok(());
+                }
+                res = time::timeout(read_budget, read_reply(&mut stream)) => {
+                    match res {
+                        Ok(Ok(resp)) => resp,
+                        Ok(Err(err)) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+                        Ok(Err(err)) => return Err(SupervisorError::io(err)),
+                        Err(_) => {
+                            return Err(SupervisorError::io(io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                "Supervisor event stream keepalive timeout",
+                            )));
+                        }
+                    }
                 }
             };
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
             if resp.protocol_version != PROTOCOL_VERSION {
                 return Err(SupervisorError::invalid_request(
                     "protocol version mismatch",

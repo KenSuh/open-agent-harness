@@ -1,4 +1,5 @@
 // 한국어: Supervisor 실시간 UI 컴포넌트 테스트 — 모의 SupervisorTransport 로 데몬 상태, 실시간 알림, 지연 배지, 알림 확인, 워커 점검 및 강제 종료 확인 흐름을 검증한다.
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../src/i18n";
 import { SupervisorView } from "../src/supervisor";
@@ -10,7 +11,7 @@ import type {
   WorkerSummary,
 } from "../src/supervisorContract";
 import type { SupervisorTransport } from "../src/transport/types";
-import { click, flush, mount, unmount } from "./support/dom";
+import { click, emit, flush, mount, unmount } from "./support/dom";
 
 afterEach(async () => {
   await unmount();
@@ -270,8 +271,7 @@ describe("SupervisorView", () => {
         [liveAlert],
       ),
     );
-    mock.emitEvent(liveAlert);
-    await flush();
+    await emit(() => mock.emitEvent(liveAlert));
 
     expect(host.querySelector('[data-worker-id="wrk_managed"] [data-worker-health="stalled"]')!.textContent).toBe("Stalled");
     const alertCard = host.querySelector('[data-alert-seq="99"]')!;
@@ -350,5 +350,60 @@ describe("SupervisorView", () => {
     expect(host.querySelector("[data-supervisor-pill]")!.textContent).toBe("실행 중");
     expect(host.querySelector('[data-worker-health="stalled"]')!.textContent).toBe("응답 없음");
     expect(host.querySelector('[data-ack-alert="7"]')!.textContent).toBe("확인");
+  });
+
+  it("debounces event-triggered status refreshes and filters/resets alerts per projectId", async () => {
+    vi.useFakeTimers();
+    try {
+      const alertA = sampleAlert({ seq: 10, project_id: "proj-a", worker_id: "wrk_a", summary: "Alert for proj-a" });
+      const alertB = sampleAlert({ seq: 20, project_id: "proj-b", worker_id: "wrk_b", summary: "Alert for proj-b" });
+      const mock = createMockSupervisor(
+        runningStatus([sampleWorker({ worker_id: "wrk_a", project_id: "proj-a" })], [alertA]),
+      );
+
+      let setProjectExternal: ((p: string | null) => void) | null = null;
+      function Harness() {
+        const [projectId, setProjectId] = useState<string | null>("proj-a");
+        setProjectExternal = setProjectId;
+        return <SupervisorView transport={mock.transport} projectId={projectId} />;
+      }
+
+      const host = await mount(<Harness />);
+      await flush();
+
+      expect(host.querySelector('[data-alert-seq="10"]')).not.toBeNull();
+      const initialCalls = vi.mocked(mock.transport.supervisorStatus).mock.calls.length;
+
+      // Incoming alert from a different project must be ignored and not trigger refresh.
+      await emit(() => mock.emitEvent(alertB));
+      expect(host.querySelector('[data-alert-seq="20"]')).toBeNull();
+      await emit(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(vi.mocked(mock.transport.supervisorStatus).mock.calls.length).toBe(initialCalls);
+
+      // Burst of matching events should debounce into a single supervisorStatus call.
+      await emit(() => {
+        mock.emitEvent(sampleAlert({ seq: 11, project_id: "proj-a", worker_id: "wrk_a" }));
+        mock.emitEvent(sampleAlert({ seq: 12, project_id: "proj-a", worker_id: "wrk_a" }));
+        mock.emitEvent(sampleAlert({ seq: 13, project_id: "proj-a", worker_id: "wrk_a" }));
+      });
+      expect(vi.mocked(mock.transport.supervisorStatus).mock.calls.length).toBe(initialCalls);
+      await emit(() => {
+        vi.advanceTimersByTime(200);
+      });
+      expect(vi.mocked(mock.transport.supervisorStatus).mock.calls.length).toBe(initialCalls + 1);
+
+      // Switching projectId resets previous alerts and loads the new project's alerts.
+      mock.setStatus(
+        runningStatus([sampleWorker({ worker_id: "wrk_b", project_id: "proj-b" })], [alertB]),
+      );
+      await emit(() => setProjectExternal!("proj-b"));
+      expect(host.querySelector('[data-alert-seq="10"]')).toBeNull();
+      expect(host.querySelector('[data-alert-seq="11"]')).toBeNull();
+      expect(host.querySelector('[data-alert-seq="20"]')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

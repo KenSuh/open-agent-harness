@@ -199,7 +199,7 @@ For search by technology and toolkit management, use the [native `oah` CLI](#ins
 | Area | What changed in v1.9.0 |
 |---|---|
 | **Built-in Auto-Starting Supervisor** | OAH Desktop and `oah` CLI automatically launch and keep a local supervisor alive for live run state, heartbeat tracking, worker recovery, and structured coordination without manual daemon setup. |
-| **`oah mcp serve`** | Exposes OAH supervisor, lease, gate, and impact tools over standard stdio MCP so any MCP-capable client or IDE agent can drive OAH directly. |
+| **`oah mcp serve`** | Exposes the 6 canonical OAH Supervisor tools (`oah_worker_spawn`, `oah_worker_status`, `oah_worker_watch`, `oah_lease_status`, `oah_rule_bundle`, `oah_evidence_check`) — plus SHA-256-pinned rule bundle hints and live watchdog notifications — over standard stdio MCP so any MCP-capable client or IDE agent can drive OAH directly. |
 | **`oah checkin`** | Lightweight CLI check-in command lets active agents register status, report progress, and receive supervisor directives from any terminal or hook. |
 | **Engine & Multiplexer-Neutral Orchestration** | Works with any single logged-in agent (Claude Code, Codex, Antigravity, Gemini CLI, OpenCode, or others) across Orca, tmux, VS Code, Cursor, or a standalone CLI terminal. |
 

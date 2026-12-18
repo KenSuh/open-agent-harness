@@ -1114,3 +1114,262 @@ effort_flag = "--effort"
     assert_eq!(grok.effort_flag.as_deref(), Some("--effort"));
     let _ = BTreeMap::<String, String>::new();
 }
+
+#[tokio::test]
+async fn supervisor_mcp_tools_scope_by_server_project_and_filter_lease_bound_workers_by_project_id()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let repo_a = dir.path().join("repo-a");
+    let repo_b = dir.path().join("repo-b");
+    let home = dir.path().join("oah-home");
+    fs::create_dir_all(&repo_a).unwrap();
+    fs::create_dir_all(&repo_b).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    init_git_repo(&repo_a);
+    init_git_repo(&repo_b);
+
+    let bin_dir = dir.path().join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let env_a = test_env(&repo_a, &home, &bin_dir);
+    let env_b = test_env(&repo_b, &home, &bin_dir);
+
+    // Start a lease with the SAME task name in repo_a.
+    start_test_lease(&env_a, "SHARED-TASK", "codex", &["src"]);
+
+    // Start a shared per-user in-process Supervisor daemon.
+    let cfg = EffectiveSupervisorConfig::resolve(&env_a, None, false, false).unwrap();
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let (ready_tx, ready_rx) = oneshot::channel();
+    let env_daemon = env_a.clone();
+    let cfg_daemon = cfg.clone();
+    let daemon_task = tokio::spawn(async move {
+        let _ = daemon::serve(
+            &env_daemon,
+            cfg_daemon,
+            ServeOptions {
+                idle_shutdown_override: Some(Duration::ZERO),
+                binary_sha256_override: None,
+                foreground: true,
+                shutdown_rx: Some(shutdown_rx),
+                ready_tx: Some(Arc::new(Mutex::new(Some(ready_tx)))),
+            },
+        )
+        .await;
+    });
+    let _ = tokio::time::timeout(Duration::from_secs(5), ready_rx)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Check in one external worker in repo_a and one in repo_b with the SAME task name.
+    let pid_a = oah_core::paths::folder_id(
+        &oah_core::paths::locate_project(&env_a, &repo_a)
+            .unwrap()
+            .root,
+    );
+    let pid_b = oah_core::paths::folder_id(
+        &oah_core::paths::locate_project(&env_b, &repo_b)
+            .unwrap()
+            .root,
+    );
+    let worker_a = match daemon::request_once(
+        &cfg.instance_key,
+        &env_a,
+        oah_core::supervisor::protocol::RequestOp::Checkin(
+            oah_core::supervisor::protocol::CheckinParams {
+                project_id: Some(pid_a.clone()),
+                task: "SHARED-TASK".into(),
+                engine: "codex".into(),
+                role: "implementation".into(),
+                multiplexer: "orca".into(),
+                external_id: None,
+                pid: std::process::id(),
+                pid_started_at: None,
+                cwd: repo_a.display().to_string(),
+                worktree: None,
+                scope: vec!["src".into()],
+                lease_id: None,
+                lease_expires_at: None,
+                bundle_digest: None,
+                effort: Some("high".into()),
+                stall_warn_secs: Some(60),
+                stall_timeout_secs: Some(120),
+            },
+        ),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap()
+    {
+        oah_core::supervisor::protocol::ResponsePayload::CheckedIn(w) => w,
+        other => panic!("expected CheckedIn, got {other:?}"),
+    };
+    let worker_b = match daemon::request_once(
+        &cfg.instance_key,
+        &env_b,
+        oah_core::supervisor::protocol::RequestOp::Checkin(
+            oah_core::supervisor::protocol::CheckinParams {
+                project_id: Some(pid_b.clone()),
+                task: "SHARED-TASK".into(),
+                engine: "claude".into(),
+                role: "implementation".into(),
+                multiplexer: "tmux".into(),
+                external_id: None,
+                pid: std::process::id(),
+                pid_started_at: None,
+                cwd: repo_b.display().to_string(),
+                worktree: None,
+                scope: vec!["src".into()],
+                lease_id: None,
+                lease_expires_at: None,
+                bundle_digest: None,
+                effort: Some("high".into()),
+                stall_warn_secs: Some(60),
+                stall_timeout_secs: Some(120),
+            },
+        ),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap()
+    {
+        oah_core::supervisor::protocol::ResponsePayload::CheckedIn(w) => w,
+        other => panic!("expected CheckedIn, got {other:?}"),
+    };
+
+    // Start an MCP server configured with `--project repo_a` (shared daemon, not isolated).
+    let (mut client_write, server_read) = tokio::io::duplex(64 * 1024);
+    let (server_write, client_read) = tokio::io::duplex(64 * 1024);
+    let mut client_lines = BufReader::new(client_read).lines();
+    let mcp_cfg = McpServerConfig {
+        project_root: Some(repo_a.clone()),
+        no_auto_start: true,
+        read_only: false,
+        client_options: ClientOptions {
+            project_root: Some(repo_a.clone()),
+            isolated: false,
+            ..Default::default()
+        },
+    };
+    let env_mcp = env_a.clone();
+    let mcp_task = tokio::spawn(async move {
+        let _ = serve_io(&env_mcp, mcp_cfg, BufReader::new(server_read), server_write).await;
+    });
+
+    async fn send_rpc(w: &mut tokio::io::DuplexStream, msg: &Value) {
+        let mut line = serde_json::to_vec(msg).unwrap();
+        line.push(b'\n');
+        w.write_all(&line).await.unwrap();
+        w.flush().await.unwrap();
+    }
+
+    async fn recv_response(
+        lines: &mut tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
+        expected_id: i64,
+        collected_notifs: &mut Vec<Value>,
+    ) -> Value {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let line = tokio::time::timeout_at(deadline, lines.next_line())
+                .await
+                .expect("MCP response timeout")
+                .unwrap()
+                .expect("unexpected EOF");
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if v.get("id").and_then(Value::as_i64) == Some(expected_id) {
+                return v;
+            }
+            collected_notifs.push(v);
+        }
+    }
+
+    let mut notifs = Vec::new();
+    send_rpc(
+        &mut client_write,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-11-25" }
+        }),
+    )
+    .await;
+    let _ = recv_response(&mut client_lines, 1, &mut notifs).await;
+
+    // 1. `oah_lease_status` for repo_a must include ONLY worker_a in `bound_worker_ids` (not worker_b).
+    send_rpc(
+        &mut client_write,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "oah_lease_status", "arguments": {} }
+        }),
+    )
+    .await;
+    let ls = recv_response(&mut client_lines, 2, &mut notifs).await;
+    assert_eq!(ls["result"]["isError"], false);
+    let ls_data: Value =
+        serde_json::from_str(ls["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let bound = ls_data["leases"][0]["bound_worker_ids"].as_array().unwrap();
+    let bound_ids: Vec<&str> = bound.iter().filter_map(Value::as_str).collect();
+    assert_eq!(bound_ids, vec![worker_a.worker_id.as_str()]);
+
+    // 2. `oah_worker_status` omitting `args.project` must fall back to server `--project` (repo_a).
+    send_rpc(
+        &mut client_write,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "oah_worker_status", "arguments": {} }
+        }),
+    )
+    .await;
+    let st = recv_response(&mut client_lines, 3, &mut notifs).await;
+    assert_eq!(st["result"]["isError"], false);
+    let st_data: Value =
+        serde_json::from_str(st["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let status_ids: Vec<&str> = st_data["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w["worker_id"].as_str())
+        .collect();
+    assert_eq!(status_ids, vec![worker_a.worker_id.as_str()]);
+    assert!(!status_ids.contains(&worker_b.worker_id.as_str()));
+
+    // 3. `oah_worker_watch` omitting `args.project` must also filter by server `--project` (repo_a).
+    send_rpc(
+        &mut client_write,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "oah_worker_watch",
+                "arguments": { "since_seq": 0, "wait_secs": 0 }
+            }
+        }),
+    )
+    .await;
+    let wt = recv_response(&mut client_lines, 4, &mut notifs).await;
+    assert_eq!(wt["result"]["isError"], false);
+    let wt_data: Value =
+        serde_json::from_str(wt["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let watch_worker_ids: Vec<&str> = wt_data["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w["worker_id"].as_str())
+        .collect();
+    assert_eq!(watch_worker_ids, vec![worker_a.worker_id.as_str()]);
+    for ev in wt_data["events"].as_array().unwrap() {
+        assert_eq!(ev["project_id"].as_str(), Some(pid_a.as_str()));
+    }
+
+    drop(client_write);
+    let _ = tokio::time::timeout(Duration::from_secs(5), mcp_task).await;
+    let _ = shutdown_tx.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(5), daemon_task).await;
+}

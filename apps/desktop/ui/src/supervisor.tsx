@@ -105,6 +105,8 @@ function mergeAlerts(existing: readonly SupervisorEvent[], incoming: readonly Su
   return Array.from(bySeq.values()).sort((a, b) => b.seq - a.seq);
 }
 
+const EVENT_REFRESH_DEBOUNCE_MS = 150;
+
 export function SupervisorView({ transport, projectId = null }: SupervisorViewProps) {
   const t = useT();
   const [status, setStatus] = useState<SupervisorStatusDto | null>(null);
@@ -121,6 +123,7 @@ export function SupervisorView({ transport, projectId = null }: SupervisorViewPr
   const [killing, setKilling] = useState(false);
   const killDialogRef = useRef<HTMLDialogElement | null>(null);
   const mountedRef = useRef(true);
+  const statusRequestSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -130,21 +133,29 @@ export function SupervisorView({ transport, projectId = null }: SupervisorViewPr
   }, []);
 
   const loadStatus = useCallback(async () => {
+    const requestSeq = ++statusRequestSeqRef.current;
     try {
       const next = await transport.supervisorStatus({ project_id: projectId ?? undefined });
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || requestSeq !== statusRequestSeqRef.current) return;
       setStatus(next);
       setAlerts((prev) => mergeAlerts(prev, next.recent_alerts));
       setError(null);
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || requestSeq !== statusRequestSeqRef.current) return;
       setError(toErrorDto(err));
     } finally {
-      if (mountedRef.current) setLoading(false);
+      if (mountedRef.current && requestSeq === statusRequestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [transport, projectId]);
 
   useEffect(() => {
+    setAlerts([]);
+    setInspectedId(null);
+    setDetail(null);
+    setDetailError(null);
+    setKillTarget(null);
     setLoading(true);
     void loadStatus();
   }, [loadStatus]);
@@ -152,15 +163,33 @@ export function SupervisorView({ transport, projectId = null }: SupervisorViewPr
   useEffect(() => {
     let active = true;
     const unlisteners: Array<() => void> = [];
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleStatusRefresh = () => {
+      if (!active) return;
+      if (refreshTimer !== null) {
+        clearTimeout(refreshTimer);
+      }
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        if (active) void loadStatus();
+      }, EVENT_REFRESH_DEBOUNCE_MS);
+    };
 
     void transport
       .onSupervisorEvent((event) => {
         if (!active) return;
-        if (isAlertSeverity(event.severity)) {
+        const isDaemonLifecycle =
+          event.kind === "daemon_started" || event.kind === "daemon_draining";
+        const matchesProject = !projectId || event.project_id === projectId;
+        if (!matchesProject && !isDaemonLifecycle) {
+          return;
+        }
+        if (matchesProject && isAlertSeverity(event.severity)) {
           setAlerts((prev) => mergeAlerts(prev, [event]));
         }
         // Reflect stall/error events in the worker table immediately and refresh snapshot.
-        if (event.worker_id) {
+        if (matchesProject && event.worker_id) {
           setStatus((prev) => {
             if (!prev) return prev;
             const workers = prev.workers.map((w) => {
@@ -178,7 +207,7 @@ export function SupervisorView({ transport, projectId = null }: SupervisorViewPr
             return { ...prev, workers };
           });
         }
-        void loadStatus();
+        scheduleStatusRefresh();
       })
       .then((unlisten) => {
         if (active) unlisteners.push(unlisten);
@@ -187,7 +216,7 @@ export function SupervisorView({ transport, projectId = null }: SupervisorViewPr
 
     void transport
       .onSupervisorChanged(() => {
-        if (active) void loadStatus();
+        scheduleStatusRefresh();
       })
       .then((unlisten) => {
         if (active) unlisteners.push(unlisten);
@@ -196,9 +225,13 @@ export function SupervisorView({ transport, projectId = null }: SupervisorViewPr
 
     return () => {
       active = false;
+      if (refreshTimer !== null) {
+        clearTimeout(refreshTimer);
+        refreshTimer = null;
+      }
       for (const unlisten of unlisteners) unlisten();
     };
-  }, [transport, loadStatus]);
+  }, [transport, projectId, loadStatus]);
 
   useEffect(() => {
     const dialog = killDialogRef.current;

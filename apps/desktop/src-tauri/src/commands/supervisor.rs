@@ -12,11 +12,12 @@ use oah_core::supervisor::protocol::{
     DaemonInfo, EventSeverity, EventsBatch, EventsParams, StreamItem, SubscribeParams,
     SupervisorEvent, WorkerDetail, WorkerSummary,
 };
-use oah_core::supervisor::{self, ClientOptions, StartReason, SupervisorError};
+use oah_core::supervisor::{self, ClientOptions, StartReason, SupervisorError, WatchCancel};
 use oah_core::{Coded, ErrorDto};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, Emitter, State};
 
 /// Tauri event emitted for every live Watchdog / Supervisor event from the daemon stream.
@@ -25,7 +26,46 @@ pub const SUPERVISOR_EVENT: &str = "supervisor-event";
 /// Tauri event emitted when daemon lifecycle or worker/alert state changes.
 pub const SUPERVISOR_CHANGED: &str = "supervisor-changed";
 
-static SUBSCRIBER_ACTIVE: AtomicBool = AtomicBool::new(false);
+static SUBSCRIBER_SLOT: OnceLock<Mutex<Option<(u64, WatchCancel)>>> = OnceLock::new();
+static NEXT_SUBSCRIBER_GEN: AtomicU64 = AtomicU64::new(0);
+
+fn subscriber_slot() -> &'static Mutex<Option<(u64, WatchCancel)>> {
+    SUBSCRIBER_SLOT.get_or_init(|| Mutex::new(None))
+}
+
+/// Cancels and detaches any active background Supervisor event forwarder immediately.
+pub(crate) fn cancel_event_forwarder() {
+    let active = {
+        let mut slot = subscriber_slot().lock().expect("subscriber slot lock");
+        slot.take()
+    };
+    if let Some((_, cancel)) = active {
+        cancel.cancel();
+    }
+}
+
+/// Drops Desktop's live event forwarder and stops an idle Supervisor daemon before app updates,
+/// waiting briefly for the draining daemon to exit so executable file locks are released.
+#[cfg(any(windows, test))]
+pub(crate) fn stop_idle_for_update(env: &Env) {
+    cancel_event_forwarder();
+    let options = ClientOptions::default();
+    let Ok(Some(stop)) =
+        supervisor::stop_daemon(env, false, true, Some("desktop_update".into()), &options)
+    else {
+        return;
+    };
+    if !stop.draining {
+        return;
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < deadline {
+        match supervisor::ping(env, &options) {
+            Ok(None) | Err(_) => break,
+            Ok(Some(_)) => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    }
+}
 
 /// High-level daemon state returned to the Desktop UI so stopped and opted-out states
 /// render cleanly without raising transport errors.
@@ -243,31 +283,65 @@ fn interrupted_error(context: &str) -> ErrorDto {
     }
 }
 
+/// Resolves the daemon's current latest event sequence so live subscriptions start at the tail
+/// instead of replaying the entire historical event log.
+fn latest_event_seq(env: &Env, options: &ClientOptions) -> u64 {
+    match supervisor::events(
+        env,
+        EventsParams {
+            since_seq: Some(0),
+            limit: Some(1),
+            worker_id: None,
+            project_id: None,
+            min_severity: None,
+            wait_secs: None,
+        },
+        options,
+    ) {
+        Ok(batch) => batch.next_seq,
+        Err(_) => 0,
+    }
+}
+
 /// Ensures at most one background event subscriber forwards live daemon events to the UI.
 fn ensure_event_forwarder(env: Env, options: ClientOptions, app: AppHandle) {
-    if SUBSCRIBER_ACTIVE
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return;
-    }
+    let (generation, cancel) = {
+        let mut slot = subscriber_slot().lock().expect("subscriber slot lock");
+        if slot.is_some() {
+            return;
+        }
+        let generation = NEXT_SUBSCRIBER_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+        let cancel = WatchCancel::new();
+        *slot = Some((generation, cancel.clone()));
+        (generation, cancel)
+    };
     tauri::async_runtime::spawn_blocking(move || {
-        let _ =
-            supervisor::watch_events(
-                &env,
-                SubscribeParams::default(),
-                &options,
-                |item| match item {
+        if !cancel.is_cancelled() {
+            let since_seq = latest_event_seq(&env, &options);
+            let params = SubscribeParams {
+                since_seq: Some(since_seq),
+                ..SubscribeParams::default()
+            };
+            let _ = supervisor::watch_events_cancelable(&env, params, &options, &cancel, |item| {
+                match item {
                     StreamItem::Event(event) => {
                         let _ = app.emit(SUPERVISOR_EVENT, &event);
-                        true
+                        !cancel.is_cancelled()
                     }
-                    StreamItem::Keepalive { .. } => true,
+                    StreamItem::Keepalive { .. } => !cancel.is_cancelled(),
                     StreamItem::End { .. } => false,
-                },
-            );
-        SUBSCRIBER_ACTIVE.store(false, Ordering::Release);
-        let _ = app.emit(SUPERVISOR_CHANGED, ());
+                }
+            });
+        }
+        {
+            let mut slot = subscriber_slot().lock().expect("subscriber slot lock");
+            if slot.as_ref().is_some_and(|(g, _)| *g == generation) {
+                *slot = None;
+            }
+        }
+        if !cancel.is_cancelled() {
+            let _ = app.emit(SUPERVISOR_CHANGED, ());
+        }
     });
 }
 
@@ -481,6 +555,9 @@ pub async fn supervisor_stop(
     .await
     .map_err(|_| interrupted_error("stop"))??;
 
+    if result.draining || result.stopped {
+        cancel_event_forwarder();
+    }
     let _ = app.emit(SUPERVISOR_CHANGED, ());
     Ok(result)
 }
@@ -526,6 +603,27 @@ mod tests {
         assert!(status.daemon.is_none());
         assert!(status.workers.is_empty());
         assert!(status.recent_alerts.is_empty());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn stop_idle_for_update_cancels_active_forwarder_slot_and_handles_stopped_daemon() {
+        let home = temp_home("update-stop");
+        let env = Env::new(&home).unwrap().with("OAH_HOME", &home);
+        let cancel = WatchCancel::new();
+        {
+            let mut slot = subscriber_slot().lock().expect("subscriber slot lock");
+            *slot = Some((999, cancel.clone()));
+        }
+        stop_idle_for_update(&env);
+        assert!(
+            cancel.is_cancelled(),
+            "stop_idle_for_update must cancel Desktop's active event forwarder"
+        );
+        assert!(
+            subscriber_slot().lock().expect("slot").is_none(),
+            "subscriber slot must be cleared on cancel"
+        );
         let _ = fs::remove_dir_all(&home);
     }
 }

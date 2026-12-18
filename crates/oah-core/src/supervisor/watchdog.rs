@@ -607,41 +607,53 @@ pub async fn run_managed_worker_watchdog(
                         }
                     }
                     Some(WatchdogCommand::Complete { summary, reply }) => {
-                        let summary_text = summary.unwrap_or_else(|| {
-                            format!("Worker {worker_id} ({engine}) completed.")
+                        // Never mark a managed worker terminal or return early here:
+                        // returning would drop `ManagedProcess` while `tree_terminated=false`,
+                        // triggering `Drop` SIGKILL / `TerminateJobObject` mid-`oah finish`
+                        // before `OAH_LEASE_FINISHED` is printed. Record `finish_signaled`
+                        // and let the managed worker exit naturally via `wait_leader()`.
+                        let now = now_rfc3339();
+                        let note_text = summary.unwrap_or_else(|| {
+                            format!(
+                                "finish_signaled: worker {worker_id} ({engine}) completed lease."
+                            )
                         });
-                        match ctx.finish_worker_and_emit(
-                            project_id.clone(),
-                            &worker_id,
-                            Some(task.clone()),
-                            WorkerState::Succeeded,
-                            now_rfc3339(),
-                            Some(0),
-                            EventSeverity::Info,
-                            EventKind::WorkerExited,
-                            None,
-                            summary_text,
-                            None,
-                            json!({ "pid": pid, "origin": "managed", "state": WorkerState::Succeeded }),
-                        ) {
-                            Ok(Some(ws)) => {
-                                on_finish(&worker_id);
-                                let _ = reply.send(Ok(ws));
-                                return;
+                        let current_summary = {
+                            let mut guard = ctx.state.lock().expect("state store lock");
+                            if let Some(worker) = guard.worker_mut(&worker_id) {
+                                worker.last_activity_at = now;
+                                worker.last_note = Some(redact_secrets(&note_text));
+                                if matches!(
+                                    worker.health,
+                                    WorkerHealth::StallWarn | WorkerHealth::Stalled
+                                ) {
+                                    worker.health = WorkerHealth::Healthy;
+                                }
+                                let ws = worker.summary(0);
+                                let _ = guard.flush();
+                                Some(ws)
+                            } else {
+                                None
                             }
-                            Ok(None) => {
-                                on_finish(&worker_id);
+                        };
+                        lease_warn_sleep = None;
+                        lease_expiry_sleep = None;
+                        warned_stall = false;
+                        timed_out_stall = false;
+                        reset_opt_sleep(&mut stall_warn_sleep, timings.stall_warn);
+                        reset_opt_sleep(&mut stall_timeout_sleep, timings.stall_timeout);
+                        match current_summary {
+                            Some(ws) => {
+                                let _ = reply.send(Ok(ws));
+                            }
+                            None => {
                                 let _ = reply.send(Err(SupervisorError::new(
                                     codes::SUP_WORKER_NOT_FOUND,
                                     format!("worker {worker_id} missing from state store"),
                                 )));
-                                return;
-                            }
-                            Err(err) => {
-                                let _ = reply.send(Err(err));
-                                continue;
                             }
                         }
+                        continue;
                     }
                     Some(WatchdogCommand::DetachOnShutdown) | None => {
                         if let Ok(status) = process.terminate_graceful(DEFAULT_KILL_GRACE).await {
