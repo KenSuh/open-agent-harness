@@ -759,3 +759,82 @@ fn a_review_under_another_license_list_names_how_to_review_for_this_place() {
     assert!(!fixture.home.join(".claude").exists());
     assert!(!fixture.receipts().exists());
 }
+
+#[test]
+fn skill_install_and_update_keep_usage_at_zero_until_observed_execution() {
+    let fixture = Fixture::new();
+    let project = fixture.root.join("project");
+    fs::create_dir_all(project.join(".oah")).unwrap();
+    let project_id = fixture.open_project(&project);
+
+    let first = fixture.review(&recorded(COMMIT_A, SKILL_A));
+    let second = fixture.review(&recorded(COMMIT_B, SKILL_B));
+    let user_first = fixture.review_at_scope(&recorded(COMMIT_A, SKILL_A), Some(SkillScopeDto::User));
+    let user_second =
+        fixture.review_at_scope(&recorded(COMMIT_B, SKILL_B), Some(SkillScopeDto::User));
+
+    // Maintenance: install + update both a project skill and a user skill.
+    assert_eq!(
+        fixture
+            .apply_project(&project_id, Engine::Claude, &first)
+            .unwrap()
+            .status,
+        Status::Installed
+    );
+    assert_eq!(
+        fixture
+            .install(Engine::Codex, &user_first, None, false)
+            .unwrap()
+            .status,
+        Status::Installed
+    );
+    assert_eq!(
+        fixture
+            .install(Engine::Codex, &user_second, Some(&user_first), false)
+            .unwrap()
+            .status,
+        Status::Updated
+    );
+    let _ = second;
+
+    // Installed-but-never-called items MUST stay at 0 (Unused) with no last_used_at.
+    let rows = fixture
+        .ctx(|ctx| app::skills_installed_enriched(ctx, Empty {}))
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in &rows {
+        let usage = row.usage.as_ref().expect("usage stats present");
+        assert_eq!(
+            usage.count, 0,
+            "maintenance install/update must not fabricate usage for {}",
+            row.skill.location
+        );
+        assert!(usage.last_used_at.is_none());
+    }
+
+    // One observed execution increments only that installation to 1.
+    let target_key = rows[0].meta_key.clone();
+    let other_key = rows[1].meta_key.clone();
+    assert_ne!(target_key, other_key);
+    fixture
+        .ctx(|ctx| {
+            app::skill_plugin_meta_record_usage(
+                ctx,
+                app::RecordItemUsageReq {
+                    key: target_key.clone(),
+                    kind: app::ItemMetaKind::Skill,
+                },
+            )
+        })
+        .unwrap();
+
+    let after = fixture
+        .ctx(|ctx| app::skills_installed_enriched(ctx, Empty {}))
+        .unwrap();
+    let used = after.iter().find(|r| r.meta_key == target_key).unwrap();
+    let unused = after.iter().find(|r| r.meta_key == other_key).unwrap();
+    assert_eq!(used.usage.as_ref().unwrap().count, 1);
+    assert!(used.usage.as_ref().unwrap().last_used_at.is_some());
+    assert_eq!(unused.usage.as_ref().unwrap().count, 0);
+    assert!(unused.usage.as_ref().unwrap().last_used_at.is_none());
+}

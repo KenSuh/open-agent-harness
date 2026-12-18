@@ -103,6 +103,7 @@ impl Entry {
                 actions: Vec::new(),
                 installation: None,
                 revision: None,
+                meta_key: None,
                 summary: None,
                 labels: Vec::new(),
                 usage: None,
@@ -158,22 +159,30 @@ fn list(
     repository: Option<GitHubRepositoryName<'_>>,
 ) -> PluginListDto {
     let result = match (agent, view, repository) {
-        (AgentId::Cursor, Read::Catalog, None) => cursor::catalog(session),
+        (AgentId::Cursor, Read::Catalog, None) => cursor::catalog(session).map(|e| (e, None)),
         (AgentId::Cursor, Read::Catalog, Some(repo))
             if repo.as_str().eq_ignore_ascii_case(cursor::REPOSITORY) =>
         {
-            cursor::catalog(session)
+            cursor::catalog(session).map(|e| (e, None))
         }
         (AgentId::Cursor | AgentId::Antigravity | AgentId::Opencode, _, Some(_)) => {
             Err(Problem::Unsupported(repository_guidance(agent)))
         }
         (_, _, Some(repo)) => provider::with_provider(session, agent, |provider| {
-            provider.read_repository(repo, view, None)
+            let project_context = provider.project_context();
+            provider
+                .read_repository(repo, view, None)
+                .map(|entries| (entries, project_context))
         }),
-        (_, _, None) => provider::with_provider(session, agent, |provider| provider.read(view)),
+        (_, _, None) => provider::with_provider(session, agent, |provider| {
+            let project_context = provider.project_context();
+            provider
+                .read(view)
+                .map(|entries| (entries, project_context))
+        }),
     };
-    let entries = match result {
-        Ok(entries) => entries,
+    let (entries, project_context) = match result {
+        Ok(value) => value,
         Err(problem) => return problem.list(),
     };
     let query = query.to_lowercase();
@@ -199,6 +208,7 @@ fn list(
         Read::Catalog => plugins.take(RESULT_LIMIT).collect(),
     };
     if view == Read::Installed {
+        let home = crate::paths::user_home(session.env()).unwrap_or_default();
         let table = lookup_table(session.env());
         for plugin in &mut plugins {
             plugin.summary = Some(extract_plugin_summary(
@@ -206,10 +216,29 @@ fn list(
                 plugin.source.as_deref(),
                 &plugin.name,
             ));
-            let key = plugin_meta_key(agent, &plugin.id);
-            let (labels, usage) = table.get(&key).cloned().unwrap_or_default();
-            plugin.labels = labels;
-            plugin.usage = Some(usage);
+            let (install_root, project_id) = match (plugin.scope.as_deref(), project_context.as_ref()) {
+                (Some("project" | "local"), Some((id, root))) => (root.as_path(), Some(id.as_str())),
+                _ => (home.as_path(), None),
+            };
+            let key = plugin_meta_key(
+                agent,
+                plugin.scope.as_deref(),
+                install_root,
+                project_id,
+                &plugin.id,
+            );
+            plugin.meta_key = Some(key.clone());
+            match &table {
+                Some(table) => {
+                    let (labels, usage) = table.get(&key).cloned().unwrap_or_default();
+                    plugin.labels = labels;
+                    plugin.usage = Some(usage);
+                }
+                None => {
+                    plugin.labels = Vec::new();
+                    plugin.usage = None;
+                }
+            }
         }
     }
     let notice = if repository.is_some() && plugins.is_empty() {

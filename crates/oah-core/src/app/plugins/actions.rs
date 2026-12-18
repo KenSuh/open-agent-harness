@@ -164,13 +164,6 @@ fn apply(
         }
     };
     if verified {
-        if matches!(req.action, Action::Install | Action::Enable | Action::Update) {
-            crate::app::skill_plugin_meta::record_plugin_invocation(
-                provider.session.env(),
-                provider.agent,
-                native_id,
-            );
-        }
         Ok(result(
             Status::Applied,
             claude_update

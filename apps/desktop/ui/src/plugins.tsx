@@ -12,6 +12,7 @@ import {
   collectDistinctLabels,
   filterAndSortItems,
   pluginMetaKey,
+  useLabelOverrides,
   type UsageFilterMode,
 } from "./installedManagement";
 import type { PluginAction, PluginApplyDto, PluginDto, PluginListDto, PluginListStatus } from "./pluginContract";
@@ -179,6 +180,7 @@ function PluginRow({
   busy,
   repository = null,
   maxUsage = 1,
+  metaKey,
   labels,
   transport,
   onLabelsSaved,
@@ -194,6 +196,7 @@ function PluginRow({
   /** Set in a repository-scoped result. */
   repository?: string | null;
   maxUsage?: number;
+  metaKey?: string;
   labels?: readonly CustomLabelDto[];
   transport?: Transport;
   onLabelsSaved?: (next: readonly CustomLabelDto[]) => void;
@@ -256,7 +259,7 @@ function PluginRow({
       ) : null}
       {!catalog && transport && onLabelsSaved ? (
         <ItemLabelBar
-          metaKey={pluginMetaKey(agent, plugin.id)}
+          metaKey={metaKey ?? pluginMetaKey(agent, plugin)}
           kind="plugin"
           nameId={nameId}
           labels={labels ?? plugin.labels ?? []}
@@ -567,7 +570,7 @@ export function PluginManagement({
   const [reading, setReading] = useState(false);
   const [usageFilter, setUsageFilter] = useState<UsageFilterMode>("all");
   const [labelFilter, setLabelFilter] = useState<string | null>(null);
-  const [labelOverrides, setLabelOverrides] = useState<Record<string, readonly CustomLabelDto[]>>({});
+  const { beginRead, recordSaved, reconcileRead, labelsFor } = useLabelOverrides<AgentId>();
   const reread = () => setAttempt((n) => n + 1);
   usePluginAvailability(pluginChecks);
   // A settled action of the agent on screen, begun here or elsewhere, drops its list and reads it again.
@@ -590,6 +593,7 @@ export function PluginManagement({
 
   useEffect(() => {
     let current = true;
+    const readSeq = beginRead();
     // Lists read under another project are dropped, not shown while the new one loads.
     const moved = readScope.current !== projectId;
     readScope.current = projectId;
@@ -605,7 +609,7 @@ export function PluginManagement({
       (value) => {
         if (!current) return;
         setReading(false);
-        setLabelOverrides({});
+        reconcileRead(readSeq, agent);
         keep({ status: "ready", value, readAt: Date.now() });
       },
       (error: unknown) => {
@@ -617,14 +621,14 @@ export function PluginManagement({
     return () => {
       current = false;
     };
-  }, [transport, agent, attempt, projectId, pluginChecks, acted]);
+  }, [transport, agent, attempt, projectId, pluginChecks, acted, beginRead, reconcileRead]);
 
   const plugins = read.status === "ready" && read.value.status === "ready" ? read.value.plugins : [];
   const labelsOf = (plugin: PluginDto): readonly CustomLabelDto[] =>
-    labelOverrides[pluginMetaKey(agent, plugin.id)] ?? plugin.labels ?? [];
+    labelsFor(pluginMetaKey(agent, plugin, projectId), plugin.labels);
   const distinctLabels = collectDistinctLabels(plugins, labelsOf);
   const recentCount = plugins.filter((plugin) => typeof plugin.usage?.last_used_at === "string" && plugin.usage.last_used_at.length > 0).length;
-  const unusedCount = plugins.filter((plugin) => (plugin.usage?.count ?? 0) === 0).length;
+  const unusedCount = plugins.filter((plugin) => plugin.usage !== null && plugin.usage !== undefined && plugin.usage.count === 0).length;
   const visiblePlugins = filterAndSortItems(plugins, {
     usageFilter,
     labelFilter,
@@ -699,7 +703,7 @@ export function PluginManagement({
       {visiblePlugins.length > 0 ? (
         <ul className="installed-list" aria-label={t("Installed plugins of {agent}", { agent: name })}>
           {visiblePlugins.map((plugin) => {
-            const key = pluginMetaKey(agent, plugin.id);
+            const key = pluginMetaKey(agent, plugin, projectId);
             return (
               <PluginRow
                 key={plugin.id}
@@ -707,9 +711,10 @@ export function PluginManagement({
                 agent={agent}
                 catalog={false}
                 maxUsage={maxUsage}
+                metaKey={key}
                 labels={labelsOf(plugin)}
                 transport={transport}
-                onLabelsSaved={(next) => setLabelOverrides((prev) => ({ ...prev, [key]: next }))}
+                onLabelsSaved={(next) => recordSaved(key, next, agent)}
                 pending={apply.pending}
                 busy={apply.busy}
                 onAsk={apply.ask}

@@ -10,6 +10,7 @@ import {
   collectDistinctLabels,
   filterAndSortItems,
   skillMetaKey,
+  useLabelOverrides,
   type UsageFilterMode,
 } from "./installedManagement";
 import { reviewOnce } from "./reviewOnce";
@@ -245,7 +246,7 @@ export function InstalledView({
   const [filter, setFilter] = useState<AgentId | "all">(initialAgent ?? "all");
   const [usageFilter, setUsageFilter] = useState<UsageFilterMode>("all");
   const [labelFilter, setLabelFilter] = useState<string | null>(null);
-  const [labelOverrides, setLabelOverrides] = useState<Record<string, readonly CustomLabelDto[]>>({});
+  const { beginRead, recordSaved, reconcileRead, labelsFor } = useLabelOverrides();
   const [managementNotice, setManagementNotice] = useState<{ generation: number; text: string } | null>(null);
   // A re-read keeps the rows (and their live status regions) mounted; only the first read replaces the view.
   const [reading, setReading] = useState(false);
@@ -255,6 +256,7 @@ export function InstalledView({
 
   useEffect(() => {
     let current = true;
+    const readSeq = beginRead();
     setReading(true);
     setLoad((previous) => (previous.status === "ready" || previous.status === "loading" ? previous : { status: "loading" }));
     transport.skillsInstalled().then(
@@ -263,7 +265,7 @@ export function InstalledView({
         // The owner sees the receipts first, so a confirmation built on a replaced one is void before this read renders.
         if (project !== null) observe(project, generation, value);
         setReading(false);
-        setLabelOverrides({});
+        reconcileRead(readSeq);
         setLoad({ status: "ready", value });
       },
       (error) => {
@@ -275,7 +277,7 @@ export function InstalledView({
     return () => {
       current = false;
     };
-  }, [transport, read, projectRevision, inventoryRevision, observe, project, generation]);
+  }, [transport, read, projectRevision, inventoryRevision, observe, project, generation, beginRead, reconcileRead]);
 
   const refresh = () => setRead((previous) => previous + 1);
   const inventory = load.status === "ready" ? load.value : [];
@@ -291,10 +293,10 @@ export function InstalledView({
     ...selected.rows.filter((skill) => skill.engine !== selected.id),
   ];
   const labelsOf = (skill: InstalledSkillDto): readonly CustomLabelDto[] =>
-    labelOverrides[skillMetaKey(skill)] ?? skill.labels ?? [];
+    labelsFor(skillMetaKey(skill), skill.labels);
   const distinctLabels = collectDistinctLabels(visibleRows, labelsOf);
   const recentCount = visibleRows.filter((skill) => typeof skill.usage?.last_used_at === "string" && skill.usage.last_used_at.length > 0).length;
-  const unusedCount = visibleRows.filter((skill) => (skill.usage?.count ?? 0) === 0).length;
+  const unusedCount = visibleRows.filter((skill) => skill.usage !== null && skill.usage !== undefined && skill.usage.count === 0).length;
   const filteredRows = filterAndSortItems(visibleRows, {
     usageFilter,
     labelFilter,
@@ -429,9 +431,7 @@ export function InstalledView({
                         nameId={nameId}
                         labels={labels}
                         transport={transport}
-                        onSaved={(next) =>
-                          setLabelOverrides((prev) => ({ ...prev, [key]: next }))
-                        }
+                        onSaved={(next) => recordSaved(key, next)}
                       />
                       <code className="muted">{skill.location}</code>
                       {(selected.id === "all" || selected.id === skill.engine) && isManagedSkill(skill) && (skill.scope === "user" || project !== null) ? (

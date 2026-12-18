@@ -114,9 +114,21 @@ pub fn skills_installed_enriched(
     Ok(rows
         .into_iter()
         .map(|item| {
-            let meta_key = skill_meta_key(item.dto.scope, item.dto.engine.0, &item.dto.name);
+            let meta_key = skill_meta_key(
+                item.dto.scope,
+                item.dto.engine.0,
+                &item.install_root,
+                item.project_id.as_deref(),
+                &item.folder,
+            );
             let summary = extract_skill_summary(&item.folder, &item.dto.name);
-            let (labels, usage) = meta.get(&meta_key).cloned().unwrap_or_default();
+            let (labels, usage) = match &meta {
+                Some(table) => {
+                    let (labels, usage) = table.get(&meta_key).cloned().unwrap_or_default();
+                    (labels, Some(usage))
+                }
+                None => (Vec::new(), None),
+            };
             EnrichedInstalledSkillDto {
                 skill: item.dto,
                 meta_key,
@@ -137,6 +149,8 @@ pub fn user_skills_installed(ctx: &Ctx<'_>) -> Result<Vec<InstalledSkillDto>, Er
 
 pub(super) struct InstalledLocation {
     pub folder: PathBuf,
+    pub install_root: PathBuf,
+    pub project_id: Option<String>,
     pub dto: InstalledSkillDto,
 }
 
@@ -146,14 +160,21 @@ pub(super) fn scan(
 ) -> Result<Vec<InstalledLocation>, Error> {
     let home = user_home(ctx.env)?;
     let store = Store::new(&user_state_dir(ctx.env)?);
-    let project = selected.map(|held| (&held.opened.project.root, held.skill_root.as_ref().ok()));
-    let project_scope = if let Some((root, pin)) = project
+    let project = selected.map(|held| {
+        (
+            &held.opened.project.root,
+            held.opened.id.as_str(),
+            held.skill_root.as_ref().ok(),
+        )
+    });
+    let project_scope = if let Some((root, project_id, pin)) = project
         && let Some(boundary) = resolve(root)?
         && resolve(&home)?.as_ref() != Some(&boundary)
     {
         Some((
             root.as_path(),
             SkillScopeDto::Project,
+            Some(project_id),
             Some(boundary),
             pin.map(Root::Project),
             PROJECT_LOCATIONS,
@@ -167,10 +188,13 @@ pub(super) fn scan(
         home.as_path(),
         SkillScopeDto::User,
         None,
+        None,
         user_root.as_ref().map(Root::User),
         USER_LOCATIONS,
     );
-    for (base, scope, boundary, pin, locations) in project_scope.into_iter().chain([user_scope]) {
+    for (base, scope, project_id, boundary, pin, locations) in
+        project_scope.into_iter().chain([user_scope])
+    {
         for &(relative, engine, compatible_agents) in locations {
             let legacy_engine = match relative {
                 ".claude" => Some(Engine::Claude),
@@ -197,6 +221,8 @@ pub(super) fn scan(
                         }),
                     },
                     folder,
+                    install_root: base.to_path_buf(),
+                    project_id: project_id.map(str::to_owned),
                 });
             }
         }

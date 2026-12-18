@@ -22,6 +22,7 @@ export interface PluginDto {
    * `installed`: in a repository-scoped search, the agent already has this exact source installed. Absent for ordinary rows.
    */
   readonly installation?: "configured" | "installed";
+  readonly meta_key?: string | null;
   readonly summary?: string | null;
   readonly labels?: readonly CustomLabelDto[];
   readonly usage?: UsageStatsDto | null;

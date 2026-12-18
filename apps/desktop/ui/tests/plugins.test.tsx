@@ -1,6 +1,7 @@
 // 한국어: 플러그인 관리·플러그인 찾기 동작 테스트 — 일곱 에이전트 필터, 목록 상태 구분, 확인 후 적용과 다시 읽기, 찾기와 관리 사이 이동 (가짜 전송 계층만 사용, 실제 설치본에 명령을 보내지 않음).
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
+import type { ItemMetaDto } from "../src/contract";
 import type { PluginApplyReq, PluginDto, PluginListDto } from "../src/pluginContract";
 import { button, click, emit, mount, unmount } from "./support/dom";
 import { createFakeTransport, deferred, sampleAgents, sampleProject } from "./support/fakeTransport";
@@ -531,5 +532,146 @@ describe("plugin screens follow the open project", () => {
       },
     ]);
     expect(row("idle@market")?.querySelector('[data-label="Retire"]')?.getAttribute("data-color")).toBe("amber");
+  });
+
+  it("uses opaque plugin meta_key and preserves saved labels across stale refreshes in both orderings (L3-C1, L3-C5, L3-C8)", async () => {
+    const plugin: PluginDto = {
+      ...ponytail,
+      id: "lint@market:project",
+      name: "lint",
+      scope: "project",
+      meta_key: "plugin:v1:proj-a-lint",
+      summary: "Project linter plugin.",
+      labels: [{ text: "Base", color: "slate" }],
+      usage: { count: 1, last_used_at: null },
+    };
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+
+    // Ordering 1: read starts -> save starts -> save resolves FIRST -> stale read resolves LAST
+    {
+      const t = withAgents();
+      let reads = 0;
+      const staleRead = deferred<PluginListDto>();
+      const firstSave = deferred<ItemMetaDto>();
+      t.override.pluginsInstalled = (req) => {
+        if (req.agent !== "codex") return Promise.resolve(ready([]));
+        reads += 1;
+        if (reads === 1) return Promise.resolve(ready([plugin]));
+        return staleRead.promise;
+      };
+      let saves = 0;
+      t.override.skillPluginMetaSetLabels = (req) => {
+        saves += 1;
+        if (saves === 1) return firstSave.promise;
+        return Promise.resolve({ key: req.key, kind: req.kind, labels: [...req.labels], usage: { count: 1, last_used_at: null } });
+      };
+
+      await mount(<App transport={t} initialPage="explore" />);
+      await click(button("Plugin Management"));
+      await click(document.querySelector<HTMLElement>('[data-label-toggle="plugin:v1:proj-a-lint"]')!);
+
+      await click(button("Read again"));
+      const input = row("lint@market:project")!.querySelector<HTMLInputElement>(".dk-label-form input")!;
+      await emit(() => {
+        setter.call(input, "SavedFirst");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await emit(() => row("lint@market:project")!.querySelector<HTMLFormElement>(".dk-label-form")!.requestSubmit());
+
+      await emit(() =>
+        firstSave.resolve({
+          key: "plugin:v1:proj-a-lint",
+          kind: "plugin",
+          labels: [
+            { text: "Base", color: "slate" },
+            { text: "SavedFirst", color: "blue" },
+          ],
+          usage: { count: 1, last_used_at: null },
+        }),
+      );
+      await emit(() => staleRead.resolve(ready([plugin])));
+
+      expect(row("lint@market:project")?.querySelector('[data-label="SavedFirst"]')).not.toBeNull();
+
+      // Next save must carry SavedFirst forward and use the opaque meta_key
+      const input2 = row("lint@market:project")!.querySelector<HTMLInputElement>(".dk-label-form input")!;
+      await emit(() => {
+        setter.call(input2, "Second");
+        input2.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await emit(() => row("lint@market:project")!.querySelector<HTMLFormElement>(".dk-label-form")!.requestSubmit());
+      expect(t.skillPluginMetaLabelRequests[1]).toEqual({
+        key: "plugin:v1:proj-a-lint",
+        kind: "plugin",
+        labels: [
+          { text: "Base", color: "slate" },
+          { text: "SavedFirst", color: "blue" },
+          { text: "Second", color: "blue" },
+        ],
+      });
+      await unmount();
+    }
+
+    // Ordering 2: read starts -> save starts -> stale read resolves FIRST -> save resolves LAST
+    {
+      const t = withAgents();
+      let reads = 0;
+      const staleRead = deferred<PluginListDto>();
+      const lateSave = deferred<ItemMetaDto>();
+      t.override.pluginsInstalled = (req) => {
+        if (req.agent !== "codex") return Promise.resolve(ready([]));
+        reads += 1;
+        if (reads === 1) return Promise.resolve(ready([plugin]));
+        return staleRead.promise;
+      };
+      t.override.skillPluginMetaSetLabels = () => lateSave.promise;
+
+      await mount(<App transport={t} initialPage="explore" />);
+      await click(button("Plugin Management"));
+      await click(document.querySelector<HTMLElement>('[data-label-toggle="plugin:v1:proj-a-lint"]')!);
+
+      await click(button("Read again"));
+      const input = row("lint@market:project")!.querySelector<HTMLInputElement>(".dk-label-form input")!;
+      await emit(() => {
+        setter.call(input, "SavedLast");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await emit(() => row("lint@market:project")!.querySelector<HTMLFormElement>(".dk-label-form")!.requestSubmit());
+
+      await emit(() => staleRead.resolve(ready([plugin])));
+      await emit(() =>
+        lateSave.resolve({
+          key: "plugin:v1:proj-a-lint",
+          kind: "plugin",
+          labels: [
+            { text: "Base", color: "slate" },
+            { text: "SavedLast", color: "blue" },
+          ],
+          usage: { count: 1, last_used_at: null },
+        }),
+      );
+      expect(row("lint@market:project")?.querySelector('[data-label="SavedLast"]')).not.toBeNull();
+      await unmount();
+    }
+
+    // Failed label save preserves draft text on plugins screen
+    {
+      const t = withAgents();
+      t.override.pluginsInstalled = async (req) => (req.agent === "codex" ? ready([plugin]) : ready([]));
+      t.override.skillPluginMetaSetLabels = async () => {
+        throw { code: "OAH_FS_IO", message: "disk full", hint: null };
+      };
+      await mount(<App transport={t} initialPage="explore" />);
+      await click(button("Plugin Management"));
+      await click(document.querySelector<HTMLElement>('[data-label-toggle="plugin:v1:proj-a-lint"]')!);
+      const input = row("lint@market:project")!.querySelector<HTMLInputElement>(".dk-label-form input")!;
+      await emit(() => {
+        setter.call(input, "RetryMe");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await emit(() => row("lint@market:project")!.querySelector<HTMLFormElement>(".dk-label-form")!.requestSubmit());
+      expect(row("lint@market:project")?.querySelector(".error-box")?.textContent).toContain("disk full");
+      expect(input.value).toBe("RetryMe");
+    }
   });
 });

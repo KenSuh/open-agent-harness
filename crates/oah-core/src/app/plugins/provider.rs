@@ -23,6 +23,7 @@ pub(super) const TIMEOUT: Problem =
 pub(super) struct Location {
     directory: PathBuf,
     selection: Option<u64>,
+    project_id: Option<String>,
 }
 
 pub(super) struct Provider<'a> {
@@ -48,10 +49,12 @@ pub(super) fn with_provider<T>(
         Some(pin) => Location {
             directory: pin.root,
             selection: Some(pin.selection),
+            project_id: Some(pin.project_id),
         },
         None => Location {
             directory: home,
             selection: None,
+            project_id: None,
         },
     };
     let probe = SystemProbe::in_directory(env, &location.directory);
@@ -157,6 +160,13 @@ impl Provider<'_> {
         self.location
             .selection
             .map(|_| self.location.directory.as_path())
+    }
+
+    pub(super) fn project_context(&self) -> Option<(String, PathBuf)> {
+        self.location
+            .project_id
+            .as_ref()
+            .map(|id| (id.clone(), self.location.directory.clone()))
     }
 
     pub(super) fn directory(&self) -> &Path {

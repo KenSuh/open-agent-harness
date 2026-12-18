@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { isInstallable, needsAcknowledgement } from "./confirmation";
 import type {
   AgentId,
@@ -13,6 +13,7 @@ import type {
   ReviewResultDto,
   UsageStatsDto,
 } from "./contract";
+import type { PluginDto } from "./pluginContract";
 import { HEADLINE, SourceFacts, WarningList } from "./explore";
 import { useI18n, useT, type Locale, type MessageId, type Translate } from "./i18n";
 import { reviewOnce } from "./reviewOnce";
@@ -49,12 +50,72 @@ export function labelColorHex(color: string): string {
   return "#94a3b8";
 }
 
-export function skillMetaKey(skill: Pick<InstalledSkillDto, "meta_key" | "scope" | "engine" | "name">): string {
-  return skill.meta_key ?? `skill:${skill.scope}:${skill.engine}:${skill.name}`;
+export const MAX_LABELS_PER_ITEM = 8;
+
+export function skillMetaKey(
+  skill: Pick<InstalledSkillDto, "meta_key" | "scope" | "engine" | "name" | "location">,
+): string {
+  return skill.meta_key ?? `skill:${skill.scope}:${skill.engine}:${skill.location}`;
 }
 
-export function pluginMetaKey(agent: AgentId, id: string): string {
-  return `plugin:${agent}:${id}`;
+export function pluginMetaKey(
+  agent: AgentId,
+  plugin: Pick<PluginDto, "meta_key" | "id" | "scope"> | string,
+  projectId?: string | null,
+): string {
+  if (typeof plugin === "string") return `plugin:${agent}:${plugin}`;
+  if (plugin.meta_key) return plugin.meta_key;
+  if (plugin.scope && plugin.scope !== "user" && plugin.scope !== "built-in") {
+    return `plugin:${agent}:${plugin.scope}:${projectId ?? ""}:${plugin.id}`;
+  }
+  return `plugin:${agent}:${plugin.id}`;
+}
+
+export interface LabelOverrideEntry<Scope = undefined> {
+  readonly labels: readonly CustomLabelDto[];
+  readonly seq: number;
+  readonly scope?: Scope;
+}
+
+/**
+ * Reconciles confirmed label saves against concurrent inventory reads by monotonic sequence.
+ * A read that began before a save resolved can never overwrite that save's confirmed labels;
+ * only a read started strictly after the save completed retires the local override.
+ */
+export function useLabelOverrides<Scope = undefined>() {
+  const clockRef = useRef(0);
+  const [overrides, setOverrides] = useState<Record<string, LabelOverrideEntry<Scope>>>({});
+
+  const beginRead = useCallback(() => ++clockRef.current, []);
+
+  const recordSaved = useCallback((key: string, labels: readonly CustomLabelDto[], scope?: Scope) => {
+    const seq = ++clockRef.current;
+    setOverrides((prev) => ({ ...prev, [key]: { labels, seq, scope } }));
+  }, []);
+
+  const reconcileRead = useCallback((readSeq: number, scope?: Scope) => {
+    setOverrides((prev) => {
+      let changed = false;
+      const next: Record<string, LabelOverrideEntry<Scope>> = {};
+      for (const [key, entry] of Object.entries(prev)) {
+        const sameScope = scope === undefined || entry.scope === scope;
+        if (sameScope && entry.seq <= readSeq) {
+          changed = true;
+        } else {
+          next[key] = entry;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const labelsFor = useCallback(
+    (key: string, fallback: readonly CustomLabelDto[] | undefined): readonly CustomLabelDto[] =>
+      overrides[key]?.labels ?? fallback ?? [],
+    [overrides],
+  );
+
+  return { beginRead, recordSaved, reconcileRead, labelsFor };
 }
 
 export function formatLastUsed(t: Translate, locale: Locale, iso: string | null | undefined, nowMs: number = Date.now()): string {
@@ -153,7 +214,10 @@ export function filterAndSortItems<T>(
           return getName(a).localeCompare(getName(b));
         });
     case "unused":
-      return labelFiltered.filter((item) => (getUsage(item)?.count ?? 0) === 0);
+      return labelFiltered.filter((item) => {
+        const usage = getUsage(item);
+        return usage !== null && usage !== undefined && usage.count === 0;
+      });
   }
 }
 
@@ -254,15 +318,25 @@ export function UsageTelemetryStrip({
   maxCount: number;
 }) {
   const { t, locale } = useI18n();
-  const count = usage?.count ?? 0;
+  const available = usage !== null && usage !== undefined;
+  const count = available ? usage.count : 0;
   const denom = Math.max(1, maxCount);
-  const pct = count > 0 ? Math.max(8, Math.min(100, Math.round((count / denom) * 100))) : 0;
-  const countText =
-    count === 0 ? t("0 calls") : count === 1 ? t("1 call") : t("{count} calls", { count });
-  const lastUsedText = formatLastUsed(t, locale, usage?.last_used_at);
+  const pct = available && count > 0 ? Math.max(8, Math.min(100, Math.round((count / denom) * 100))) : 0;
+  const countText = !available
+    ? t("Usage unavailable")
+    : count === 0
+      ? t("0 calls")
+      : count === 1
+        ? t("1 call")
+        : t("{count} calls", { count });
+  const lastUsedText = available ? formatLastUsed(t, locale, usage.last_used_at) : t("Telemetry unavailable");
 
   return (
-    <div className="dk-telemetry" data-usage-count={count}>
+    <div
+      className="dk-telemetry"
+      data-usage-count={available ? count : undefined}
+      data-telemetry={available ? "available" : "unavailable"}
+    >
       <div
         className="dk-usage-bar"
         role="meter"
@@ -274,10 +348,10 @@ export function UsageTelemetryStrip({
       >
         <span className="dk-usage-fill" style={{ width: `${pct}%` }} />
       </div>
-      <span className="dk-count-badge" data-unused={count === 0 ? "true" : undefined}>
+      <span className="dk-count-badge" data-unused={available && count === 0 ? "true" : undefined}>
         {countText}
       </span>
-      <span className="dk-last-used" title={usage?.last_used_at ?? undefined}>
+      <span className="dk-last-used" title={available ? (usage.last_used_at ?? undefined) : undefined}>
         {lastUsedText}
       </span>
     </div>
@@ -307,7 +381,7 @@ export function ItemLabelBar({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<ErrorDto | null>(null);
 
-  const persist = async (nextLabels: readonly CustomLabelDto[]) => {
+  const persist = async (nextLabels: readonly CustomLabelDto[]): Promise<boolean> => {
     setSaving(true);
     setError(null);
     try {
@@ -317,12 +391,16 @@ export function ItemLabelBar({
         labels: nextLabels,
       });
       onSaved(saved.labels);
+      return true;
     } catch (err) {
       setError(toErrorDto(err));
+      return false;
     } finally {
       setSaving(false);
     }
   };
+
+  const atLimit = labels.length >= MAX_LABELS_PER_ITEM;
 
   const addLabel = async (event: FormEvent) => {
     event.preventDefault();
@@ -330,6 +408,14 @@ export function ItemLabelBar({
     const trimmed = draftText.trim();
     if (!trimmed) return;
     const exists = labels.some((entry) => entry.text.trim().toLowerCase() === trimmed.toLowerCase());
+    if (!exists && labels.length >= MAX_LABELS_PER_ITEM) {
+      setError({
+        code: "OAH_CONFIG_INVALID",
+        message: t("At most {max} labels are allowed per item.", { max: MAX_LABELS_PER_ITEM }),
+        hint: t("Remove a label before adding a new one."),
+      });
+      return;
+    }
     const next = exists
       ? labels.map((entry) =>
           entry.text.trim().toLowerCase() === trimmed.toLowerCase()
@@ -337,8 +423,9 @@ export function ItemLabelBar({
             : entry,
         )
       : [...labels, { text: trimmed, color: draftColor }];
-    await persist(next);
-    setDraftText("");
+    if (await persist(next)) {
+      setDraftText("");
+    }
   };
 
   const removeLabel = async (textToRemove: string) => {
@@ -431,6 +518,12 @@ export function ItemLabelBar({
                 {t("Add label")}
               </button>
             </form>
+            <p className="muted dk-editor-limit" data-label-limit="">
+              {t("{count} / {max} labels", { count: labels.length, max: MAX_LABELS_PER_ITEM })}
+              {atLimit
+                ? ` · ${t("Maximum {max} labels reached. Remove one to add another, or enter an existing name to change its color.", { max: MAX_LABELS_PER_ITEM })}`
+                : null}
+            </p>
             {saving ? (
               <p className="muted dk-editor-status" role="status">
                 {t("Saving labels…")}

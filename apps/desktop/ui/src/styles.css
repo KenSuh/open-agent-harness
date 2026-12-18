@@ -3892,6 +3892,7 @@ h2 + .settings-row, h3 + .settings-row { border-top: 0; padding-top: 4px; }
   --dk-ink: #18181b;
   --dk-ink-muted: #52525b;
   --dk-seg-active: #18181b;
+  --dk-seg-active-hover: #27272a;
   --dk-seg-active-ink: #fafafa;
   --dk-bar-track: rgba(32, 38, 51, 0.10);
   --dk-bar-fill: #202633;
@@ -3909,6 +3910,7 @@ h2 + .settings-row, h3 + .settings-row { border-top: 0; padding-top: 4px; }
   --dk-ink: #f4f4f5;
   --dk-ink-muted: #a1a1aa;
   --dk-seg-active: #27272a;
+  --dk-seg-active-hover: #3f3f46;
   --dk-seg-active-ink: #fafafa;
   --dk-bar-track: rgba(255, 255, 255, 0.08);
   --dk-bar-fill: #e4e4e7;
@@ -3928,6 +3930,7 @@ h2 + .settings-row, h3 + .settings-row { border-top: 0; padding-top: 4px; }
     --dk-ink: #f4f4f5;
     --dk-ink-muted: #a1a1aa;
     --dk-seg-active: #27272a;
+    --dk-seg-active-hover: #3f3f46;
     --dk-seg-active-ink: #fafafa;
     --dk-bar-track: rgba(255, 255, 255, 0.08);
     --dk-bar-fill: #e4e4e7;
@@ -3977,13 +3980,21 @@ h2 + .settings-row, h3 + .settings-row { border-top: 0; padding-top: 4px; }
   transition: background-color 140ms var(--ease), color 140ms var(--ease), border-color 140ms var(--ease);
 }
 
-.dk-seg-btn:hover {
+button.dk-seg-btn:hover:not(:disabled):not([aria-disabled="true"]) {
   color: var(--dk-ink);
   background: var(--dk-surface);
+  box-shadow: none;
 }
 
 .dk-seg-btn[aria-pressed="true"] {
   background: var(--dk-seg-active);
+  color: var(--dk-seg-active-ink);
+  border-color: var(--dk-hairline-strong);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+}
+
+button.dk-seg-btn[aria-pressed="true"]:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--dk-seg-active-hover);
   color: var(--dk-seg-active-ink);
   border-color: var(--dk-hairline-strong);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
@@ -4020,15 +4031,24 @@ h2 + .settings-row, h3 + .settings-row { border-top: 0; padding-top: 4px; }
   transition: background-color 140ms var(--ease), color 140ms var(--ease), border-color 140ms var(--ease);
 }
 
-.dk-filter-pill:hover {
+button.dk-filter-pill:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--dk-surface);
   color: var(--dk-ink);
   border-color: var(--orange);
+  box-shadow: none;
 }
 
 .dk-filter-pill[aria-pressed="true"] {
   background: var(--dk-seg-active);
   color: var(--dk-seg-active-ink);
   border-color: var(--dk-seg-active);
+}
+
+button.dk-filter-pill[aria-pressed="true"]:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--dk-seg-active-hover);
+  color: var(--dk-seg-active-ink);
+  border-color: var(--dk-seg-active-hover);
+  box-shadow: none;
 }
 
 .dk-summary {
@@ -4201,9 +4221,10 @@ h2 + .settings-row, h3 + .settings-row { border-top: 0; padding-top: 4px; }
   line-height: 1;
 }
 
-.dk-pill-remove:hover {
+button.dk-pill-remove:hover:not(:disabled):not([aria-disabled="true"]) {
   color: var(--danger);
   background: var(--dk-well);
+  box-shadow: none;
 }
 
 .dk-swatches {
@@ -4226,6 +4247,20 @@ h2 + .settings-row, h3 + .settings-row { border-top: 0; padding-top: 4px; }
 }
 
 .dk-swatch[aria-pressed="true"] {
+  border-color: var(--dk-ink);
+  box-shadow: 0 0 0 1px var(--dk-ink);
+}
+
+button.dk-swatch:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--dk-surface);
+  color: var(--dk-ink);
+  border-color: var(--dk-ink);
+  box-shadow: none;
+}
+
+button.dk-swatch[aria-pressed="true"]:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--dk-surface);
+  color: var(--dk-ink);
   border-color: var(--dk-ink);
   box-shadow: 0 0 0 1px var(--dk-ink);
 }
@@ -4272,6 +4307,22 @@ h2 + .settings-row, h3 + .settings-row { border-top: 0; padding-top: 4px; }
   color: var(--dk-seg-active-ink);
   font-size: 12px;
   font-weight: 600;
+  box-shadow: none;
+}
+
+button.dk-label-submit:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--dk-seg-active-hover);
+  color: var(--dk-seg-active-ink);
+  border-color: var(--dk-seg-active-hover);
+  box-shadow: none;
+}
+
+.dk-editor-limit {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
 }
 
 .dk-editor-status {

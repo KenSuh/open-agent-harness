@@ -668,6 +668,10 @@ esac
     let applied = update();
     assert_eq!(applied.status, PluginApplyStatus::Applied, "{applied:?}");
     assert_eq!(fs::read_to_string(&installed_version).unwrap(), "1.1.0");
+    // Maintenance update must not fabricate runtime invocations (L3-C2).
+    let after_update = plugins_installed(&session, PluginsInstalledReq { agent });
+    assert_eq!(after_update.plugins[0].usage.as_ref().unwrap().count, 0);
+    assert!(after_update.plugins[0].usage.as_ref().unwrap().last_used_at.is_none());
     assert_eq!(update().status, PluginApplyStatus::Unchanged);
 
     fs::write(fixture.path().join("unconfirmed"), "").unwrap();

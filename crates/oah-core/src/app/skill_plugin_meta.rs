@@ -10,11 +10,13 @@ use crate::fsx::{FileLock, FsxError, FsxErrorKind, LockOptions, write_atomic};
 use crate::paths::{self, Env};
 use crate::review::frontmatter::frontmatter;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
+use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 const META_FILE_NAME: &str = "skill-plugin-meta.json";
 const SCHEMA_VERSION: u32 = 1;
@@ -24,6 +26,10 @@ const MAX_LABEL_LEN: usize = 32;
 const MAX_LABELS_PER_ITEM: usize = 8;
 const MAX_SUMMARY_CHARS: usize = 140;
 const MAX_SKILL_MD_BYTES: u64 = 32_768;
+const BEST_EFFORT_LOCK_OPTIONS: LockOptions = LockOptions {
+    wait: Duration::from_millis(20),
+    poll: Duration::from_millis(5),
+};
 
 /// Built-in DialKit preset color palette names for custom labels.
 pub const LABEL_PALETTE: [&str; 8] = [
@@ -94,7 +100,8 @@ pub struct EnrichedInstalledSkillDto {
     pub summary: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<CustomLabelDto>,
-    pub usage: UsageStatsDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<UsageStatsDto>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -127,18 +134,88 @@ impl Default for MetaDocument {
     }
 }
 
-/// Canonical metadata key for an installed skill.
-pub fn skill_meta_key(scope: SkillScopeDto, engine: AgentId, name: &str) -> String {
+/// Bounded, opaque metadata key for a distinct installed skill, derived from its scope, engine,
+/// installation root, project identity (when project-scoped), and skill path.
+pub fn skill_meta_key(
+    scope: SkillScopeDto,
+    engine: AgentId,
+    install_root: &Path,
+    project_id: Option<&str>,
+    skill_path: &Path,
+) -> String {
     let scope_slug = match scope {
         SkillScopeDto::Project => "project",
         SkillScopeDto::User => "user",
     };
-    format!("skill:{scope_slug}:{}:{name}", engine.as_str())
+    let (root_norm, path_norm) = normalize_target_path(install_root, skill_path);
+    let digest = hash_fields(
+        "oah-meta-skill-v1",
+        &[
+            scope_slug.as_bytes(),
+            engine.as_str().as_bytes(),
+            project_id.unwrap_or("").as_bytes(),
+            root_norm.as_os_str().as_encoded_bytes(),
+            path_norm.as_os_str().as_encoded_bytes(),
+        ],
+    );
+    format!("skill:v1:{digest}")
 }
 
-/// Canonical metadata key for an installed plugin.
-pub fn plugin_meta_key(agent: AgentId, id: &str) -> String {
-    format!("plugin:{}:{id}", agent.as_str())
+/// Bounded, opaque metadata key for a distinct installed plugin, derived from its agent, scope,
+/// installation root, project identity (when applicable), and plugin identifier.
+pub fn plugin_meta_key(
+    agent: AgentId,
+    scope: Option<&str>,
+    install_root: &Path,
+    project_id: Option<&str>,
+    plugin_id: &str,
+) -> String {
+    let root_norm = canonical_or_self(install_root);
+    let digest = hash_fields(
+        "oah-meta-plugin-v1",
+        &[
+            agent.as_str().as_bytes(),
+            scope.unwrap_or("").as_bytes(),
+            project_id.unwrap_or("").as_bytes(),
+            root_norm.as_os_str().as_encoded_bytes(),
+            plugin_id.as_bytes(),
+        ],
+    );
+    format!("plugin:v1:{digest}")
+}
+
+fn canonical_or_self(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn normalize_target_path(install_root: &Path, target: &Path) -> (PathBuf, PathBuf) {
+    let root_canon = canonical_or_self(install_root);
+    let target_norm = if let Ok(rel) = target.strip_prefix(install_root) {
+        root_canon.join(rel)
+    } else if let Ok(rel) = target.strip_prefix(&root_canon) {
+        root_canon.join(rel)
+    } else if let (Some(parent), Some(name)) = (target.parent(), target.file_name()) {
+        canonical_or_self(parent).join(name)
+    } else {
+        canonical_or_self(target)
+    };
+    (root_canon, target_norm)
+}
+
+fn hash_fields(domain: &str, fields: &[&[u8]]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update((domain.len() as u64).to_be_bytes());
+    hasher.update(domain.as_bytes());
+    for field in fields {
+        hasher.update((field.len() as u64).to_be_bytes());
+        hasher.update(field);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
 }
 
 /// Extracts a crisp 1-line role summary from a local skill's `SKILL.md`, with clean fallbacks.
@@ -203,17 +280,26 @@ pub fn skill_plugin_meta_set_labels(
     set_labels_in(ctx.env, &req)
 }
 
-/// Records one invocation for a skill or plugin (increments count, updates `last_used_at`) under `$OAH_HOME`.
+/// Records one observed invocation for a skill or plugin (increments count, updates `last_used_at`
+/// monotonically) under `$OAH_HOME`.
 pub fn skill_plugin_meta_record_usage(
     ctx: &Ctx<'_>,
     req: RecordItemUsageReq,
 ) -> Result<ItemMetaDto, Error> {
-    record_usage_at(ctx.env, &req, SystemTime::now())
+    record_usage_at(ctx.env, &req, SystemTime::now(), LockOptions::default())
 }
 
-/// Records a skill invocation (best-effort, never fails the caller).
-pub fn record_skill_invocation(env: &Env, scope: SkillScopeDto, engine: AgentId, name: &str) {
-    let key = skill_meta_key(scope, engine, name);
+/// Records an observed skill execution (best-effort with a tightly bounded lock wait, never fails
+/// or stalls the caller).
+pub fn record_skill_invocation(
+    env: &Env,
+    scope: SkillScopeDto,
+    engine: AgentId,
+    install_root: &Path,
+    project_id: Option<&str>,
+    skill_path: &Path,
+) {
+    let key = skill_meta_key(scope, engine, install_root, project_id, skill_path);
     let _ = record_usage_at(
         env,
         &RecordItemUsageReq {
@@ -221,12 +307,21 @@ pub fn record_skill_invocation(env: &Env, scope: SkillScopeDto, engine: AgentId,
             kind: ItemMetaKind::Skill,
         },
         SystemTime::now(),
+        BEST_EFFORT_LOCK_OPTIONS,
     );
 }
 
-/// Records a plugin invocation (best-effort, never fails the caller).
-pub fn record_plugin_invocation(env: &Env, agent: AgentId, plugin_id: &str) {
-    let key = plugin_meta_key(agent, plugin_id);
+/// Records an observed plugin execution (best-effort with a tightly bounded lock wait, never fails
+/// or stalls the caller).
+pub fn record_plugin_invocation(
+    env: &Env,
+    agent: AgentId,
+    scope: Option<&str>,
+    install_root: &Path,
+    project_id: Option<&str>,
+    plugin_id: &str,
+) {
+    let key = plugin_meta_key(agent, scope, install_root, project_id, plugin_id);
     let _ = record_usage_at(
         env,
         &RecordItemUsageReq {
@@ -234,17 +329,22 @@ pub fn record_plugin_invocation(env: &Env, agent: AgentId, plugin_id: &str) {
             kind: ItemMetaKind::Plugin,
         },
         SystemTime::now(),
+        BEST_EFFORT_LOCK_OPTIONS,
     );
 }
 
 /// Loads persisted metadata for read-only inventory enrichment (never fails inventory reads).
-pub(super) fn lookup_table(env: &Env) -> BTreeMap<String, (Vec<CustomLabelDto>, UsageStatsDto)> {
-    load_strict(env)
-        .unwrap_or_default()
-        .items
-        .into_iter()
-        .map(|(key, entry)| (key, (entry.labels, entry.usage)))
-        .collect()
+/// Returns `None` when the metadata file exists but cannot be read or uses an unsupported schema
+/// version, so callers can distinguish unavailable telemetry from observed zero usage.
+pub(super) fn lookup_table(
+    env: &Env,
+) -> Option<BTreeMap<String, (Vec<CustomLabelDto>, UsageStatsDto)>> {
+    load_strict(env).ok().map(|doc| {
+        doc.items
+            .into_iter()
+            .map(|(key, entry)| (key, (entry.labels, entry.usage)))
+            .collect()
+    })
 }
 
 fn meta_path(env: &Env) -> Result<PathBuf, Error> {
@@ -287,20 +387,50 @@ fn read_doc(path: &Path) -> Result<MetaDocument, Error> {
     if bytes.is_empty() {
         return Ok(MetaDocument::default());
     }
-    let doc: MetaDocument = serde_json::from_slice(&bytes)
+    let raw: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|error| invalid(format!("skill-plugin-meta.json is unreadable: {error}")))?;
+    let Some(object) = raw.as_object() else {
+        return Err(invalid("skill-plugin-meta.json must contain a JSON object"));
+    };
+    if let Some(version_val) = object.get("version") {
+        let Some(version) = version_val.as_u64() else {
+            return Err(invalid(
+                "skill-plugin-meta.json has an invalid schema version",
+            ));
+        };
+        if version != u64::from(SCHEMA_VERSION) {
+            return Err(invalid(format!(
+                "skill-plugin-meta.json schema version {version} is not supported (expected {SCHEMA_VERSION})"
+            )));
+        }
+    }
+    let doc: MetaDocument = serde_json::from_value(raw)
+        .map_err(|error| invalid(format!("skill-plugin-meta.json is unreadable: {error}")))?;
+    if doc.version != SCHEMA_VERSION {
+        return Err(invalid(format!(
+            "skill-plugin-meta.json schema version {} is not supported (expected {SCHEMA_VERSION})",
+            doc.version
+        )));
+    }
     Ok(doc)
 }
 
 fn save_doc(path: &Path, doc: &MetaDocument) -> Result<(), Error> {
     let bytes = serde_json::to_vec_pretty(doc)
         .map_err(|error| invalid(format!("cannot encode skill/plugin metadata: {error}")))?;
+    if bytes.len() as u64 > MAX_META_BYTES {
+        return Err(invalid(format!(
+            "skill-plugin-meta.json exceeds the 1 MiB limit ({} bytes); previous file preserved",
+            bytes.len()
+        )));
+    }
     write_atomic(path, &bytes)?;
     Ok(())
 }
 
 fn with_locked_doc<T>(
     env: &Env,
+    lock_options: LockOptions,
     mutate: impl FnOnce(&mut MetaDocument) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let path = meta_path(env)?;
@@ -309,9 +439,8 @@ fn with_locked_doc<T>(
             FsxError::io(FsxErrorKind::Io, parent, "cannot create OAH_HOME", error)
         })?;
     }
-    let _lock = FileLock::acquire(&path, LockOptions::default())?;
+    let _lock = FileLock::acquire(&path, lock_options)?;
     let mut doc = read_doc(&path)?;
-    doc.version = SCHEMA_VERSION;
     let out = mutate(&mut doc)?;
     save_doc(&path, &doc)?;
     Ok(out)
@@ -320,7 +449,7 @@ fn with_locked_doc<T>(
 fn set_labels_in(env: &Env, req: &SetItemLabelsReq) -> Result<ItemMetaDto, Error> {
     let key = validate_key(&req.key, req.kind)?;
     let labels = validate_labels(&req.labels)?;
-    with_locked_doc(env, |doc| {
+    with_locked_doc(env, LockOptions::default(), |doc| {
         let entry = doc.items.entry(key.clone()).or_default();
         entry.kind = Some(req.kind);
         entry.labels = labels.clone();
@@ -341,14 +470,18 @@ fn record_usage_at(
     env: &Env,
     req: &RecordItemUsageReq,
     now: SystemTime,
+    lock_options: LockOptions,
 ) -> Result<ItemMetaDto, Error> {
     let key = validate_key(&req.key, req.kind)?;
     let timestamp = rfc3339_utc(now);
-    with_locked_doc(env, |doc| {
+    with_locked_doc(env, lock_options, |doc| {
         let entry = doc.items.entry(key.clone()).or_default();
         entry.kind = Some(req.kind);
         entry.usage.count = entry.usage.count.saturating_add(1);
-        entry.usage.last_used_at = Some(timestamp);
+        entry.usage.last_used_at = Some(merge_last_used_at(
+            entry.usage.last_used_at.as_deref(),
+            &timestamp,
+        ));
         Ok(ItemMetaDto {
             key,
             kind: req.kind,
@@ -356,6 +489,18 @@ fn record_usage_at(
             usage: entry.usage.clone(),
         })
     })
+}
+
+fn merge_last_used_at(existing: Option<&str>, incoming: &str) -> String {
+    let incoming_parsed = chrono::DateTime::parse_from_rfc3339(incoming).ok();
+    match (existing, incoming_parsed) {
+        (Some(prev), Some(inc)) => match chrono::DateTime::parse_from_rfc3339(prev) {
+            Ok(prev_dt) if prev_dt.to_utc() > inc.to_utc() => prev.to_owned(),
+            _ => incoming.to_owned(),
+        },
+        (Some(prev), None) if chrono::DateTime::parse_from_rfc3339(prev).is_ok() => prev.to_owned(),
+        _ => incoming.to_owned(),
+    }
 }
 
 fn validate_key(raw: &str, kind: ItemMetaKind) -> Result<String, Error> {
@@ -529,6 +674,7 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 mod tests {
     use super::*;
     use crate::app::Session;
+    use crate::error::Coded;
     use crate::tasks::{CancelToken, NoProgress};
 
     fn test_env() -> (tempfile::TempDir, Env) {
@@ -536,6 +682,7 @@ mod tests {
         let oah_home = dir.path().join("oah-home");
         let env = Env::new(dir.path())
             .unwrap()
+            .with("PATH", std::env::var_os("PATH").unwrap_or_default())
             .with(if cfg!(windows) { "USERPROFILE" } else { "HOME" }, dir.path())
             .with("OAH_HOME", &oah_home);
         (dir, env)
@@ -603,12 +750,21 @@ mod tests {
 
     #[test]
     fn persists_labels_and_usage_atomically_under_oah_home() {
-        let (_dir, env) = test_env();
+        let (dir, env) = test_env();
         let session = Session::new(env.clone());
         let cancel = CancelToken::new();
         let ctx = session.ctx(&cancel, &NoProgress);
 
-        let key = skill_meta_key(SkillScopeDto::User, AgentId::Codex, "tidy");
+        let skill_dir = dir.path().join(".agents/skills/tidy");
+        let key = skill_meta_key(
+            SkillScopeDto::User,
+            AgentId::Codex,
+            dir.path(),
+            None,
+            &skill_dir,
+        );
+        assert!(key.starts_with("skill:v1:"));
+        assert!(key.len() <= MAX_KEY_LEN);
         let saved = skill_plugin_meta_set_labels(
             &ctx,
             SetItemLabelsReq {
@@ -740,7 +896,13 @@ mod tests {
         let session = Session::new(env);
         let cancel = CancelToken::new();
         let ctx = session.ctx(&cancel, &NoProgress);
-        let key = skill_meta_key(SkillScopeDto::User, AgentId::Codex, "linter");
+        let key = skill_meta_key(
+            SkillScopeDto::User,
+            AgentId::Codex,
+            dir.path(),
+            None,
+            &skill_dir,
+        );
         skill_plugin_meta_set_labels(
             &ctx,
             SetItemLabelsReq {
@@ -770,8 +932,9 @@ mod tests {
         assert_eq!(row.summary, "Checks formatting and lint rules.");
         assert_eq!(row.labels.len(), 1);
         assert_eq!(row.labels[0].text, "CI");
-        assert_eq!(row.usage.count, 1);
-        assert!(row.usage.last_used_at.is_some());
+        let usage = row.usage.as_ref().expect("usage telemetry available");
+        assert_eq!(usage.count, 1);
+        assert!(usage.last_used_at.is_some());
 
         let json = serde_json::to_value(row).unwrap();
         assert_eq!(json["name"], "linter");
@@ -779,5 +942,432 @@ mod tests {
         assert_eq!(json["scope"], "user");
         assert_eq!(json["summary"], "Checks formatting and lint rules.");
         assert_eq!(json["usage"]["count"], 1);
+    }
+
+    #[test]
+    fn duplicate_skill_names_across_roots_do_not_collide() {
+        let (dir, env) = test_env();
+        let agents_lint = dir.path().join(".agents/skills/lint");
+        let codex_lint = dir.path().join(".codex/skills/lint");
+        fs::create_dir_all(&agents_lint).unwrap();
+        fs::create_dir_all(&codex_lint).unwrap();
+        fs::write(
+            agents_lint.join("SKILL.md"),
+            "---\nname: lint\ndescription: Shared agents lint.\n---\n",
+        )
+        .unwrap();
+        fs::write(
+            codex_lint.join("SKILL.md"),
+            "---\nname: lint\ndescription: Codex-only lint.\n---\n",
+        )
+        .unwrap();
+
+        let session = Session::new(env);
+        let cancel = CancelToken::new();
+        let ctx = session.ctx(&cancel, &NoProgress);
+
+        let initial = crate::app::skills_installed_enriched(&ctx, Empty {}).unwrap();
+        assert_eq!(initial.len(), 2);
+        let agents_row = initial
+            .iter()
+            .find(|r| r.skill.location.contains(".agents"))
+            .unwrap();
+        let codex_row = initial
+            .iter()
+            .find(|r| r.skill.location.contains(".codex"))
+            .unwrap();
+        assert_ne!(agents_row.meta_key, codex_row.meta_key);
+        assert!(agents_row.meta_key.starts_with("skill:v1:"));
+        assert!(codex_row.meta_key.starts_with("skill:v1:"));
+
+        skill_plugin_meta_set_labels(
+            &ctx,
+            SetItemLabelsReq {
+                key: agents_row.meta_key.clone(),
+                kind: ItemMetaKind::Skill,
+                labels: vec![CustomLabelDto {
+                    text: "AgentsOnly".into(),
+                    color: "blue".into(),
+                }],
+            },
+        )
+        .unwrap();
+        skill_plugin_meta_record_usage(
+            &ctx,
+            RecordItemUsageReq {
+                key: agents_row.meta_key.clone(),
+                kind: ItemMetaKind::Skill,
+            },
+        )
+        .unwrap();
+
+        let updated = crate::app::skills_installed_enriched(&ctx, Empty {}).unwrap();
+        let agents_after = updated
+            .iter()
+            .find(|r| r.skill.location.contains(".agents"))
+            .unwrap();
+        let codex_after = updated
+            .iter()
+            .find(|r| r.skill.location.contains(".codex"))
+            .unwrap();
+        assert_eq!(agents_after.labels.len(), 1);
+        assert_eq!(agents_after.labels[0].text, "AgentsOnly");
+        assert_eq!(agents_after.usage.as_ref().unwrap().count, 1);
+
+        assert!(codex_after.labels.is_empty());
+        assert_eq!(codex_after.usage.as_ref().unwrap().count, 0);
+        assert!(codex_after.usage.as_ref().unwrap().last_used_at.is_none());
+    }
+
+    #[test]
+    fn duplicate_skill_and_plugin_names_across_projects_do_not_collide() {
+        let (dir, env) = test_env();
+        let proj_a = dir.path().join("proj-a");
+        let proj_b = dir.path().join("proj-b");
+        for proj in [&proj_a, &proj_b] {
+            let skill = proj.join(".claude/skills/lint");
+            fs::create_dir_all(&skill).unwrap();
+            fs::write(
+                skill.join("SKILL.md"),
+                "---\nname: lint\ndescription: Project lint.\n---\n",
+            )
+            .unwrap();
+        }
+
+        let session = Session::new(env);
+        let cancel = CancelToken::new();
+        let ctx = session.ctx(&cancel, &NoProgress);
+
+        let open_a = crate::app::project_open(&ctx, &proj_a).unwrap();
+        let rows_a = crate::app::skills_installed_enriched(&ctx, Empty {}).unwrap();
+        let key_a = rows_a
+            .iter()
+            .find(|r| r.skill.scope == SkillScopeDto::Project && r.skill.name == "lint")
+            .unwrap()
+            .meta_key
+            .clone();
+        skill_plugin_meta_set_labels(
+            &ctx,
+            SetItemLabelsReq {
+                key: key_a.clone(),
+                kind: ItemMetaKind::Skill,
+                labels: vec![CustomLabelDto {
+                    text: "ProjA".into(),
+                    color: "emerald".into(),
+                }],
+            },
+        )
+        .unwrap();
+        skill_plugin_meta_record_usage(
+            &ctx,
+            RecordItemUsageReq {
+                key: key_a.clone(),
+                kind: ItemMetaKind::Skill,
+            },
+        )
+        .unwrap();
+
+        let open_b = crate::app::project_open(&ctx, &proj_b).unwrap();
+        let rows_b = crate::app::skills_installed_enriched(&ctx, Empty {}).unwrap();
+        let row_b = rows_b
+            .iter()
+            .find(|r| r.skill.scope == SkillScopeDto::Project && r.skill.name == "lint")
+            .unwrap();
+        assert_ne!(row_b.meta_key, key_a);
+        assert!(row_b.labels.is_empty());
+        assert_eq!(row_b.usage.as_ref().unwrap().count, 0);
+
+        // Plugin keys also isolate project/local scopes across projects while sharing user scope.
+        let plug_a = plugin_meta_key(
+            AgentId::Claude,
+            Some("project"),
+            &proj_a,
+            Some(&open_a.id),
+            "lint@market:project",
+        );
+        let plug_b = plugin_meta_key(
+            AgentId::Claude,
+            Some("project"),
+            &proj_b,
+            Some(&open_b.id),
+            "lint@market:project",
+        );
+        assert_ne!(plug_a, plug_b);
+        let plug_user_1 = plugin_meta_key(
+            AgentId::Claude,
+            Some("user"),
+            dir.path(),
+            None,
+            "lint@market:user",
+        );
+        let plug_user_2 = plugin_meta_key(
+            AgentId::Claude,
+            Some("user"),
+            dir.path(),
+            None,
+            "lint@market:user",
+        );
+        assert_eq!(plug_user_1, plug_user_2);
+    }
+
+    #[test]
+    fn enforces_one_mib_cap_before_write_for_labels_and_usage() {
+        let (_dir, env) = test_env();
+        let session = Session::new(env.clone());
+        let cancel = CancelToken::new();
+        let ctx = session.ctx(&cancel, &NoProgress);
+
+        // Build a compact JSON file well under 1 MiB (~630 KiB) whose pretty-printed encoding
+        // exceeds 1 MiB, matching the R1 overflow scenario.
+        let mut items = BTreeMap::new();
+        for i in 0..6_100 {
+            items.insert(
+                format!("skill:v1:{i:064x}"),
+                StoredItemMeta {
+                    kind: Some(ItemMetaKind::Skill),
+                    labels: vec![],
+                    usage: UsageStatsDto {
+                        count: 1,
+                        last_used_at: None,
+                    },
+                },
+            );
+        }
+        let doc = MetaDocument {
+            version: SCHEMA_VERSION,
+            items,
+        };
+        let compact = serde_json::to_vec(&doc).unwrap();
+        assert!(
+            (compact.len() as u64) < MAX_META_BYTES,
+            "compact fixture must be readable under 1 MiB"
+        );
+        assert!(
+            (serde_json::to_vec_pretty(&doc).unwrap().len() as u64) > MAX_META_BYTES,
+            "pretty fixture must exceed 1 MiB"
+        );
+
+        let path = meta_path(&env).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, &compact).unwrap();
+        assert_eq!(skill_plugin_meta_list(&ctx, Empty {}).unwrap().items.len(), 6_100);
+
+        let label_err = skill_plugin_meta_set_labels(
+            &ctx,
+            SetItemLabelsReq {
+                key: "skill:v1:overflow-label".into(),
+                kind: ItemMetaKind::Skill,
+                labels: vec![CustomLabelDto {
+                    text: "tag".into(),
+                    color: "blue".into(),
+                }],
+            },
+        )
+        .unwrap_err();
+        assert_eq!(label_err.code(), config_codes::INVALID);
+        assert_eq!(fs::read(&path).unwrap(), compact);
+        assert_eq!(skill_plugin_meta_list(&ctx, Empty {}).unwrap().items.len(), 6_100);
+
+        let usage_err = skill_plugin_meta_record_usage(
+            &ctx,
+            RecordItemUsageReq {
+                key: "skill:v1:overflow-usage".into(),
+                kind: ItemMetaKind::Skill,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(usage_err.code(), config_codes::INVALID);
+        assert_eq!(fs::read(&path).unwrap(), compact);
+        assert_eq!(skill_plugin_meta_list(&ctx, Empty {}).unwrap().items.len(), 6_100);
+    }
+
+    #[test]
+    fn best_effort_telemetry_completes_quickly_when_lock_is_held() {
+        let (dir, env) = test_env();
+        let path = meta_path(&env).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let held = FileLock::acquire(&path, LockOptions::default()).unwrap();
+
+        let skill_dir = dir.path().join(".agents/skills/fast");
+        let start = std::time::Instant::now();
+        record_skill_invocation(
+            &env,
+            SkillScopeDto::User,
+            AgentId::Codex,
+            dir.path(),
+            None,
+            &skill_dir,
+        );
+        record_plugin_invocation(
+            &env,
+            AgentId::Codex,
+            Some("user"),
+            dir.path(),
+            None,
+            "fast@market",
+        );
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "best-effort telemetry stalled for {elapsed:?} while lock was held"
+        );
+        drop(held);
+
+        // Explicit label save still succeeds cleanly once the lock is released.
+        let session = Session::new(env);
+        let cancel = CancelToken::new();
+        let ctx = session.ctx(&cancel, &NoProgress);
+        let key = skill_meta_key(
+            SkillScopeDto::User,
+            AgentId::Codex,
+            dir.path(),
+            None,
+            &skill_dir,
+        );
+        let saved = skill_plugin_meta_set_labels(
+            &ctx,
+            SetItemLabelsReq {
+                key,
+                kind: ItemMetaKind::Skill,
+                labels: vec![CustomLabelDto {
+                    text: "Ready".into(),
+                    color: "emerald".into(),
+                }],
+            },
+        )
+        .unwrap();
+        assert_eq!(saved.labels.len(), 1);
+    }
+
+    #[test]
+    fn rejects_unsupported_future_schema_version_without_mutating_file() {
+        let (dir, env) = test_env();
+        let skill_dir = dir.path().join(".agents/skills/future");
+        fs::create_dir_all(&skill_dir).unwrap();
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: future\ndescription: Future test skill.\n---\n",
+        )
+        .unwrap();
+
+        let path = meta_path(&env).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let v2_bytes = br#"{"version":2,"future_field":{"keep":true},"items":{}}"#;
+        fs::write(&path, v2_bytes).unwrap();
+
+        let session = Session::new(env.clone());
+        let cancel = CancelToken::new();
+        let ctx = session.ctx(&cancel, &NoProgress);
+
+        let list_err = skill_plugin_meta_list(&ctx, Empty {}).unwrap_err();
+        assert_eq!(list_err.code(), config_codes::INVALID);
+        assert!(list_err.message().contains("version 2"));
+
+        let key = skill_meta_key(
+            SkillScopeDto::User,
+            AgentId::Codex,
+            dir.path(),
+            None,
+            &skill_dir,
+        );
+        assert!(
+            skill_plugin_meta_set_labels(
+                &ctx,
+                SetItemLabelsReq {
+                    key: key.clone(),
+                    kind: ItemMetaKind::Skill,
+                    labels: vec![CustomLabelDto {
+                        text: "Test".into(),
+                        color: "blue".into(),
+                    }],
+                },
+            )
+            .is_err()
+        );
+        assert!(
+            skill_plugin_meta_record_usage(
+                &ctx,
+                RecordItemUsageReq {
+                    key,
+                    kind: ItemMetaKind::Skill,
+                },
+            )
+            .is_err()
+        );
+        record_skill_invocation(
+            &env,
+            SkillScopeDto::User,
+            AgentId::Codex,
+            dir.path(),
+            None,
+            &skill_dir,
+        );
+
+        // Original bytes must survive completely untouched (never downgraded to v1).
+        assert_eq!(fs::read(&path).unwrap(), v2_bytes);
+
+        // Enriched inventory stays readable and reports usage as unavailable (None), not 0 calls.
+        let rows = crate::app::skills_installed_enriched(&ctx, Empty {}).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].usage.is_none());
+    }
+
+    #[test]
+    fn merges_last_used_at_monotonically_on_reversed_timestamps_and_delay() {
+        let (_dir, env) = test_env();
+        let key = "skill:v1:monotonic-test".to_owned();
+        let req = RecordItemUsageReq {
+            key: key.clone(),
+            kind: ItemMetaKind::Skill,
+        };
+        let t_older = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_050);
+        let t_newer = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_100);
+        let newer_iso = rfc3339_utc(t_newer);
+
+        let first = record_usage_at(&env, &req, t_newer, LockOptions::default()).unwrap();
+        assert_eq!(first.usage.count, 1);
+        assert_eq!(first.usage.last_used_at.as_deref(), Some(newer_iso.as_str()));
+
+        // Delayed writer with an older timestamp arrives second: count increments, timestamp stays newer.
+        let second = record_usage_at(&env, &req, t_older, LockOptions::default()).unwrap();
+        assert_eq!(second.usage.count, 2);
+        assert_eq!(
+            second.usage.last_used_at.as_deref(),
+            Some(newer_iso.as_str())
+        );
+
+        // Concurrent delayed writer waiting on the lock while a newer write commits first.
+        let t_newest = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_200);
+        let t_delayed = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_150);
+        let newest_iso = rfc3339_utc(t_newest);
+
+        let path = meta_path(&env).unwrap();
+        let lock = FileLock::acquire(&path, LockOptions::default()).unwrap();
+        let env_delayed = env.clone();
+        let req_delayed = req.clone();
+        let handle = std::thread::spawn(move || {
+            record_usage_at(&env_delayed, &req_delayed, t_delayed, LockOptions::default()).unwrap()
+        });
+        // Give the delayed thread time to start waiting on the lock, then commit the newer event
+        // directly before releasing the lock.
+        std::thread::sleep(Duration::from_millis(30));
+        {
+            let mut doc = read_doc(&path).unwrap();
+            let entry = doc.items.entry(key.clone()).or_default();
+            entry.usage.count += 1;
+            entry.usage.last_used_at = Some(merge_last_used_at(
+                entry.usage.last_used_at.as_deref(),
+                &newest_iso,
+            ));
+            save_doc(&path, &doc).unwrap();
+        }
+        drop(lock);
+
+        let after_delayed = handle.join().unwrap();
+        assert_eq!(after_delayed.usage.count, 4);
+        assert_eq!(
+            after_delayed.usage.last_used_at.as_deref(),
+            Some(newest_iso.as_str())
+        );
     }
 }
