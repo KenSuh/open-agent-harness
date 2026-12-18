@@ -289,6 +289,9 @@ pub struct RulesWriteDto {
 pub struct RulesSyncReq {
     /// Approves upgrading the legacy config with this exact SHA-256 before syncing rules.
     pub approve_upgrade: Option<String>,
+    /// Whether to auto-register `oah mcp serve` in detected agent MCP configs (default: true).
+    #[serde(default)]
+    pub register_mcp: Option<bool>,
 }
 
 /// `rules_sync`: every file written, and why it stopped, if it did.

@@ -74,7 +74,7 @@ it("applies the rules only on the button, with the upgrade approval it showed, a
   await click(q("[data-setup-next]")!);
   t.override.rulesSync = async () => ({ synced: false, written: [], error: { code: "OAH_RULES_DRIFT", message: "AGENTS.md differs.", hint: null } });
   await click(q("[data-setup-apply]")!);
-  expect(t.workflowRequests.at(-1)).toEqual({ project_id: sampleProject.id, input: { approve_upgrade: sampleWorkflow.legacy.config_sha256 } });
+  expect(t.workflowRequests.at(-1)).toEqual({ project_id: sampleProject.id, input: { approve_upgrade: sampleWorkflow.legacy.config_sha256, register_mcp: true } });
   expect(step()).toBe("rules");
   expect(q(".first-setup [role=alert]")?.textContent).toContain("OAH_RULES_DRIFT");
 

@@ -339,12 +339,16 @@ function RulesStep({ transport, projectId, view, rows, onDone, onOpen, reload }:
   const { t, loose } = useI18n();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<ErrorDto | null>(null);
+  const [registerMcp, setRegisterMcp] = useState(true);
   const upgrade = view.config_format === "legacy" && view.upgrade_warning && view.config_sha256 ? view.config_sha256 : null;
   const synced = view.rules.synced && upgrade === null;
   const apply = () => {
     setBusy(true);
     setFailed(null);
-    transport.rulesSync({ project_id: projectId, input: upgrade ? { approve_upgrade: upgrade } : {} }).then(
+    const input = upgrade
+      ? { approve_upgrade: upgrade, register_mcp: registerMcp }
+      : { register_mcp: registerMcp };
+    transport.rulesSync({ project_id: projectId, input }).then(
       (result: RulesSyncDto) => {
         if (result.synced) onDone();
         else {
@@ -440,6 +444,17 @@ function RulesStep({ transport, projectId, view, rows, onDone, onOpen, reload }:
         </div>
       </section>
       {failed ? <ErrorLine error={failed} /> : null}
+      {synced ? null : (
+        <label className="setup-mcp-toggle">
+          <input
+            type="checkbox"
+            data-setup-mcp
+            checked={registerMcp}
+            onChange={(event) => setRegisterMcp(event.target.checked)}
+          />{" "}
+          {t("Register oah mcp serve in detected agent configs")}
+        </label>
+      )}
       <div className="actions setup-actions">
         {synced ? (
           <button type="button" className="btn btn-primary" data-setup-next onClick={onDone}>{t("Next: Preparation Result")}</button>

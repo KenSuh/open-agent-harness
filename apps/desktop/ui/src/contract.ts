@@ -531,6 +531,7 @@ export interface RulesSyncDto {
 
 export interface RulesSyncReq {
   readonly approve_upgrade?: string;
+  readonly register_mcp?: boolean;
 }
 
 /** One project tool card of `project_tools_status` (core `dto::workflow`). The UI shows the text as core wrote it. */

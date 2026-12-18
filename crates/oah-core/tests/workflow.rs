@@ -602,7 +602,7 @@ fn rules_sync_refuses_stale_approval_or_conflicting_backup_without_writing() {
             &ctx,
             WorkflowProjectReq {
                 project_id: opened.id,
-                input: RulesSyncReq { approve_upgrade },
+                input: RulesSyncReq { approve_upgrade, register_mcp: None },
             },
         )
         .unwrap_err();
@@ -633,7 +633,7 @@ fn a_rule_write_refusal_reports_the_completed_config_upgrade_and_keeps_the_backu
         &ctx,
         WorkflowProjectReq {
             project_id: opened.id,
-            input: RulesSyncReq { approve_upgrade },
+            input: RulesSyncReq { approve_upgrade, register_mcp: None },
         },
     )
     .unwrap();

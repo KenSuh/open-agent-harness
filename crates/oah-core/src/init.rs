@@ -2,6 +2,7 @@ mod agent_files;
 #[cfg(any(target_os = "macos", windows))]
 mod apply;
 mod hook_plan;
+pub mod mcp;
 mod plan_files;
 mod preview;
 pub mod render;

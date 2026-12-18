@@ -15,7 +15,7 @@ const USAGE: &str = "usage: oah init [-h] [--lang {en,ko}] [--with-agents | --wi
                 [--with-ci | --without-ci] [--with-orca | --without-orca]
                 [--with-aside | --without-aside] [--with-jev | --without-jev]
                 [--with-skill-updates | --without-skill-updates]
-                [--with-tool-updates | --without-tool-updates] [--yes]
+                [--with-tool-updates | --without-tool-updates] [--no-mcp] [--yes]
                 [--dry-run] [--force]";
 
 fn help() {
@@ -59,7 +59,8 @@ options:
     }
     line(
         &mut stdout,
-        "  --yes                 install missing tools without asking (it answers no
+        "  --no-mcp              skip registering `oah mcp serve` in detected agent MCP configs
+  --yes                 install missing tools without asking (it answers no
                         other question)
   --dry-run             print the plan; write, install and run nothing
   --force               replace init's own files that differ (never the wiki's
@@ -79,6 +80,7 @@ fn line(out: &mut impl io::Write, text: &str) {
 struct Options<'a> {
     given: BTreeMap<String, bool>,
     lang: Option<&'a str>,
+    no_mcp: bool,
     dry_run: bool,
     force: bool,
 }
@@ -100,7 +102,7 @@ fn parse<'a>(args: &[&'a str]) -> Result<Option<Options<'a>>, String> {
     let names = ["--help", "--lang"]
         .into_iter()
         .chain(flags.iter().map(|(name, _, _)| name.as_str()))
-        .chain(["--yes", "--dry-run", "--force"]);
+        .chain(["--no-mcp", "--yes", "--dry-run", "--force"]);
     let mut options = Options::default();
     let mut args = args.iter().copied().peekable();
     let mut extra = Vec::new();
@@ -168,6 +170,7 @@ fn parse<'a>(args: &[&'a str]) -> Result<Option<Options<'a>>, String> {
         }
         match option {
             "--help" => return Ok(None),
+            "--no-mcp" => options.no_mcp = true,
             "--dry-run" => options.dry_run = true,
             "--force" => options.force = true,
             "--yes" => {}
@@ -251,7 +254,22 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
                 .and_then(|env| {
                     preview(&env, &options.given, options.lang, options.force, |text| {
                         line(&mut stdout, text);
-                    })
+                    })?;
+                    if !options.no_mcp {
+                        let targets = oah_core::init::mcp::detect_installed_targets(&env);
+                        if !targets.is_empty() {
+                            let names: Vec<_> =
+                                targets.iter().map(|target| target.label()).collect();
+                            line(
+                                &mut stdout,
+                                &format!(
+                                    "MCP server (`oah mcp serve`): would register for {}",
+                                    names.join(", ")
+                                ),
+                            );
+                        }
+                    }
+                    Ok(())
                 });
             Some(match result {
                 Ok(()) => ExitCode::SUCCESS,
@@ -288,6 +306,40 @@ fn apply(options: &Options<'_>) -> Option<ExitCode> {
         io::stdin().is_terminal().then_some(terminal_reply),
     )?;
     Some(match status {
+        Ok(0) => {
+            if !options.no_mcp {
+                match oah_core::init::mcp::register_detected(&env) {
+                    Ok(entries) => {
+                        for entry in entries {
+                            let verb = match entry.action {
+                                oah_core::init::mcp::McpRegisterAction::Created => "created",
+                                oah_core::init::mcp::McpRegisterAction::Updated => "updated",
+                                oah_core::init::mcp::McpRegisterAction::AlreadyConfigured => {
+                                    "already configured"
+                                }
+                            };
+                            let mut out = stdout.lock();
+                            line(
+                                &mut out,
+                                &format!(
+                                    "MCP server (`oah mcp serve`) for {}: {} ({})",
+                                    entry.target.label(),
+                                    verb,
+                                    entry.path.display()
+                                ),
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        line(
+                            &mut io::stderr().lock(),
+                            &format!("oah init: warning: failed to register MCP server: {err}"),
+                        );
+                    }
+                }
+            }
+            ExitCode::from(0)
+        }
         Ok(exit) => ExitCode::from(exit),
         Err(error) => {
             line(&mut io::stderr().lock(), &error.to_string());

@@ -2151,4 +2151,5 @@ export const koAround = {
   "{path} is not a real folder or file of this project (a link, a junction, a name that differs only by case, or something that changed while it was read); nothing was written through it": "{path} 항목은 이 프로젝트의 실제 폴더나 파일이 아닙니다(링크, 정션, 대소문자만 다른 이름, 또는 읽는 동안 바뀐 항목). 그 경로로는 아무것도 쓰지 않았습니다.",
   "no permission to use {path}": "{path} 항목을 쓸 권한이 없습니다.",
   "{path} is not on a local APFS or fixed NTFS volume of this project, where OAH writes safely": "{path} 항목은 OAH가 안전하게 쓸 수 있는 이 프로젝트의 로컬 APFS 또는 고정 NTFS 볼륨에 있지 않습니다.",
+  "Register oah mcp serve in detected agent configs": "감지된 에이전트 설정에 oah mcp serve 등록",
 } as const satisfies Record<string, string>;
