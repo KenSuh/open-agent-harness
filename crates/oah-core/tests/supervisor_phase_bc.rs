@@ -501,14 +501,14 @@ async fn supervisor_mcp_conformance_all_six_tools_async_notifications_oversize_a
     create_fake_executable(
         &bin_dir,
         "grok",
-        "echo worker-started; sleep 0.2; echo worker-done",
+        "if [ \"$1\" = \"--version\" ]; then echo \"grok 1.0.112\"; exit 0; fi\nif [ \"$1\" = \"models\" ]; then printf \"Available models:\\n  grok-4\\n\"; exit 0; fi\necho worker-started; sleep 0.2; echo worker-done",
     );
     #[cfg(windows)]
     {
         create_fake_executable(
             &bin_dir,
             "grok",
-            "echo worker-started\r\nping -n 2 127.0.0.1 >nul\r\necho worker-done",
+            "if \"%1\"==\"--version\" (\r\n  echo grok 1.0.112\r\n  exit /b 0\r\n)\r\nif \"%1\"==\"models\" (\r\n  echo Available models:\r\n  echo   grok-4\r\n  exit /b 0\r\n)\r\necho worker-started\r\nping -n 2 127.0.0.1 >nul\r\necho worker-done",
         );
         fs::create_dir_all(repo.join(".oah")).unwrap();
         fs::write(
@@ -1390,4 +1390,61 @@ async fn supervisor_mcp_tools_scope_by_server_project_and_filter_lease_bound_wor
     let _ = tokio::time::timeout(Duration::from_secs(5), mcp_task).await;
     let _ = shutdown_tx.send(true);
     let _ = tokio::time::timeout(Duration::from_secs(5), daemon_task).await;
+}
+
+#[test]
+fn supervisor_grok_and_cursor_reuse_verified_core_discovery() {
+    use oah_core::agents::Probe;
+    use oah_core::config::AgentId;
+    use oah_core::supervisor::adapters::builtin::BuiltinEngineAdapter;
+    use oah_core::supervisor::adapters::{EngineExecutionAdapter, ProbeSignIn};
+
+    assert_eq!(EngineId::Grok.to_agent_id(), Some(AgentId::Grok));
+
+    // Default-folder Grok (`~/.grok/bin/grok`) is discovered identically in core and Supervisor
+    let home = FakeProbe::new(Os::Macos).home();
+    let grok_dir = home.join(".grok").join("bin");
+    let grok_bin = grok_dir.join("grok");
+    let grok_str = grok_bin.to_string_lossy().into_owned();
+    let probe = FakeProbe::new(Os::Macos)
+        .located("grok", &grok_dir, &grok_str)
+        .run(
+            &format!("{grok_str} --version"),
+            Some(0),
+            "grok 1.0.112 (87734434fd21) [stable]",
+            "",
+        )
+        .run(
+            &format!("{grok_str} models"),
+            Some(0),
+            "You are not authenticated.",
+            "",
+        );
+    let sup_grok = BuiltinEngineAdapter::new(EngineId::Grok)
+        .probe_with(Probe::env(&probe), &probe)
+        .unwrap();
+    assert!(sup_grok.installed);
+    assert_eq!(sup_grok.sign_in, ProbeSignIn::SignedOut);
+    assert_eq!(
+        sup_grok.version.as_deref(),
+        Some("grok 1.0.112 (87734434fd21) [stable]")
+    );
+    assert_eq!(sup_grok.executable.as_deref(), Some(grok_bin.as_path()));
+
+    // Foreign PATH `grok` is rejected by Supervisor just like core (never bypassed)
+    let foreign_grok = FakeProbe::new(Os::Macos)
+        .program("grok", "/bin/grok")
+        .run("/bin/grok --version", Some(0), "grok log parser", "");
+    let sup_foreign = BuiltinEngineAdapter::new(EngineId::Grok)
+        .probe_with(Probe::env(&foreign_grok), &foreign_grok)
+        .unwrap();
+    assert!(!sup_foreign.installed);
+
+    // Bare `agent` on PATH is never accepted as Cursor in Supervisor (N-7, L2-C10)
+    let bare_agent = FakeProbe::new(Os::Macos).program("agent", "/bin/agent");
+    let sup_cursor = BuiltinEngineAdapter::new(EngineId::Cursor)
+        .probe_with(Probe::env(&bare_agent), &bare_agent)
+        .unwrap();
+    assert!(!sup_cursor.installed);
+    assert!(sup_cursor.executable.is_none());
 }

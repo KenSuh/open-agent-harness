@@ -378,3 +378,55 @@ fn doctor_exits_zero_only_when_every_agent_the_stages_use_is_usable() {
     );
     assert_eq!(app::doctor_exit(&rows, &[]), 0);
 }
+
+#[test]
+fn configured_copilot_wrapper_forwards_stdin_rpc_and_honors_negative_status_despite_gh_auth() {
+    let (_dir, session) = opened(
+        "[agents.copilot]\ncommand = [\"node\", \"/opt/copilot/wrapper.js\"]\n",
+    );
+    let cancel = CancelToken::new();
+    let ctx = session.ctx(&cancel, &NoProgress);
+    let neg_body = r#"{"jsonrpc":"2.0","id":1,"result":{"isAuthenticated":false}}"#;
+    let neg_frame = format!("Content-Length: {}\r\n\r\n{neg_body}", neg_body.len());
+    let home = FakeProbe::new(Os::Macos).home();
+    let probe = FakeProbe::new(Os::Macos)
+        .env("GH_TOKEN", "synthetic-gh-token")
+        .forbid_read(
+            home.join(".config/gh/hosts.yml"),
+            "github.com:\n    user: synthetic-user\n",
+        )
+        .program("gh", "/opt/homebrew/bin/gh")
+        .run("/opt/homebrew/bin/gh auth status", Some(0), "", "")
+        .program("node", "/bin/node")
+        .run(
+            "/bin/node /opt/copilot/wrapper.js version",
+            Some(0),
+            "GitHub Copilot CLI 1.0.117\n",
+            "",
+        )
+        .run_with_input(
+            "/bin/node /opt/copilot/wrapper.js --headless --stdio --no-auto-update",
+            Some(0),
+            &neg_frame,
+            "",
+        );
+    let doctor = app::doctor_project_commands_with(&ctx, &probe).unwrap();
+    let copilot = doctor
+        .agents
+        .iter()
+        .find(|row| row.id.0 == AgentId::Copilot)
+        .unwrap();
+    assert_eq!(copilot.status, Status::NotSignedIn);
+    assert_eq!(copilot.sign_in, oah_core::dto::SignInDto::SignedOut);
+    let rpc_calls = probe.ran_with_input();
+    assert_eq!(rpc_calls.len(), 1);
+    assert_eq!(
+        rpc_calls[0].0,
+        "/bin/node /opt/copilot/wrapper.js --headless --stdio --no-auto-update"
+    );
+    let stdin_text = String::from_utf8_lossy(&rpc_calls[0].1);
+    assert!(
+        stdin_text.contains("\"method\":\"auth.getStatus\""),
+        "Configured wrapper must forward JSON-RPC auth.getStatus on stdin: {stdin_text}"
+    );
+}

@@ -167,10 +167,9 @@ fn sign_in(check: &Check, env: &Env, opencode: Option<&OpenCodeDetails>) -> Resu
             SignInCheck::Checked(SignIn::Unknown) | SignInCheck::NotChecked => {
                 let setting = local_setting(env, AgentId::Gemini, CapabilityName::SignIn);
                 match setting.state {
+                    State::Verified => result(State::Unavailable, Reason::AuthMethodConfigured),
                     State::Failed => setting,
-                    State::Verified | State::Unavailable => {
-                        result(State::Unavailable, Reason::SignInUnverifiable)
-                    }
+                    State::Unavailable => result(State::Unavailable, Reason::SignInUnverifiable),
                 }
             }
         };

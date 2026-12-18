@@ -44,10 +44,15 @@ pub trait Probe: Sync {
     ) -> Result<RunOutput, RunError> {
         Err(RunError::Launch("request input is unavailable".to_owned()))
     }
-    /// Whether `path` exists: an application bundle or a documented install location.
+    /// Whether a path exists without following symlinks or opening file contents.
     fn exists(&self, path: &Path) -> bool;
-    /// Reads a small regular UTF-8 file (e.g. local agent metadata or settings) without following symlinks.
-    /// Callers must never retain or emit secrets, tokens, or account identifiers from the contents.
+    /// Whether `path` is a verified non-symlink application bundle or Windows desktop app executable
+    /// (never accepting empty files or symlinks to unrelated targets).
+    fn has_app_bundle(&self, path: &Path) -> bool {
+        self.exists(path)
+    }
+    /// Reads a small regular UTF-8 non-secret metadata/config file (e.g. `Info.plist` or `settings.json`)
+    /// without following symlinks. Routine probes must NEVER pass credential or token files to this method.
     fn read_file(&self, _path: &Path) -> Option<String> {
         None
     }

@@ -650,6 +650,26 @@ describe("installation, sign-in and what OAH can do are told apart", () => {
     expect(grok?.textContent).toContain("grok login");
   });
 
+  it("never shows diagnostic or secret text in the version field when a probe fails", async () => {
+    const failedGrok: AgentStatusDto = {
+      ...syntheticAgents.grok,
+      installed: false,
+      status: "error",
+      version: null,
+      sign_in: "unknown",
+      problem: {
+        code: "OAH_AGENT_PROBE_FAILED",
+        message: "'grok --version' exited with code 1",
+        hint: "Run the agent's command in a terminal to see what is wrong, then refresh.",
+      },
+    };
+    await allAgents([failedGrok]);
+    const grok = cardOf("grok")!;
+    expect(grok.querySelector("dl.agent-facts dd:nth-of-type(2)")?.textContent).toBe("—");
+    expect(grok.textContent).not.toContain("XAI_API_KEY");
+    expect(grok.textContent).not.toContain("SYNTHETIC_SENTINEL");
+  });
+
   it("gives all eight capabilities for every agent and words only a found agent's install row above the registry", async () => {
     const list = syntheticAgentList.map((agent): AgentStatusDto =>
       agent.id === "antigravity"

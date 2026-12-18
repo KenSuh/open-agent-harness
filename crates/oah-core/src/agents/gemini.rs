@@ -1,9 +1,10 @@
-// Gemini CLI 어댑터: PATH·기본 폴더에서 gemini 를 찾고, Google Workspace/Business 세션·로그아웃·확인 불가(개인 계정 포함) 세 상태를 구분한다.
-//! Gemini CLI adapter: detects `gemini` on `PATH` or documented default folders, and classifies local
-//! auth state into three distinct outcomes without retaining any email or token:
-//! - `WorkspaceSignedIn` (confirmed Google Workspace / Business or Vertex AI / Cloud Shell session)
-//! - `SignedOut` (no credentials or active session)
-//! - `Unverifiable` (personal consumer account such as `@gmail.com`, API key only, or ambiguous state)
+// Gemini CLI 어댑터: PATH·기본 폴더에서 gemini 를 찾고, 자격 증명 파일을 열지 않고 확정 부재(로그아웃)와 확인 불가(설정·로컬 파일·개인 계정·API 키)를 구분한다.
+//! Gemini CLI adapter: detects `gemini` on `PATH` or documented default folders, enforces strict
+//! version grammar on stdout, and classifies local sign-in state without opening credential files:
+//! - `WorkspaceSignedIn`: reserved for authoritative live Workspace/Business session + org evidence
+//! - `SignedOut`: conclusive absence of local credentials, accounts, auth method, and auth env vars
+//! - `Unverifiable`: any configured method (`selectedType`), local file presence (including malformed
+//!   or personal/consumer accounts), or env var that cannot prove an active Workspace/Business session.
 
 use super::adapters::{AgentAdapter, profile};
 use super::capability::Os;
@@ -11,7 +12,9 @@ use super::cli::DEADLINE;
 use super::detection::{Detection, SignIn, Status};
 use super::probe::{Probe, Resolution, Resolved};
 use super::problem::{AgentError, Failure};
-use super::steps::{VersionRun, resolve_agent_command, run_resolved_version};
+use super::steps::{
+    VersionRun, is_strict_semver_token, resolve_agent_command, run_resolved_version,
+};
 use crate::config::AgentId;
 use crate::dto::display_path;
 use crate::paths::{Env, user_home};
@@ -26,12 +29,24 @@ pub(crate) struct Gemini;
 /// Three-way Gemini CLI authentication classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GeminiAuthState {
-    /// Confirmed Google Workspace / Business (or Vertex AI / Cloud Shell) session.
+    /// Confirmed Google Workspace / Business session backed by authoritative session and organization evidence.
+    #[allow(dead_code)]
     WorkspaceSignedIn,
-    /// Explicitly not logged in (no OAuth credentials, no active account, no enterprise env).
+    /// Conclusive absence: no local credential/account files, no configured auth method, and no auth env vars.
     SignedOut,
-    /// Cannot confirm a Workspace/Business session (e.g., personal consumer account, API key only, or unreadable metadata).
+    /// Cannot confirm an active Google Workspace/Business session (personal consumer account, configured
+    /// method such as `selectedType`, API key / Vertex env vars, present or unreadable local metadata).
     Unverifiable,
+}
+
+fn gemini_version(line: &str) -> bool {
+    is_strict_semver_token(line)
+        || line
+            .strip_prefix("gemini ")
+            .is_some_and(is_strict_semver_token)
+        || line
+            .strip_prefix("gemini-cli ")
+            .is_some_and(is_strict_semver_token)
 }
 
 pub(crate) fn default_folders(env: &Env, os: Os) -> Vec<PathBuf> {
@@ -67,119 +82,65 @@ fn gemini_dir(env: &Env) -> Option<PathBuf> {
     user_home(env).ok().map(|home| home.join(".gemini"))
 }
 
-fn read_json(probe: &dyn Probe, path: &std::path::Path) -> Option<Value> {
-    let contents = probe.read_file(path)?;
-    serde_json::from_str(contents.trim_start_matches('\u{feff}')).ok()
+fn has_auth_env(env: &Env) -> bool {
+    [
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "GOOGLE_GENAI_USE_VERTEXAI",
+        "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "CLOUD_SHELL",
+    ]
+    .iter()
+    .any(|var| env.non_empty(var).is_some())
 }
 
-fn is_truthy_env(env: &Env, name: &str) -> bool {
-    env.non_empty(name)
-        .and_then(|v| v.to_str())
-        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-}
-
-/// Classifies an email address as a Google Workspace / Business domain (non-consumer) without storing it.
-fn is_workspace_email(email: &str) -> bool {
-    let trimmed = email.trim();
-    let Some((local, domain)) = trimmed.split_once('@') else {
-        return false;
-    };
-    if local.is_empty() || domain.is_empty() || domain.contains('@') || !domain.contains('.') {
-        return false;
-    }
-    let lower = domain.to_ascii_lowercase();
-    !matches!(lower.as_str(), "gmail.com" | "googlemail.com")
-}
-
-fn has_oauth_token(oauth: &Value) -> bool {
-    let Some(map) = oauth.as_object() else {
-        return false;
-    };
-    ["access_token", "refresh_token", "id_token"]
-        .iter()
-        .any(|key| {
-            map.get(*key)
-                .and_then(Value::as_str)
-                .is_some_and(|value| !value.trim().is_empty())
-        })
-}
-
-/// Classifies Gemini CLI sign-in state using only the `Probe` seam (env + local config files).
+/// Classifies Gemini CLI sign-in state conservatively using only the `Probe` seam.
+/// Never opens credential/token files (`oauth_creds.json`) or infers Workspace membership from
+/// email domains, `selectedType`, or environment configuration alone.
 pub(crate) fn classify_auth(probe: &dyn Probe) -> GeminiAuthState {
     let env = probe.env();
-    // 1. Enterprise Vertex AI environment configuration.
-    if is_truthy_env(env, "GOOGLE_GENAI_USE_VERTEXAI")
-        && (env.non_empty("GOOGLE_CLOUD_PROJECT").is_some()
-            || env.non_empty("GOOGLE_APPLICATION_CREDENTIALS").is_some())
-    {
-        return GeminiAuthState::WorkspaceSignedIn;
+    // Environment variables configure a method or key; they do not prove a live Workspace/Business
+    // session, nor do they allow concluding the user is signed out.
+    if has_auth_env(env) {
+        return GeminiAuthState::Unverifiable;
     }
 
     let Some(dir) = gemini_dir(env) else {
-        return if env.non_empty("GEMINI_API_KEY").is_some()
-            || env.non_empty("GOOGLE_API_KEY").is_some()
-        {
-            GeminiAuthState::Unverifiable
-        } else {
-            GeminiAuthState::SignedOut
-        };
+        return GeminiAuthState::Unverifiable;
     };
 
-    let settings = read_json(probe, &dir.join("settings.json"));
-    let selected_type = settings
-        .as_ref()
-        .and_then(|v| v.pointer("/security/auth/selectedType"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    // Enterprise auth methods selected in settings.json.
-    if matches!(
-        selected_type,
-        Some("vertex-ai" | "cloud-shell" | "compute-default-credentials")
-    ) {
-        return GeminiAuthState::WorkspaceSignedIn;
-    }
-
-    let oauth_path = dir.join("oauth_creds.json");
-    let oauth_exists = probe.exists(&oauth_path);
-    let oauth_json = read_json(probe, &oauth_path);
-    let oauth_valid = oauth_json.as_ref().is_some_and(has_oauth_token);
-
-    let accounts_path = dir.join("google_accounts.json");
-    let accounts_json = read_json(probe, &accounts_path);
-    let active_account = accounts_json
-        .as_ref()
-        .and_then(|v| v.get("active"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    if oauth_valid {
-        return match active_account {
-            Some(email) if is_workspace_email(email) => GeminiAuthState::WorkspaceSignedIn,
-            // Personal consumer accounts (@gmail.com / @googlemail.com) or missing account metadata:
-            // Gemini CLI's Workspace/Business flow does not confirm a Business/Workspace session here.
-            _ => GeminiAuthState::Unverifiable,
-        };
-    }
-
-    // OAuth file exists on disk but could not be read or parsed -> cannot verify safely.
-    if oauth_exists && oauth_json.is_none() {
-        return GeminiAuthState::Unverifiable;
-    }
-
-    // API key in environment or selected in settings without an active Workspace OAuth session.
-    if env.non_empty("GEMINI_API_KEY").is_some()
-        || env.non_empty("GOOGLE_API_KEY").is_some()
-        || selected_type == Some("gemini-api-key")
+    // Presence of credential or account files is checked by non-secret metadata only (never opened).
+    // Even if malformed, expired, or tied to a personal consumer account, absence is not conclusive
+    // and we cannot assert a verified Workspace/Business session without authoritative live evidence.
+    if probe.exists(&dir.join("oauth_creds.json"))
+        || probe.exists(&dir.join("google_accounts.json"))
     {
         return GeminiAuthState::Unverifiable;
     }
 
-    // Active account listed without readable OAuth credentials.
-    if active_account.is_some() {
-        return GeminiAuthState::Unverifiable;
+    // `settings.json` is non-secret configuration (`security.auth.selectedType` names a method, not a
+    // session, per facts.toml [S9]). If present and unreadable/malformed or carrying any auth method,
+    // leave status as Unverifiable rather than promoting to SignedIn or falsely calling SignedOut.
+    let settings_path = dir.join("settings.json");
+    if probe.exists(&settings_path) {
+        let Some(contents) = probe.read_file(&settings_path) else {
+            return GeminiAuthState::Unverifiable;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(contents.trim_start_matches('\u{feff}'))
+        else {
+            return GeminiAuthState::Unverifiable;
+        };
+        if let Some(selected) = value.pointer("/security/auth/selectedType") {
+            let configured = match selected {
+                Value::Null => false,
+                Value::String(text) => !text.trim().is_empty(),
+                _ => true,
+            };
+            if configured {
+                return GeminiAuthState::Unverifiable;
+            }
+        }
     }
 
     GeminiAuthState::SignedOut
@@ -226,13 +187,9 @@ impl AgentAdapter for Gemini {
                 shown(env, &program),
                 failed(VERSION_ARGS, Failure::TimedOut(DEADLINE)),
             ),
-            VersionRun::Exited {
-                program,
-                exit,
-                version,
-            } if exit != Some(0) => Detection::failed(
+            VersionRun::Exited { program, exit, .. } if exit != Some(0) => Detection::failed(
                 self.id(),
-                version,
+                None,
                 shown(env, &program),
                 failed(VERSION_ARGS, Failure::Exit(exit)),
             ),
@@ -240,7 +197,8 @@ impl AgentAdapter for Gemini {
                 program, version, ..
             } => {
                 let source = shown(env, &program);
-                Detection::found(self.id(), Status::Ok, version, source.unwrap_or_default())
+                let validated = version.filter(|line| gemini_version(line));
+                Detection::found(self.id(), Status::Ok, validated, source.unwrap_or_default())
             }
         }
     }
@@ -264,14 +222,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn distinguishes_workspace_domains_from_consumer_domains() {
-        assert!(is_workspace_email("alice@acme.example"));
-        assert!(is_workspace_email("bob@corp.test"));
-        assert!(!is_workspace_email(&format!("user@{}", "gmail.com")));
-        assert!(!is_workspace_email(&format!("user@{}", "GMAIL.COM")));
-        assert!(!is_workspace_email(&format!("user@{}", "googlemail.com")));
-        assert!(!is_workspace_email("not-an-email"));
-        assert!(!is_workspace_email("@acme.example"));
-        assert!(!is_workspace_email("user@localhost"));
+    fn validates_strict_gemini_version_strings() {
+        assert!(gemini_version("0.72.1"));
+        assert!(gemini_version("gemini 0.72.1"));
+        assert!(gemini_version("gemini-cli 1.0.0-rc.1"));
+        let synthetic_env = format!("{}={}", "GEMINI_API_KEY", "test-sentinel-value");
+        assert!(!gemini_version(&synthetic_env));
+        assert!(!gemini_version("error: failed to read config"));
     }
 }

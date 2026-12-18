@@ -547,6 +547,12 @@ fn direct_readers_need_nothing_and_only_claude_and_antigravity_need_links() {
                 TargetStyle::Absolute
             ),
             native(AgentId::Cursor),
+            link(
+                AgentId::Grok,
+                &home(),
+                ".grok/skills",
+                TargetStyle::Absolute
+            ),
         ]
     );
 }
@@ -1207,7 +1213,8 @@ fn guard_explorelink_c3_installed_views_come_only_from_a_detection_witness() {
             AgentId::Copilot,
             AgentId::Opencode,
             AgentId::Antigravity,
-            AgentId::Cursor
+            AgentId::Cursor,
+            AgentId::Grok
         ]
     );
 

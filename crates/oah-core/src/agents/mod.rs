@@ -11,7 +11,7 @@ mod catalog;
 mod check;
 mod cli;
 pub(crate) mod copilot;
-mod cursor;
+pub(crate) mod cursor;
 mod detection;
 pub mod doctor;
 mod facts;

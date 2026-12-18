@@ -77,6 +77,13 @@
       "installed": false,
       "sign_in": "unknown",
       "disabled_reason": "Not installed on this machine"
+    },
+    {
+      "id": "grok",
+      "name": "Grok",
+      "installed": false,
+      "sign_in": "unknown",
+      "disabled_reason": "Not installed on this machine"
     }
   ],
   "banner": {

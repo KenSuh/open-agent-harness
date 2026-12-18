@@ -110,7 +110,7 @@ it("shows an agent's own skills first and identifies shared skills while keeping
   expect(document.querySelector(".installed-list")?.textContent).not.toContain("Shared from");
 });
 
-it("keeps all seven agents as filters in core's order, with or without skills or an installation", async () => {
+it("keeps all eight agents as filters in core's order, with or without skills or an installation", async () => {
   const transport = createFakeTransport({ project: sampleProject });
   transport.agents = [
     { ...sampleAgents.codexSignedOut, id: "copilot", installed: true },
@@ -122,7 +122,7 @@ it("keeps all seven agents as filters in core's order, with or without skills or
   await mount(<App transport={transport} />);
   await click(button("Skill Management"));
   const filters = [...document.querySelectorAll(".installed-filters button")].map((node) => node.textContent);
-  expect(filters).toEqual(["All 1", "Claude Code 0", "Codex 0", "Gemini CLI 0", "Copilot CLI 0", "OpenCode 0", "Antigravity 1", "Cursor 0"]);
+  expect(filters).toEqual(["All 1", "Claude Code 0", "Codex 0", "Gemini CLI 0", "Copilot CLI 0", "OpenCode 0", "Antigravity 1", "Cursor 0", "Grok 0"]);
   await click(button("Cursor 0"));
   expect(document.querySelector("main [role=status].empty")?.textContent)
     .toBe("No Cursor skills found in this project or your user folders.");

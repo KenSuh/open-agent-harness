@@ -167,7 +167,54 @@ impl Probe for SystemProbe<'_> {
     }
 
     fn exists(&self, path: &Path) -> bool {
-        path.exists()
+        std::fs::symlink_metadata(path).is_ok()
+    }
+
+    fn has_app_bundle(&self, path: &Path) -> bool {
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return false;
+        };
+        if meta.file_type().is_symlink() {
+            return false;
+        }
+        match self.os() {
+            Os::Macos => {
+                if !meta.is_dir() {
+                    return false;
+                }
+                let plist_path = path.join("Contents").join("Info.plist");
+                let Ok(plist_meta) = std::fs::symlink_metadata(&plist_path) else {
+                    return false;
+                };
+                if plist_meta.file_type().is_symlink()
+                    || !plist_meta.is_file()
+                    || plist_meta.len() == 0
+                {
+                    return false;
+                }
+                let Some(plist) = self.read_file(&plist_path) else {
+                    return false;
+                };
+                if !is_cursor_plist(&plist) {
+                    return false;
+                }
+                let binary_path = path.join("Contents").join("MacOS").join("Cursor");
+                std::fs::symlink_metadata(&binary_path).is_ok_and(|bin_meta| {
+                    !bin_meta.file_type().is_symlink()
+                        && bin_meta.is_file()
+                        && bin_meta.len() > 0
+                })
+            }
+            Os::Windows => {
+                meta.is_file()
+                    && meta.len() > 0
+                    && path
+                        .file_name()
+                        .and_then(OsStr::to_str)
+                        .is_some_and(|name| name.eq_ignore_ascii_case("Cursor.exe"))
+            }
+            Os::Linux => false,
+        }
     }
 
     fn read_file(&self, path: &Path) -> Option<String> {
@@ -242,13 +289,53 @@ impl Probe for Configured<'_> {
         self.inner.run(program, args, deadline)
     }
 
+    fn run_installer(
+        &self,
+        program: &Resolved,
+        args: &[&str],
+        deadline: Duration,
+    ) -> Result<RunOutput, RunError> {
+        self.inner.run_installer(program, args, deadline)
+    }
+
+    fn run_with_input(
+        &self,
+        program: &Resolved,
+        args: &[&str],
+        input: &[u8],
+        deadline: Duration,
+    ) -> Result<RunOutput, RunError> {
+        self.inner.run_with_input(program, args, input, deadline)
+    }
+
     fn exists(&self, path: &Path) -> bool {
         self.inner.exists(path)
+    }
+
+    fn has_app_bundle(&self, path: &Path) -> bool {
+        self.inner.has_app_bundle(path)
     }
 
     fn read_file(&self, path: &Path) -> Option<String> {
         self.inner.read_file(path)
     }
+}
+
+pub(super) fn is_cursor_plist(plist: &str) -> bool {
+    let lower = plist.to_ascii_lowercase();
+    lower.contains("com.todesktop.230313mzl4w4u92")
+        || plist_string_value(plist, "CFBundleName")
+            .is_some_and(|name| name.eq_ignore_ascii_case("cursor"))
+        || plist_string_value(plist, "CFBundleIdentifier")
+            .is_some_and(|id| id.to_ascii_lowercase().contains("cursor"))
+}
+
+pub(super) fn plist_string_value<'a>(plist: &'a str, key: &str) -> Option<&'a str> {
+    let tag = format!("<key>{key}</key>");
+    let after_key = plist.split_once(&tag)?.1;
+    let after_open = after_key.split_once("<string>")?.1;
+    let value = after_open.split_once("</string>")?.0.trim();
+    (!value.is_empty()).then_some(value)
 }
 
 /// A configured path, made absolute against the invocation folder. A batch file is never launched, even when

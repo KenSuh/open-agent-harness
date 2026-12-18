@@ -32,6 +32,46 @@ pub fn signed_in(exit: Option<i32>, stdout: &str) -> bool {
     }
 }
 
+/// Whether `token` is a strict `v?N.N.N` semver token (optionally `-prerelease` / `+build`) with no
+/// spaces, punctuation diagnostics, or embedded secrets.
+pub(crate) fn is_strict_semver_token(token: &str) -> bool {
+    is_strict_version_token(token, 3)
+}
+
+/// Whether `token` is a strict `v?N.N(.N)?` version token (2 or 3 numeric segments, optional prerelease/build).
+pub(crate) fn is_strict_version_token(token: &str, min_parts: usize) -> bool {
+    if token.is_empty() || token.len() > 64 || !token.is_ascii() {
+        return false;
+    }
+    let rest = match token.strip_prefix('v') {
+        Some(after) if after.as_bytes().first().is_some_and(u8::is_ascii_digit) => after,
+        _ => token,
+    };
+    let (core, suffix) = match rest.find(['-', '+']) {
+        Some(index) => (&rest[..index], Some(&rest[index + 1..])),
+        None => (rest, None),
+    };
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.len() < min_parts || parts.len() > 3 {
+        return false;
+    }
+    if !parts
+        .iter()
+        .all(|part| !part.is_empty() && part.len() <= 10 && part.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    if let Some(suffix) = suffix
+        && (suffix.is_empty()
+            || !suffix
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+')))
+    {
+        return false;
+    }
+    true
+}
+
 /// The first `v?N.N.N` in `text` (v0.4:src/oah/doctor.py:21); a part too large for `u64` saturates.
 pub(crate) fn semver(text: &str) -> Option<[u64; 3]> {
     let bytes = text.as_bytes();
@@ -149,8 +189,41 @@ pub(crate) fn run_version(
     run_resolved_version(probe, resolve_agent_command(probe, command), args, deadline)
 }
 
-/// Desktop also searches known install folders. Source Doctor supplies only its PATH resolution.
+/// Runs a resolved agent version command. Non-zero exits ALWAYS drop the version string, and successful
+/// exits read stdout only (never stderr) so diagnostic/secret text cannot reach `AgentStatusDto.version`.
 pub(super) fn run_resolved_version(
+    probe: &dyn Probe,
+    resolution: Resolution,
+    args: &[&str],
+    deadline: Duration,
+) -> VersionRun {
+    let program = match resolution {
+        Resolution::Missing => return VersionRun::Missing,
+        Resolution::UnsupportedShim { path, reason } => {
+            return VersionRun::UnsupportedShim { path, reason };
+        }
+        Resolution::Found(program) => program,
+    };
+    match probe.run(&program, args, deadline) {
+        Err(RunError::Launch(reason)) => VersionRun::Launch { program, reason },
+        Err(RunError::TimedOut) => VersionRun::TimedOut { program },
+        Ok(output) => {
+            let version = if output.exit == Some(0) {
+                first_line(&output.stdout)
+            } else {
+                None
+            };
+            VersionRun::Exited {
+                program,
+                exit: output.exit,
+                version,
+            }
+        }
+    }
+}
+
+/// Frozen v0.4.0 conformance helper for `doctor::check_tool`, which preserves the v0.4.0 first-line rule.
+pub(super) fn run_tool_version(
     probe: &dyn Probe,
     resolution: Resolution,
     args: &[&str],

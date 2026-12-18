@@ -33,7 +33,7 @@ const pressed = () => document.querySelector(".plugins .agent-picker [aria-press
 const row = (id: string) => document.querySelector<HTMLElement>(`[data-plugin="${id}"]`);
 
 describe("plugin management", () => {
-  it("is its own rail entry after skill management and lists the seven agents in core's order", async () => {
+  it("is its own rail entry after skill management and lists the eight agents in core's order", async () => {
     const t = withAgents();
     await mount(<App transport={t} initialPage="explore" />);
     const rail = [...document.querySelectorAll("nav.rail button")].map((node) => node.textContent);
@@ -42,7 +42,7 @@ describe("plugin management", () => {
     await click(button("Plugin Management"));
     expect(document.querySelector("h1")?.textContent).toBe("Plugin Management");
     expect(document.querySelector('nav.rail [aria-current="page"]')?.getAttribute("data-page")).toBe("plugins");
-    expect(filterLabels()).toEqual(["Claude Code", "Codex", "Gemini CLI", "Copilot CLI", "OpenCode", "Antigravity", "Cursor · not installed"]);
+    expect(filterLabels()).toEqual(["Claude Code", "Codex", "Gemini CLI", "Copilot CLI", "OpenCode", "Antigravity", "Cursor · not installed", "Grok"]);
     expect(pressed()).toBe("codex");
     expect(t.calls).toContain("plugins_installed:codex");
   });

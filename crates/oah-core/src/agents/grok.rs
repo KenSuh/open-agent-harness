@@ -1,7 +1,8 @@
-// Grok 어댑터: PATH 또는 ~/.grok/bin·~/.local/bin 의 grok 을 --version 으로 확인하고, API 키 또는 `grok models` 출력으로 로그인 상태를 판정한다.
+// Grok 어댑터: PATH 또는 ~/.grok/bin·~/.local/bin 의 grok 을 --version 으로 엄격히 확인하고, live `grok models` 응답으로만 로그인 상태를 판정한다.
 //! Grok CLI adapter: detects `grok` on `PATH` or in its documented default install folders (`~/.grok/bin`,
-//! `~/.local/bin`, Windows `%USERPROFILE%\.grok\bin` / `%LOCALAPPDATA%\grok\bin`), verifies the `grok ` version
-//! line, and checks sign-in via `XAI_API_KEY`/`GROK_API_KEY` or `grok models` without retaining credentials.
+//! `~/.local/bin`, Windows `%USERPROFILE%\.grok\bin` / `%LOCALAPPDATA%\grok\bin`), verifies the strict
+//! `grok <semver>` version grammar, and checks live `grok models` output without reading credential files
+//! or trusting unverified environment variables.
 
 use super::adapters::{AgentAdapter, profile};
 use super::capability::Os;
@@ -9,7 +10,9 @@ use super::cli::DEADLINE;
 use super::detection::{Detection, SignIn, Status};
 use super::probe::{Probe, Resolution, Resolved, RunError};
 use super::problem::{AgentError, Failure};
-use super::steps::{VersionRun, resolve_agent_command, run_resolved_version, strip_ansi};
+use super::steps::{
+    VersionRun, is_strict_semver_token, resolve_agent_command, run_resolved_version, strip_ansi,
+};
 use crate::config::AgentId;
 use crate::dto::display_path;
 use crate::paths::{Env, user_home};
@@ -21,8 +24,51 @@ const MODELS_ARGS: &[&str] = &["models"];
 
 pub(crate) struct Grok;
 
-fn grok_identity(line: &str) -> bool {
-    line.starts_with("grok ")
+/// Strict product-specific version grammar for Grok CLI:
+/// `grok <semver>` optionally followed by `(<commit>)` and/or `[<channel>]`.
+/// Rejects unrelated binaries (e.g. `grok log parser`) and any diagnostic or secret-bearing text.
+pub(crate) fn grok_identity(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("grok ") else {
+        return false;
+    };
+    let mut tokens = rest.split_ascii_whitespace();
+    let Some(version) = tokens.next() else {
+        return false;
+    };
+    if !is_strict_semver_token(version) {
+        return false;
+    }
+    let extras: Vec<&str> = tokens.collect();
+    if extras.len() > 2 {
+        return false;
+    }
+    extras.into_iter().all(|token| {
+        is_paren_commit_token(token) || is_bracket_channel_token(token)
+    })
+}
+
+fn is_paren_commit_token(token: &str) -> bool {
+    token
+        .strip_prefix('(')
+        .and_then(|s| s.strip_suffix(')'))
+        .is_some_and(|inner| {
+            (4..=40).contains(&inner.len())
+                && inner
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+fn is_bracket_channel_token(token: &str) -> bool {
+    token
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .is_some_and(|inner| {
+            (1..=24).contains(&inner.len())
+                && inner
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+        })
 }
 
 /// Default install folders for `grok` outside `PATH`.
@@ -73,54 +119,94 @@ fn shown(env: &Env, program: &Resolved) -> Option<String> {
     Some(display_path(env, &program.source))
 }
 
-fn has_api_key(env: &Env) -> bool {
-    env.non_empty("XAI_API_KEY").is_some() || env.non_empty("GROK_API_KEY").is_some()
-}
-
-fn has_auth_file(probe: &dyn Probe) -> bool {
-    let Ok(home) = user_home(probe.env()) else {
-        return false;
-    };
-    let path = home.join(".grok").join("auth.json");
-    let Some(contents) = probe.read_file(&path) else {
-        return false;
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(contents.trim_start_matches('\u{feff}'))
-    else {
-        return false;
-    };
-    value.as_object().is_some_and(|map| {
-        !map.is_empty()
-            && map.values().any(|v| {
-                v.as_str().is_some_and(|s| !s.trim().is_empty())
-                    || v.as_object().is_some_and(|obj| !obj.is_empty())
-            })
-    })
-}
-
 fn indicates_signed_out(text: &str) -> bool {
     let lower = strip_ansi(text).to_ascii_lowercase();
     [
+        "you are not authenticated",
         "not authenticated",
         "not logged in",
         "not signed in",
+        "unauthenticated",
         "unauthorized",
         "authentication required",
         "login required",
+        "run grok login",
+        "run `grok login`",
     ]
     .iter()
     .any(|needle| lower.contains(needle))
 }
 
-fn indicates_model_list(stdout: &str) -> bool {
+/// Requires an explicit `Available models:` section header followed by at least one structured model ID
+/// entry (e.g. `* grok-4.5 (default)` or `- grok-4.6`). Rejects headerless bullets (`- Run grok login`),
+/// standalone `Default model:` lines, and arbitrary prose.
+fn indicates_authenticated_model_list(stdout: &str) -> bool {
     let plain = strip_ansi(stdout);
-    plain.lines().any(|line| {
+    let mut in_available_section = false;
+    for line in plain.lines() {
         let trimmed = line.trim();
-        trimmed.starts_with("Default model:")
-            || trimmed.starts_with("Available models:")
-            || trimmed.starts_with("- ")
-            || trimmed.starts_with("* ")
+        if trimmed.is_empty() {
+            if in_available_section {
+                in_available_section = false;
+            }
+            continue;
+        }
+        if trimmed.eq_ignore_ascii_case("available models:") {
+            in_available_section = true;
+            continue;
+        }
+        if in_available_section && is_model_list_entry(trimmed) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_model_list_entry(trimmed: &str) -> bool {
+    let body = trimmed
+        .strip_prefix("* ")
+        .or_else(|| trimmed.strip_prefix("- "))
+        .or_else(|| trimmed.strip_prefix("• "))
+        .unwrap_or(trimmed)
+        .trim();
+    if body.is_empty() {
+        return false;
+    }
+    let mut parts = body.split_ascii_whitespace();
+    let Some(model_id) = parts.next() else {
+        return false;
+    };
+    if !is_model_identifier(model_id) {
+        return false;
+    }
+    // Any trailing annotation on the same line must be parenthetical metadata such as `(default)`,
+    // never free-form prose sentences like `Run grok login`.
+    parts.all(|token| {
+        token
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .is_some_and(|inner| {
+                !inner.is_empty()
+                    && inner.len() <= 32
+                    && inner
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            })
     })
+}
+
+fn is_model_identifier(token: &str) -> bool {
+    if !(2..=80).contains(&token.len()) || !token.is_ascii() {
+        return false;
+    }
+    let valid_chars = token
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'/'));
+    let has_alpha = token.bytes().any(|b| b.is_ascii_alphabetic());
+    let has_version_or_sep = token
+        .bytes()
+        .any(|b| b.is_ascii_digit() || matches!(b, b'-' | b'/' | b':'));
+    valid_chars && has_alpha && has_version_or_sep
 }
 
 impl AgentAdapter for Grok {
@@ -153,13 +239,9 @@ impl AgentAdapter for Grok {
                 shown(env, &program),
                 failed(VERSION_ARGS, Failure::TimedOut(DEADLINE)),
             ),
-            VersionRun::Exited {
-                program,
-                exit,
-                version,
-            } if exit != Some(0) => Detection::failed(
+            VersionRun::Exited { program, exit, .. } if exit != Some(0) => Detection::failed(
                 self.id(),
-                version,
+                None,
                 shown(env, &program),
                 failed(VERSION_ARGS, Failure::Exit(exit)),
             ),
@@ -184,9 +266,6 @@ impl AgentAdapter for Grok {
         if detection.status != Status::Ok {
             return Ok(SignIn::Unknown);
         }
-        if has_api_key(probe.env()) {
-            return Ok(SignIn::SignedIn);
-        }
         let Resolution::Found(program) = resolve(probe) else {
             return Ok(SignIn::Unknown);
         };
@@ -196,8 +275,8 @@ impl AgentAdapter for Grok {
                     Ok(SignIn::SignedOut {
                         login: profile(self.id()).login,
                     })
-                } else if (output.exit == Some(0) && indicates_model_list(&output.stdout))
-                    || has_auth_file(probe)
+                } else if output.exit == Some(0)
+                    && indicates_authenticated_model_list(&output.stdout)
                 {
                     Ok(SignIn::SignedIn)
                 } else {
@@ -215,11 +294,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recognizes_grok_version_and_signed_out_output() {
+    fn recognizes_strict_grok_version_grammar_and_rejects_diagnostics() {
+        assert!(grok_identity("grok 1.0.112"));
         assert!(grok_identity("grok 1.0.112 (87734434fd21) [stable]"));
+        assert!(grok_identity("grok 1.2.0-beta.1 [beta]"));
+        assert!(!grok_identity("grok log parser"));
+        let synthetic_env = format!("{}={}", "XAI_API_KEY", "test-sentinel-value");
+        assert!(!grok_identity(&format!("grok 1.0.112 {synthetic_env}")));
         assert!(!grok_identity("other-tool 1.0.0"));
-        assert!(indicates_signed_out("You are not authenticated.\n\nDefault model: grok-4.5"));
-        assert!(!indicates_signed_out("Default model: grok-4.5\nAvailable models:\n  * grok-4.5 (default)"));
-        assert!(indicates_model_list("Default model: grok-4.5\nAvailable models:\n  - grok-4.6"));
+        assert!(!grok_identity(&synthetic_env));
+    }
+
+    #[test]
+    fn parses_authenticated_models_conservatively() {
+        assert!(indicates_signed_out(
+            "You are not authenticated.\n\nDefault model: grok-4.5"
+        ));
+        assert!(indicates_signed_out("- Run grok login"));
+        assert!(!indicates_signed_out(
+            "Default model: grok-4.5\nAvailable models:\n  * grok-4.5 (default)"
+        ));
+        assert!(indicates_authenticated_model_list(
+            "Default model: grok-4.5\nAvailable models:\n  * grok-4.5 (default)"
+        ));
+        assert!(indicates_authenticated_model_list(
+            "Default model: grok-4.5\nAvailable models:\n  - grok-4.6"
+        ));
+        assert!(!indicates_authenticated_model_list("- Run grok login"));
+        assert!(!indicates_authenticated_model_list("Default model: grok-4.5\n"));
+        assert!(!indicates_authenticated_model_list("Available models:\n"));
+        assert!(!indicates_authenticated_model_list(
+            "Available models:\n  - Run grok login\n"
+        ));
     }
 }

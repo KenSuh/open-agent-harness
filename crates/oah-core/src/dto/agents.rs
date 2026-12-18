@@ -158,15 +158,18 @@ impl AgentStatusDto {
     pub fn new(env: &Env, check: &Check, os: Os, checked_at: SystemTime) -> AgentStatusDto {
         let id = check.detection.agent;
         let profile = profile(id);
-        let version = check.detection.version.as_deref();
+        let is_installed = installed(&check.detection).is_some();
+        let version = is_installed
+            .then_some(check.detection.version.as_deref())
+            .flatten();
         let state = |name| facts().evaluate(id, name, os, version).state();
         AgentStatusDto {
             id: AgentIdDto(id),
             name: profile.name.to_string(),
             kind: profile.kind,
-            installed: installed(&check.detection).is_some(),
+            installed: is_installed,
             status: check.status(),
-            version: check.detection.version.clone(),
+            version: version.map(str::to_owned),
             source: check.detection.source.clone(),
             sign_in: match check.sign_in {
                 SignInCheck::Checked(SignIn::SignedIn) => SignInDto::SignedIn,

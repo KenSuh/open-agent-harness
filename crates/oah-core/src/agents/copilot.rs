@@ -1,16 +1,19 @@
-// Copilot CLI 어댑터: 독립 copilot CLI 와 gh copilot 확장을 감지하고, JSON-RPC auth.getStatus·환경 토큰·gh auth status·hosts.yml 순서로 로그인 상태를 본다.
-//! GitHub Copilot adapter: detects standalone `copilot` CLI (verifying `GitHub Copilot CLI ` version line)
-//! or `gh copilot` extension via `gh extension list`, and checks sign-in through JSON-RPC `auth.getStatus`,
-//! environment tokens (`COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`), `gh auth status`, or `gh/hosts.yml`.
+// Copilot CLI 어댑터: 독립 copilot CLI 만 감지하고 JSON-RPC auth.getStatus 로만 로그인 상태를 보며, gh copilot 확장은 별도 도우미로 엄격히 분리한다.
+//! GitHub Copilot CLI adapter: detects standalone `copilot` CLI (verifying strict
+//! `GitHub Copilot CLI <semver>` version grammar) and checks sign-in exclusively via Copilot-owned
+//! JSON-RPC `auth.getStatus` — never reading `hosts.yml` credentials, never conflating generic `gh`
+//! auth or third-party extensions with standalone Copilot CLI.
 
+use super::SignInCheck;
 use super::adapters::{AgentAdapter, profile};
 use super::capability::Os;
 use super::cli::DEADLINE;
 use super::detection::{Detection, SignIn, Status};
 use super::probe::{Probe, Resolution, Resolved, RunError};
 use super::problem::{AgentError, Failure};
-use super::steps::{VersionRun, resolve_agent_command, run_resolved_version};
-use super::SignInCheck;
+use super::steps::{
+    VersionRun, is_strict_semver_token, resolve_agent_command, run_resolved_version,
+};
 use crate::config::AgentId;
 use crate::dto::display_path;
 use crate::paths::{Env, user_home};
@@ -25,8 +28,19 @@ const VERSION_ARGS: &[&str] = &["version"];
 
 pub(crate) struct Copilot;
 
+/// Separate detection record for the official `github/gh-copilot` GitHub CLI extension.
+/// Kept strictly distinct from standalone `copilot` CLI installation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) struct GhCopilotExtension {
+    pub version: Option<String>,
+    pub source: String,
+}
+
 fn copilot_cli(line: &str) -> bool {
-    line.starts_with("GitHub Copilot CLI ")
+    line.strip_prefix("GitHub Copilot CLI ")
+        .map(|rest| rest.trim_end_matches('.'))
+        .is_some_and(is_strict_semver_token)
 }
 
 fn default_folders(env: &Env, os: Os) -> Vec<PathBuf> {
@@ -61,7 +75,11 @@ fn shown(env: &Env, program: &Resolved) -> Option<String> {
     Some(display_path(env, &program.source))
 }
 
-fn detect_gh_copilot_extension(probe: &dyn Probe) -> Option<Detection> {
+/// Detects the official `gh copilot` (`github/gh-copilot`) extension separately from standalone
+/// `copilot` CLI. Requires exact tab-delimited identifier and repository matches so third-party
+/// extensions like `gh copilot-tools` (`other/gh-copilot-tools`) are never matched.
+#[allow(dead_code)]
+pub(crate) fn detect_gh_copilot_extension(probe: &dyn Probe) -> Option<GhCopilotExtension> {
     let Resolution::Found(gh) = probe.resolve("gh") else {
         return None;
     };
@@ -69,75 +87,33 @@ fn detect_gh_copilot_extension(probe: &dyn Probe) -> Option<Detection> {
     if output.exit != Some(0) {
         return None;
     }
-    let line = output.stdout.lines().find(|line| {
-        let lower = line.to_ascii_lowercase();
-        lower.contains("github/gh-copilot") || lower.starts_with("gh copilot")
-    })?;
-    let version = line
-        .split('\t')
-        .nth(2)
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(|v| format!("gh-copilot {v}"));
-    Some(Detection::found(
-        AgentId::Copilot,
-        Status::Ok,
+    let version = parse_gh_copilot_extension_row(&output.stdout)?;
+    Some(GhCopilotExtension {
         version,
-        display_path(probe.env(), &gh.source),
-    ))
+        source: display_path(probe.env(), &gh.source),
+    })
 }
 
-fn has_env_token(env: &Env) -> bool {
-    ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]
-        .iter()
-        .any(|var| env.non_empty(var).is_some())
-}
-
-fn has_gh_hosts_auth(probe: &dyn Probe) -> bool {
-    let env = probe.env();
-    let mut paths = Vec::new();
-    if let Some(gh_config) = env
-        .non_empty("GH_CONFIG_DIR")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-    {
-        paths.push(gh_config.join("hosts.yml"));
-    }
-    if let Some(xdg) = env
-        .non_empty("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-    {
-        paths.push(xdg.join("gh").join("hosts.yml"));
-    }
-    if probe.os() == Os::Windows
-        && let Some(appdata) = env
-            .non_empty("APPDATA")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-    {
-        paths.push(appdata.join("GitHub CLI").join("hosts.yml"));
-    }
-    if let Ok(home) = user_home(env) {
-        paths.push(home.join(".config").join("gh").join("hosts.yml"));
-    }
-    for path in paths {
-        let Some(contents) = probe.read_file(&path) else {
+fn parse_gh_copilot_extension_row(stdout: &str) -> Option<Option<String>> {
+    for line in stdout.lines() {
+        let mut cols = line.split('\t').map(str::trim);
+        let Some(name) = cols.next() else {
             continue;
         };
-        let has_host = contents.lines().any(|l| l.trim() == "github.com:");
-        let has_cred = contents.lines().any(|l| {
-            let trimmed = l.trim();
-            trimmed
-                .strip_prefix("oauth_token:")
-                .or_else(|| trimmed.strip_prefix("user:"))
-                .is_some_and(|val| !val.trim().is_empty())
-        });
-        if has_host && has_cred {
-            return true;
+        let Some(repo) = cols.next() else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("gh copilot")
+            && repo.eq_ignore_ascii_case("github/gh-copilot")
+        {
+            let version = cols
+                .next()
+                .filter(|v| is_strict_semver_token(v))
+                .map(|v| format!("gh-copilot {v}"));
+            return Some(version);
         }
     }
-    false
+    None
 }
 
 fn rpc(probe: &dyn Probe, method: &'static str) -> Result<Value, RunError> {
@@ -194,31 +170,15 @@ pub(crate) fn sign_in(probe: &dyn Probe) -> SignInCheck {
             }),
             None => SignInCheck::Checked(SignIn::Unknown),
         },
-        Err(error) => {
-            if has_env_token(probe.env()) || has_gh_hosts_auth(probe) {
-                return SignInCheck::Checked(SignIn::SignedIn);
-            }
-            if let Resolution::Found(gh) = probe.resolve("gh")
-                && let Ok(out) = probe.run(&gh, &["auth", "status"], DEADLINE)
-            {
-                return if out.exit == Some(0) {
-                    SignInCheck::Checked(SignIn::SignedIn)
-                } else {
-                    SignInCheck::Checked(SignIn::SignedOut {
-                        login: profile(AgentId::Copilot).login,
-                    })
-                };
-            }
-            SignInCheck::Failed(AgentError::ProbeFailed {
-                command: "copilot auth.getStatus".to_owned(),
-                failure: match error {
-                    RunError::TimedOut => Failure::TimedOut(TIMEOUT),
-                    RunError::Launch(_) => Failure::Launch(
-                        "the Copilot status probe returned no usable answer".to_owned(),
-                    ),
-                },
-            })
-        }
+        Err(error) => SignInCheck::Failed(AgentError::ProbeFailed {
+            command: "copilot auth.getStatus".to_owned(),
+            failure: match error {
+                RunError::TimedOut => Failure::TimedOut(TIMEOUT),
+                RunError::Launch(_) => {
+                    Failure::Launch("the Copilot status probe returned no usable answer".to_owned())
+                }
+            },
+        }),
     }
 }
 
@@ -246,13 +206,7 @@ impl AgentAdapter for Copilot {
     fn detect(&self, probe: &dyn Probe) -> Detection {
         let env = probe.env();
         match run_resolved_version(probe, resolve(probe), VERSION_ARGS, DEADLINE) {
-            VersionRun::Missing => {
-                if let Some(ext) = detect_gh_copilot_extension(probe) {
-                    ext
-                } else {
-                    Detection::missing(self.id())
-                }
-            }
+            VersionRun::Missing => Detection::missing(self.id()),
             VersionRun::UnsupportedShim { path, reason } => {
                 let source = Some(display_path(env, &path));
                 Detection::failed(
@@ -274,13 +228,9 @@ impl AgentAdapter for Copilot {
                 shown(env, &program),
                 failed(VERSION_ARGS, Failure::TimedOut(DEADLINE)),
             ),
-            VersionRun::Exited {
-                program,
-                exit,
-                version,
-            } if exit != Some(0) => Detection::failed(
+            VersionRun::Exited { program, exit, .. } if exit != Some(0) => Detection::failed(
                 self.id(),
-                version,
+                None,
                 shown(env, &program),
                 failed(VERSION_ARGS, Failure::Exit(exit)),
             ),
@@ -305,30 +255,16 @@ impl AgentAdapter for Copilot {
         if detection.status != Status::Ok {
             return Ok(SignIn::Unknown);
         }
-        if let Ok(result) = rpc(probe, "auth.getStatus") {
-            return Ok(match result["isAuthenticated"].as_bool() {
+        match rpc(probe, "auth.getStatus") {
+            Ok(result) => Ok(match result["isAuthenticated"].as_bool() {
                 Some(true) => SignIn::SignedIn,
                 Some(false) => SignIn::SignedOut {
                     login: profile(self.id()).login,
                 },
                 None => SignIn::Unknown,
-            });
+            }),
+            Err(_) => Ok(SignIn::Unknown),
         }
-        if has_env_token(probe.env()) || has_gh_hosts_auth(probe) {
-            return Ok(SignIn::SignedIn);
-        }
-        if let Resolution::Found(gh) = probe.resolve("gh")
-            && let Ok(out) = probe.run(&gh, &["auth", "status"], DEADLINE)
-        {
-            return Ok(if out.exit == Some(0) {
-                SignIn::SignedIn
-            } else {
-                SignIn::SignedOut {
-                    login: profile(self.id()).login,
-                }
-            });
-        }
-        Ok(SignIn::Unknown)
     }
 }
 
@@ -362,5 +298,29 @@ mod tests {
         assert!(result_body(&format!("Content-Length: 1\r\n{answer}")).is_none());
         assert!(result_body(&answer[..answer.len() - 1]).is_none());
         assert!(result_body(&error).is_none());
+    }
+
+    #[test]
+    fn matches_only_exact_official_gh_copilot_extension_identifier() {
+        assert_eq!(
+            parse_gh_copilot_extension_row("gh copilot\tgithub/gh-copilot\tv1.0.5\n"),
+            Some(Some("gh-copilot v1.0.5".to_owned()))
+        );
+        assert_eq!(
+            parse_gh_copilot_extension_row("gh copilot-tools\tother/gh-copilot-tools\tv1.0.0\n"),
+            None
+        );
+        assert_eq!(
+            parse_gh_copilot_extension_row("gh copilot\tother/gh-copilot\tv1.0.0\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn validates_strict_copilot_cli_version_grammar() {
+        assert!(copilot_cli("GitHub Copilot CLI 1.0.117"));
+        assert!(copilot_cli("GitHub Copilot CLI 1.0.2."));
+        assert!(!copilot_cli("GitHub Copilot CLI error: TOKEN=secret"));
+        assert!(!copilot_cli("GitHub Copilot CLI unknown"));
     }
 }
