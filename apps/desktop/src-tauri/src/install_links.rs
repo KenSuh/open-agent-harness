@@ -503,7 +503,7 @@ mod tests {
 
     #[test]
     fn every_agent_profile_has_a_canonical_https_install_url_accepted_by_production_handler() {
-        assert_eq!(AgentId::ALL.len(), 7);
+        assert_eq!(AgentId::ALL.len(), 8);
         for id in AgentId::ALL {
             let expected = profile(id).install_url;
             let parsed = Url::parse(expected).expect("catalog install URL parses");
