@@ -158,7 +158,8 @@ fn doctor_json_prints_every_agent_and_fails_while_a_stage_agent_is_signed_out() 
             "copilot",
             "opencode",
             "antigravity",
-            "cursor"
+            "cursor",
+            "grok"
         ]
     );
     assert_eq!(
@@ -185,7 +186,7 @@ fn doctor_exits_zero_once_every_stage_agent_is_usable() {
     assert_eq!(out.status.code(), Some(0));
     let stdout = String::from_utf8(out.stdout).unwrap();
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), 7, "{stdout}");
+    assert_eq!(lines.len(), 8, "{stdout}");
     assert!(
         lines[0].starts_with("Claude Code: ok (2.1.318 (Claude Code), "),
         "{stdout}"
@@ -425,7 +426,7 @@ fn doctor_ignores_project_commands_by_default_and_opts_in_with_flag() {
     assert!(text_out.stderr.is_empty());
     let text_stdout = String::from_utf8(text_out.stdout).unwrap();
     let lines: Vec<&str> = text_stdout.lines().collect();
-    assert_eq!(lines.len(), 7, "{text_stdout}");
+    assert_eq!(lines.len(), 8, "{text_stdout}");
     assert!(
         lines[0].starts_with("Claude Code: ok (2.2.0-project (Claude Code), ")
             && lines[0].contains("claude-project"),

@@ -35,10 +35,6 @@ fn codex_cli(line: &str) -> bool {
     line.starts_with("codex-cli ")
 }
 
-fn copilot_cli(line: &str) -> bool {
-    line.starts_with("GitHub Copilot CLI ")
-}
-
 pub(crate) static CLAUDE: CliAdapter = CliAdapter {
     id: AgentId::Claude,
     command: "claude",
@@ -53,22 +49,6 @@ pub(crate) static CODEX: CliAdapter = CliAdapter {
     version_args: &["--version"],
     status_args: Some(&["login", "status"]),
     identity: Some(codex_cli),
-};
-
-pub(crate) static GEMINI: CliAdapter = CliAdapter {
-    id: AgentId::Gemini,
-    command: "gemini",
-    version_args: &["--version"],
-    status_args: None,
-    identity: None,
-};
-
-pub(crate) static COPILOT: CliAdapter = CliAdapter {
-    id: AgentId::Copilot,
-    command: "copilot",
-    version_args: &["version"],
-    status_args: None,
-    identity: Some(copilot_cli),
 };
 
 pub(crate) static OPENCODE: CliAdapter = CliAdapter {

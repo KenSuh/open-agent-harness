@@ -61,7 +61,11 @@ fn valid_id(req: &PluginApplyReq) -> bool {
         AgentId::Gemini if req.action == Action::Install => {
             GitHubRepositoryName::parse(id).is_some()
         }
-        AgentId::Gemini | AgentId::Antigravity | AgentId::Opencode | AgentId::Cursor => part(id),
+        AgentId::Gemini
+        | AgentId::Antigravity
+        | AgentId::Opencode
+        | AgentId::Cursor
+        | AgentId::Grok => part(id),
     }
 }
 
@@ -240,7 +244,7 @@ fn arguments(agent: AgentId, entry: &Entry, action: Action) -> Result<Vec<&str>,
         | AgentId::Copilot
         | AgentId::Antigravity
         | AgentId::Gemini => Err(BAD_DATA),
-        AgentId::Opencode | AgentId::Cursor => Err(Problem::Unsupported(
+        AgentId::Opencode | AgentId::Cursor | AgentId::Grok => Err(Problem::Unsupported(
             "The selected agent does not offer native plugin actions in OAH.",
         )),
     }

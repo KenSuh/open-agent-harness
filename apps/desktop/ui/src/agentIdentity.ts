@@ -2,7 +2,7 @@
 import type { AgentId } from "./contract";
 
 /** Core's display order (`AgentId::as_str`). Every management and discovery screen lists the agents in this order. */
-export const AGENT_ORDER: readonly AgentId[] = ["claude", "codex", "gemini", "copilot", "opencode", "antigravity", "cursor"];
+export const AGENT_ORDER: readonly AgentId[] = ["claude", "codex", "gemini", "copilot", "opencode", "antigravity", "cursor", "grok"];
 
 /** Product names: never translated. */
 export const AGENT_LABELS: Readonly<Record<AgentId, string>> = {
@@ -13,6 +13,7 @@ export const AGENT_LABELS: Readonly<Record<AgentId, string>> = {
   opencode: "OpenCode",
   antigravity: "Antigravity",
   cursor: "Cursor",
+  grok: "Grok",
 };
 
 export function isAgentId(value: string): value is AgentId {

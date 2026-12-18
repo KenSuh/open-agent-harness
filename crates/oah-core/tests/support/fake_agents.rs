@@ -20,6 +20,7 @@ pub struct FakeProbe {
     located: Vec<(String, PathBuf, Resolution)>,
     runs: Vec<(String, Result<RunOutput, RunError>)>,
     bundles: Vec<PathBuf>,
+    files: Vec<(PathBuf, String)>,
     asked: Mutex<Vec<String>>,
 }
 
@@ -37,6 +38,7 @@ impl FakeProbe {
             located: Vec::new(),
             runs: Vec::new(),
             bundles: Vec::new(),
+            files: Vec::new(),
             asked: Mutex::new(Vec::new()),
         }
     }
@@ -86,6 +88,11 @@ impl FakeProbe {
 
     pub fn bundle(mut self, path: &str) -> FakeProbe {
         self.bundles.push(PathBuf::from(path));
+        self
+    }
+
+    pub fn file(mut self, path: impl Into<PathBuf>, contents: &str) -> FakeProbe {
+        self.files.push((path.into(), contents.to_string()));
         self
     }
 
@@ -163,5 +170,13 @@ impl Probe for FakeProbe {
     fn exists(&self, path: &Path) -> bool {
         self.note(format!("exists {}", path.display()));
         self.bundles.iter().any(|bundle| bundle == path)
+            || self.files.iter().any(|(known, _)| known == path)
+    }
+
+    fn read_file(&self, path: &Path) -> Option<String> {
+        self.files
+            .iter()
+            .find(|(known, _)| known == path)
+            .map(|(_, contents)| contents.clone())
     }
 }

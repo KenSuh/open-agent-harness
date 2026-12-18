@@ -133,7 +133,7 @@ describe("on-demand capability checks", () => {
     expect(rowResult("gemini", "detect")?.getAttribute("data-result")).toBe("verified");
     expect(rowResult("gemini", "sign_in")?.textContent)
       .toBe("Cannot be checked here. A sign-in method is set in the agent's settings. That alone is not a live sign-in.");
-    expect(statusWords(cardOf("gemini"))).toBe("Sign-in unknown");
+    expect(statusWords(cardOf("gemini"))).toBe("Unverifiable");
     expect(fact("gemini", "sign-in")).toBe(rowResult("gemini", "sign_in")?.textContent);
 
     await openCard("opencode");

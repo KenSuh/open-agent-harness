@@ -46,6 +46,11 @@ pub trait Probe: Sync {
     }
     /// Whether `path` exists: an application bundle or a documented install location.
     fn exists(&self, path: &Path) -> bool;
+    /// Reads a small regular UTF-8 file (e.g. local agent metadata or settings) without following symlinks.
+    /// Callers must never retain or emit secrets, tokens, or account identifiers from the contents.
+    fn read_file(&self, _path: &Path) -> Option<String> {
+        None
+    }
 }
 
 /// What a finished run printed. `Debug` shows only the exit code and the sizes, so a status command's text never

@@ -46,7 +46,7 @@ export const syntheticProjects: Record<SyntheticProject, ProjectDto> = {
   },
 };
 
-type SyntheticAgent = "claude" | "codex" | "gemini" | "copilot" | "opencode" | "antigravity" | "cursor";
+type SyntheticAgent = AgentId;
 
 /**
  * The seven rows as one machine can report them. Gemini is found while the registry's Detect entry stays
@@ -121,6 +121,22 @@ export const syntheticAgents: Record<SyntheticAgent, AgentStatusDto> = {
     checked_at: CHECKED_AT,
   },
   cursor: { ...sampleAgents.cursorMissing, checked_at: CHECKED_AT },
+  grok: {
+    id: "grok",
+    name: "Grok",
+    kind: "cli",
+    installed: true,
+    status: "not-signed-in",
+    version: "grok 1.0.112 (87734434fd21) [stable]",
+    source: "~/.grok/bin/grok",
+    sign_in: "signed-out",
+    login_hint: { text: "grok login", is_command: true },
+    install_url: "https://docs.x.ai/docs/grok-cli",
+    can_take_section: true,
+    capabilities: { ...NOT_CERTIFIED, detect: "verified", sign_in: "verified" },
+    problem: null,
+    checked_at: CHECKED_AT,
+  },
 };
 
 export const syntheticAgentList: AgentStatusDto[] = Object.values(syntheticAgents);
@@ -193,6 +209,13 @@ export const syntheticCapabilityResults: Record<SyntheticAgent, Results> = {
     model_read: unavailable("unsupported"),
   },
   cursor: MISSING,
+  grok: {
+    ...UNVERIFIABLE,
+    detect: passed("installed"),
+    sign_in: notPassed("signed-out"),
+    skills_link: unavailable("no-links"),
+    model_read: unavailable("discovery-unavailable"),
+  },
 };
 
 /** Models the made-up agents offer; neutral names, not a recommendation of any real model. */
@@ -369,6 +392,7 @@ export const syntheticPlugins: Record<SyntheticAgent, PluginListDto> = {
   opencode: { status: "ready", message: null, plugins: [] },
   antigravity: { status: "error", message: "The plugin list could not be read.", plugins: [] },
   cursor: { status: "unavailable", message: "Cursor is not installed.", plugins: [] },
+  grok: { status: "unsupported", message: "Grok’s plugin state is managed by `grok plugin`.", plugins: [] },
 };
 
 /** What Codex's own catalog answers for a search; the other agents cannot be searched here. */

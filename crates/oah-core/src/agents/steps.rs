@@ -183,7 +183,7 @@ pub(crate) fn resolve_agent_command(probe: &dyn Probe, command: &str) -> Resolut
         || !matches!(found, Resolution::Missing)
         || !matches!(
             command,
-            "claude" | "codex" | "gemini" | "copilot" | "opencode" | "agy"
+            "claude" | "codex" | "gemini" | "copilot" | "opencode" | "agy" | "grok" | "cursor" | "cursor-agent"
         )
     {
         return found;

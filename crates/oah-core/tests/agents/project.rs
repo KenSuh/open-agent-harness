@@ -353,7 +353,7 @@ fn doctor_exits_zero_only_when_every_agent_the_stages_use_is_usable() {
     let ready = app::doctor_with(&ctx, &both(0)).unwrap();
     assert_eq!(
         (ready.agents.len(), ready.exit),
-        (7, 0),
+        (8, 0),
         "the default stages use Claude Code and Codex"
     );
     assert_eq!(
@@ -362,6 +362,7 @@ fn doctor_exits_zero_only_when_every_agent_the_stages_use_is_usable() {
         "Codex is signed out"
     );
     let gemini = FakeProbe::new(Os::Macos)
+        .env("GEMINI_API_KEY", "synthetic-key-placeholder")
         .program("gemini", "/bin/gemini")
         .run("/bin/gemini --version", Some(0), "0.9.0", "");
     let rows = probe(&session, req(&[AgentId::Gemini], true, false), &gemini);

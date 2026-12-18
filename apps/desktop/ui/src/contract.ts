@@ -109,7 +109,7 @@ export interface SettingsEdit {
 }
 
 /** An agent's config id (core `AgentId::as_str`), in core's display order. */
-export type AgentId = "claude" | "codex" | "gemini" | "copilot" | "opencode" | "antigravity" | "cursor";
+export type AgentId = "claude" | "codex" | "gemini" | "copilot" | "opencode" | "antigravity" | "cursor" | "grok";
 
 /** Present only on a project installation the backend proved was installed from a reviewed snapshot. */
 export interface ManagedSkillDto {
@@ -316,9 +316,11 @@ export type CapabilityCheckReason =
   | "not-installed"
   | "detection-failed"
   | "signed-in"
+  | "workspace-signed-in"
   | "signed-out"
   | "sign-in-failed"
   | "sign-in-unconfirmed"
+  | "sign-in-unverifiable"
   | "auth-method-configured"
   | "saved-connections"
   | "no-saved-connections"

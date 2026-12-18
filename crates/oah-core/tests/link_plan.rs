@@ -120,6 +120,12 @@ fn machine(id: AgentId) -> FakeProbe {
         ),
         AgentId::Antigravity => probe.program("agy", "/bin/agy"),
         AgentId::Cursor => probe.bundle("/Applications/Cursor.app"),
+        AgentId::Grok => probe.program("grok", "/bin/grok").run(
+            "/bin/grok --version",
+            Some(0),
+            "grok 1.0.112\n",
+            "",
+        ),
     }
 }
 
@@ -178,6 +184,7 @@ fn global_dirs(id: AgentId) -> SkillDirs {
             ".cursor/skills",
             &[".agents/skills", ".claude/skills", ".codex/skills"],
         ),
+        AgentId::Grok => dirs(&h, ".grok/skills", &[]),
     }
 }
 
@@ -200,6 +207,7 @@ fn project_dirs(id: AgentId) -> SkillDirs {
             ".cursor/skills",
             &[".agents/skills", ".claude/skills", ".codex/skills"],
         ),
+        AgentId::Grok => dirs(&r, ".grok/skills", &[]),
     }
 }
 

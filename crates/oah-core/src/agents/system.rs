@@ -5,12 +5,14 @@
 
 use super::capability::Os;
 use super::probe::{Probe, Resolution, Resolved, RunError, RunOutput};
+use crate::fsx::open_regular;
 use crate::paths::Env;
 use crate::proc::resolve::{Rule, resolve, resolve_in};
 use crate::proc::tree::{TreeError, TreeRun, run_tree_quiet};
 use crate::proc::{self, ProcError};
 use crate::tasks::CancelToken;
 use std::ffi::{OsStr, OsString};
+use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
 
@@ -167,6 +169,22 @@ impl Probe for SystemProbe<'_> {
     fn exists(&self, path: &Path) -> bool {
         path.exists()
     }
+
+    fn read_file(&self, path: &Path) -> Option<String> {
+        let (file, metadata) = open_regular(path).ok()?;
+        if metadata.len() > OUTPUT_LIMIT as u64 {
+            return None;
+        }
+        let mut contents = String::new();
+        (&file)
+            .take(OUTPUT_LIMIT as u64 + 1)
+            .read_to_string(&mut contents)
+            .ok()?;
+        if contents.len() > OUTPUT_LIMIT {
+            return None;
+        }
+        Some(contents)
+    }
 }
 
 /// A probe whose lookup of one agent's command name returns the project's configured command instead. A first
@@ -226,6 +244,10 @@ impl Probe for Configured<'_> {
 
     fn exists(&self, path: &Path) -> bool {
         self.inner.exists(path)
+    }
+
+    fn read_file(&self, path: &Path) -> Option<String> {
+        self.inner.read_file(path)
     }
 }
 
