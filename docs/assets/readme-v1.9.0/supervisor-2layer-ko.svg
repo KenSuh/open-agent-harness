@@ -1,0 +1,158 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 1080 704" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="supervisor-2layer-ko-title supervisor-2layer-ko-desc" id="supervisor-2layer-ko-root">
+<title id="supervisor-2layer-ko-title">OAH v1.9.0 2계층 자동 Supervisor 및 자유로운 Root 에이전트</title>
+<desc id="supervisor-2layer-ko-desc">1계층 Root 브레인에서는 로그인된 어떤 코딩 에이전트(Claude, Codex, Antigravity, Gemini, Cursor, Copilot, OpenCode, Grok 또는 커스텀)든 선택해 단일 에이전트 폴백이나 멀티 에이전트 라우팅으로 실행할 수 있습니다. 1계층과 2계층은 두 경로로 연결됩니다. 경로 A는 Orca, tmux, VS Code, Cursor, 단독 터미널에서 자동 동작하는 CLI·훅(oah start, oah checkin, oah finish)이고, 경로 B는 6개 정본 도구와 실시간 알림을 제공하는 MCP 직접 제어(oah mcp serve)입니다. 2계층 내장 Pure Rust Supervisor 데몬은 토큰 비용 0으로 자동 시작하며 규칙, 스킬, 선택 MCP, effort high 상한, 리스 범위, 원출력 증거 규율을 주입하고 이벤트 기반 워치독을 실행합니다.</desc>
+<defs>
+  <style>
+    #supervisor-2layer-ko-root { font-family: "Geist", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", system-ui, sans-serif; color: #1E293B; }
+    #supervisor-2layer-ko-root text { font-family: "Geist", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", system-ui, sans-serif; fill: #1E293B; }
+    #supervisor-2layer-ko-root .eyebrow { font-family: "Geist Mono", ui-monospace, "SFMono-Regular", Consolas, monospace; font-size: 10px; font-weight: 600; letter-spacing: .10em; fill: #64748B; }
+    #supervisor-2layer-ko-root .title { font-family: "Instrument Serif", "Noto Serif KR", "AppleMyungjo", "Batang", serif; font-size: 28px; font-weight: 400; fill: #1E293B; }
+    #supervisor-2layer-ko-root .subtitle { font-size: 13px; font-weight: 400; fill: #475569; }
+    #supervisor-2layer-ko-root .badge { font-family: "Geist Mono", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", monospace; font-size: 10px; font-weight: 600; letter-spacing: .04em; fill: #9A4830; }
+    #supervisor-2layer-ko-root .badge-slate { font-family: "Geist Mono", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", monospace; font-size: 10px; font-weight: 600; letter-spacing: .04em; fill: #475569; }
+    #supervisor-2layer-ko-root .heading { font-size: 16px; font-weight: 600; fill: #1E293B; }
+    #supervisor-2layer-ko-root .card-title { font-size: 14px; font-weight: 600; fill: #1E293B; }
+    #supervisor-2layer-ko-root .body { font-size: 12px; font-weight: 400; fill: #475569; }
+    #supervisor-2layer-ko-root .mono { font-family: "Geist Mono", ui-monospace, "SFMono-Regular", Consolas, monospace; font-size: 11.5px; font-weight: 500; fill: #1E293B; }
+    #supervisor-2layer-ko-root .pill { font-family: "Geist Mono", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", monospace; font-size: 11px; font-weight: 500; fill: #1E293B; }
+    #supervisor-2layer-ko-root .footer { font-family: "Geist", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", system-ui, sans-serif; font-size: 11px; font-weight: 400; fill: #64748B; }
+  </style>
+  <pattern id="s2k-dots" width="22" height="22" patternUnits="userSpaceOnUse">
+    <circle cx="1" cy="1" r="0.9" fill="#1E293B" fill-opacity=".08"/>
+  </pattern>
+  <marker id="s2k-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+    <polygon points="0 0, 8 3, 0 6" fill="#64748B"/>
+  </marker>
+  <marker id="s2k-arrow-up" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto">
+    <polygon points="8 0, 0 3, 8 6" fill="#64748B"/>
+  </marker>
+  <marker id="s2k-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+    <polygon points="0 0, 8 3, 0 6" fill="#C86D51"/>
+  </marker>
+  <marker id="s2k-arrow-accent-up" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto">
+    <polygon points="8 0, 0 3, 8 6" fill="#C86D51"/>
+  </marker>
+</defs>
+
+<!-- Paper background -->
+<rect width="1080" height="704" fill="#F7F8FA"/>
+<rect width="1080" height="704" fill="url(#s2k-dots)"/>
+
+<!-- Header -->
+<text x="40" y="42" class="eyebrow">OAH / SUPERVISOR · V1.9.0</text>
+<text x="40" y="78" class="title">2계층 자동 Supervisor &amp; 어떤 에이전트든 Root</text>
+<text x="40" y="102" class="subtitle">로그인된 어떤 코딩 에이전트든 Root로 선택하세요. 내장 Rust 데몬이 토큰 비용 0으로 기계적 감독을 전담합니다.</text>
+
+<!-- LAYER 1: ROOT BRAIN -->
+<rect x="40" y="124" width="1000" height="160" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+<rect x="40" y="124" width="6" height="160" rx="3" fill="#475569"/>
+<rect x="64" y="140" width="198" height="22" rx="4" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1"/>
+<text x="163" y="155" class="badge-slate" text-anchor="middle">1계층 · ROOT 브레인 (LLM)</text>
+<text x="278" y="156" class="heading">로그인된 에이전트 아무거나 선택</text>
+<text x="1020" y="155" class="badge-slate" text-anchor="end">엔진 중립</text>
+
+<!-- Agent Pills Row -->
+<g>
+  <rect x="64" y="174" width="84" height="28" rx="14" fill="#FAFAF8" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="106" y="192" class="pill" text-anchor="middle">Claude</text>
+
+  <rect x="156" y="174" width="76" height="28" rx="14" fill="#FAFAF8" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="194" y="192" class="pill" text-anchor="middle">Codex</text>
+
+  <rect x="240" y="174" width="144" height="28" rx="14" fill="#FAFAF8" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="312" y="192" class="pill" text-anchor="middle">Antigravity (agy)</text>
+
+  <rect x="392" y="174" width="82" height="28" rx="14" fill="#FAFAF8" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="433" y="192" class="pill" text-anchor="middle">Gemini</text>
+
+  <rect x="482" y="174" width="82" height="28" rx="14" fill="#FAFAF8" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="523" y="192" class="pill" text-anchor="middle">Cursor</text>
+
+  <rect x="572" y="174" width="86" height="28" rx="14" fill="#FAFAF8" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="615" y="192" class="pill" text-anchor="middle">Copilot</text>
+
+  <rect x="666" y="174" width="98" height="28" rx="14" fill="#FAFAF8" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="715" y="192" class="pill" text-anchor="middle">OpenCode</text>
+
+  <rect x="772" y="174" width="68" height="28" rx="14" fill="#FAFAF8" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="806" y="192" class="pill" text-anchor="middle">Grok</text>
+
+  <rect x="848" y="174" width="172" height="28" rx="14" fill="#FAFAF8" stroke="#94A3B8" stroke-width="1" stroke-dasharray="4,3"/>
+  <text x="934" y="192" class="pill" text-anchor="middle">+ 커스텀 어댑터</text>
+</g>
+
+<!-- Layer 1 Modes -->
+<rect x="64" y="214" width="466" height="54" rx="6" fill="#F7F8FA" stroke="#CBD5E1" stroke-width="1"/>
+<text x="80" y="235" class="card-title">단일 에이전트 폴백</text>
+<text x="80" y="254" class="body">로그인된 1개 에이전트가 Root와 Worker를 겸임 — 다른 도구 종속 없음.</text>
+
+<rect x="546" y="214" width="474" height="54" rx="6" fill="#FDF2EE" stroke="#C86D51" stroke-width="1"/>
+<text x="562" y="235" class="card-title">멀티 에이전트 라우팅</text>
+<text x="562" y="254" class="body"><tspan class="mono">oah_worker_spawn(engine: "...")</tspan>로 구현·리뷰·수정 역할 분산.</text>
+
+<!-- Vertical connectors: Layer 1 <-> Paths -->
+<line x1="282" y1="286" x2="282" y2="314" stroke="#64748B" stroke-width="1.4" marker-start="url(#s2k-arrow-up)" marker-end="url(#s2k-arrow)"/>
+<line x1="798" y1="286" x2="798" y2="314" stroke="#C86D51" stroke-width="1.4" marker-start="url(#s2k-arrow-accent-up)" marker-end="url(#s2k-arrow-accent)"/>
+
+<!-- 2 CONNECTION PATHS -->
+<rect x="40" y="316" width="484" height="78" rx="8" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2"/>
+<rect x="56" y="328" width="164" height="20" rx="4" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1"/>
+<text x="138" y="342" class="badge-slate" text-anchor="middle">경로 A · CLI·훅 자동 연결</text>
+<text x="232" y="342" class="mono">oah start · oah checkin · oah finish</text>
+<text x="56" y="366" class="body">Orca, tmux, VS Code, Cursor, 단독 터미널에서 별도 설정 없이 자동 연결.</text>
+<text x="56" y="382" class="body">MCP 등록 없이도 CLI 명령과 훅이 실행 상태를 자동으로 동기화합니다.</text>
+
+<rect x="556" y="316" width="484" height="78" rx="8" fill="#FDF2EE" stroke="#C86D51" stroke-width="1.2"/>
+<rect x="572" y="328" width="164" height="20" rx="4" fill="#FFFFFF" stroke="#C86D51" stroke-width="1"/>
+<text x="654" y="342" class="badge" text-anchor="middle">경로 B · MCP 직접 제어</text>
+<text x="748" y="342" class="mono">oah mcp serve (stdio)</text>
+<text x="572" y="366" class="body">6개 정본 도구(spawn, status, watch, lease, rules, evidence) + 실시간 알림.</text>
+<text x="572" y="382" class="body">원샷 설정 프롬프트나 OAH 데스크톱으로 한 번에 등록합니다.</text>
+
+<!-- Vertical connectors: Paths <-> Layer 2 -->
+<line x1="282" y1="396" x2="282" y2="424" stroke="#64748B" stroke-width="1.4" marker-start="url(#s2k-arrow-up)" marker-end="url(#s2k-arrow)"/>
+<line x1="798" y1="396" x2="798" y2="424" stroke="#C86D51" stroke-width="1.4" marker-start="url(#s2k-arrow-accent-up)" marker-end="url(#s2k-arrow-accent)"/>
+
+<!-- LAYER 2: BUILT-IN RUST SUPERVISOR DAEMON -->
+<rect x="40" y="426" width="1000" height="226" rx="10" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.4"/>
+<rect x="40" y="426" width="6" height="226" rx="3" fill="#C86D51"/>
+
+<rect x="64" y="444" width="256" height="22" rx="4" fill="#FDF2EE" stroke="#C86D51" stroke-width="1"/>
+<text x="192" y="459" class="badge" text-anchor="middle">2계층 · 내장 RUST SUPERVISOR 데몬</text>
+<text x="336" y="460" class="heading">데스크톱 또는 CLI 실행 시 자동 시작</text>
+<rect x="786" y="444" width="234" height="22" rx="4" fill="#FDF2EE" stroke="#C86D51" stroke-width="1"/>
+<text x="903" y="459" class="badge" text-anchor="middle">토큰 비용 0 · 100% PURE RUST</text>
+
+<!-- 3 Pillars inside Layer 2 -->
+<!-- Col 1: Auto-Injection -->
+<rect x="64" y="482" width="308" height="150" rx="8" fill="#FAFAF8" stroke="#CBD5E1" stroke-width="1"/>
+<text x="80" y="505" class="badge-slate">01 · 규칙·스킬 자동 주입</text>
+<text x="80" y="527" class="card-title">규칙·도구 누락 방지</text>
+<text x="80" y="551" class="body">• 프로젝트 규칙 &amp; SHA-256 고정 번들</text>
+<text x="80" y="571" class="body">• 작업별 SKILL.md 스킬 자동 전달</text>
+<text x="80" y="591" class="body">• 선택 MCP: context-mode (옵션 A,</text>
+<text x="88" y="609" class="body">PreToolUse OFF), Aside, 위키·영향 지도</text>
+
+<!-- Col 2: Deterministic Guardrails -->
+<rect x="388" y="482" width="308" height="150" rx="8" fill="#FAFAF8" stroke="#CBD5E1" stroke-width="1"/>
+<text x="404" y="505" class="badge-slate">02 · 결정적 가드레일</text>
+<text x="404" y="527" class="card-title">기계적 규율 집행</text>
+<text x="404" y="551" class="body">• 자동 추론 강도 상한: <tspan class="mono">effort &lt;= high</tspan></text>
+<text x="404" y="571" class="body">• 경로 예약 리스 범위 자동 검증</text>
+<text x="404" y="591" class="body">• 원출력 증거 기반 게이트 규율</text>
+<text x="404" y="611" class="body">• 원자적 상태 저장 &amp; JSONL 이벤트 로그</text>
+
+<!-- Col 3: Event-Driven Watchdog -->
+<rect x="712" y="482" width="308" height="150" rx="8" fill="#FDF2EE" stroke="#C86D51" stroke-width="1"/>
+<text x="728" y="505" class="badge">03 · 이벤트 기반 워치독</text>
+<text x="728" y="527" class="card-title">폴링 없는 실시간 알림</text>
+<text x="728" y="551" class="body">• OS / Tokio 이벤트 (폴링 폭주 없음)</text>
+<text x="728" y="571" class="body">• 멈춤·오류 종료·리스 만료 즉시 감지</text>
+<text x="728" y="591" class="body">• Root 세션과 OAH 데스크톱에 실시간</text>
+<text x="736" y="609" class="body">알림 푸시 및 유휴 시 자동 종료</text>
+
+<!-- Footer -->
+<line x1="40" y1="670" x2="1040" y2="670" stroke="#CBD5E1" stroke-width="1"/>
+<text x="40" y="690" class="footer">로컬 동일 사용자 IPC 전용 (macOS/Linux UDS · Windows 소유자 DACL 파이프) · --no-supervisor로 언제든 비활성화 가능</text>
+</svg>
