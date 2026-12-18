@@ -1,5 +1,6 @@
 use super::{
-    BAD_DATA, Entries, Entry, Problem, Provider, Read, catalogs, github_origin, part, text,
+    BAD_DATA, Entries, Entry, MetaIdentity, Problem, Provider, Read, catalogs, github_origin, part,
+    text,
 };
 use crate::config::AgentId;
 use crate::dto::PluginAction;
@@ -114,6 +115,7 @@ pub(super) fn repository(
 }
 
 fn gemini(provider: &Provider<'_>) -> Result<Vec<Entry>, Problem> {
+    let gemini_root = provider.config_root("GEMINI_CLI_HOME", &[]).join(".gemini");
     let records: Vec<Extension> = provider.json_output(
         &["extensions", "list", "--output-format", "json"],
         Duration::from_secs(10),
@@ -132,6 +134,13 @@ fn gemini(provider: &Provider<'_>) -> Result<Vec<Entry>, Problem> {
                 .as_deref()
                 .and_then(|value| text(value, 120));
             entry.row.scope = Some("user".to_owned());
+            entry.meta_identity = Some(MetaIdentity {
+                scope: entry.row.scope.clone(),
+                install_root: gemini_root.clone(),
+                project_id: None,
+                stable_id: entry.target.clone(),
+                usage_observable: false,
+            });
             entry
                 .row
                 .actions
@@ -164,6 +173,7 @@ fn gemini(provider: &Provider<'_>) -> Result<Vec<Entry>, Problem> {
 }
 
 fn antigravity(provider: &Provider<'_>) -> Result<Vec<Entry>, Problem> {
+    let agy_root = provider.config_root("", &[".gemini", "antigravity"]);
     let records: Vec<AntigravityPlugin> = provider.json(&["plugin", "list", "--json"])?;
     records
         .into_iter()
@@ -175,6 +185,13 @@ fn antigravity(provider: &Provider<'_>) -> Result<Vec<Entry>, Problem> {
             entry.row.version = plugin.version.as_deref().and_then(|value| text(value, 120));
             entry.row.enabled = Some(plugin.enabled);
             entry.row.scope = Some("user".to_owned());
+            entry.meta_identity = Some(MetaIdentity {
+                scope: entry.row.scope.clone(),
+                install_root: agy_root.clone(),
+                project_id: None,
+                stable_id: entry.target.clone(),
+                usage_observable: false,
+            });
             entry.row.source = plugin
                 .source
                 .as_deref()
@@ -194,6 +211,7 @@ fn copilot(
     provider: &Provider<'_>,
     verified_default: Option<GitHubRepositoryName<'_>>,
 ) -> Result<Vec<Entry>, Problem> {
+    let copilot_root = provider.config_root("COPILOT_HOME", &[".copilot"]);
     let records: Vec<CopilotPlugin> = provider.json(&["plugin", "list", "--json"])?;
     let mut seen = HashSet::new();
     records
@@ -239,6 +257,13 @@ fn copilot(
                 entry.row.scope = Some("built-in".to_owned());
                 entry.row.source = Some("GitHub Copilot CLI".to_owned());
             }
+            entry.meta_identity = Some(MetaIdentity {
+                scope: entry.row.scope.clone(),
+                install_root: copilot_root.clone(),
+                project_id: None,
+                stable_id: entry.target.clone(),
+                usage_observable: false,
+            });
             Ok(entry)
         })
         .collect()

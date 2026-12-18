@@ -194,7 +194,7 @@ export function filterAndSortItems<T>(
       return labelFiltered;
     case "most-used":
       return [...labelFiltered].sort((a, b) => {
-        const diff = (getUsage(b)?.count ?? 0) - (getUsage(a)?.count ?? 0);
+        const diff = (getUsage(b)?.count ?? -1) - (getUsage(a)?.count ?? -1);
         if (diff !== 0) return diff;
         const timeDiff = usageTimestampMs(getUsage(b)) - usageTimestampMs(getUsage(a));
         if (timeDiff !== 0) return timeDiff;
@@ -337,18 +337,26 @@ export function UsageTelemetryStrip({
       data-usage-count={available ? count : undefined}
       data-telemetry={available ? "available" : "unavailable"}
     >
-      <div
-        className="dk-usage-bar"
-        role="meter"
-        aria-label={t("Usage")}
-        aria-describedby={nameId}
-        aria-valuemin={0}
-        aria-valuemax={denom}
-        aria-valuenow={count}
+      {available ? (
+        <div
+          className="dk-usage-bar"
+          role="meter"
+          aria-label={t("Usage")}
+          aria-describedby={nameId}
+          aria-valuemin={0}
+          aria-valuemax={denom}
+          aria-valuenow={count}
+        >
+          <span className="dk-usage-fill" style={{ width: `${pct}%` }} />
+        </div>
+      ) : (
+        <span className="dk-usage-unavailable" aria-hidden="true" />
+      )}
+      <span
+        className="dk-count-badge"
+        data-unused={available && count === 0 ? "true" : undefined}
+        data-unavailable={!available ? "true" : undefined}
       >
-        <span className="dk-usage-fill" style={{ width: `${pct}%` }} />
-      </div>
-      <span className="dk-count-badge" data-unused={available && count === 0 ? "true" : undefined}>
         {countText}
       </span>
       <span className="dk-last-used" title={available ? (usage.last_used_at ?? undefined) : undefined}>

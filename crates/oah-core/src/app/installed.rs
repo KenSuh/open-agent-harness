@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 
 type SkillLocation = (&'static str, AgentId, &'static [AgentId]);
 
-const PROJECT_LOCATIONS: &[SkillLocation] = &[
+pub(super) const PROJECT_LOCATIONS: &[SkillLocation] = &[
     (".claude", Claude, &[Opencode, Copilot, Cursor]),
     (
         ".agents",
@@ -37,7 +37,7 @@ const PROJECT_LOCATIONS: &[SkillLocation] = &[
 ];
 
 const DEFAULT_OPENCODE_CONFIG: &str = ".config/opencode";
-const USER_LOCATIONS: &[SkillLocation] = &[
+pub(super) const USER_LOCATIONS: &[SkillLocation] = &[
     (".claude", Claude, &[Opencode, Cursor]),
     (".agents", Codex, &[Opencode, Gemini, Copilot, Cursor]),
     (".codex", Codex, &[Cursor]),
@@ -50,7 +50,7 @@ const USER_LOCATIONS: &[SkillLocation] = &[
     (".cursor", Cursor, &[]),
 ];
 
-fn config_dir(env: &Env, home: &Path, relative: &str) -> PathBuf {
+pub(super) fn config_dir(env: &Env, home: &Path, relative: &str) -> PathBuf {
     if relative == DEFAULT_OPENCODE_CONFIG
         && let Some(xdg) = env
             .var("XDG_CONFIG_HOME")
@@ -102,6 +102,10 @@ pub fn skills_installed(ctx: &Ctx<'_>, _req: Empty) -> Result<Vec<InstalledSkill
         .collect())
 }
 
+fn skill_usage_observable(engine: AgentId) -> bool {
+    matches!(engine, Claude | Codex)
+}
+
 /// Lists local project and user skills enriched with 1-line role summaries, custom color labels,
 /// and local invocation telemetry from `$OAH_HOME/skill-plugin-meta.json`.
 pub fn skills_installed_enriched(
@@ -122,10 +126,16 @@ pub fn skills_installed_enriched(
                 &item.folder,
             );
             let summary = extract_skill_summary(&item.folder, &item.dto.name);
+            let observable = skill_usage_observable(item.dto.engine.0);
             let (labels, usage) = match &meta {
                 Some(table) => {
                     let (labels, usage) = table.get(&meta_key).cloned().unwrap_or_default();
-                    (labels, Some(usage))
+                    let usage = if observable || usage.count > 0 {
+                        Some(usage)
+                    } else {
+                        None
+                    };
+                    (labels, usage)
                 }
                 None => (Vec::new(), None),
             };

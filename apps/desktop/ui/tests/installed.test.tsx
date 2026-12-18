@@ -467,8 +467,17 @@ it("keeps draft text when label save fails, surfaces the 8-label limit, and dist
   await mount(<App transport={transport} />);
   await click(button("Skill Management"));
 
-  // Unavailable telemetry is distinct from 0 calls and excluded from Unused (0)
+  // Unavailable telemetry is distinct from 0 calls, exposes NO zero-valued meter, and is excluded from Unused (0)
+  const roTelemetry = document.querySelector('[data-skill="readonly-skill"] .dk-telemetry');
+  expect(roTelemetry?.getAttribute("data-telemetry")).toBe("unavailable");
+  expect(roTelemetry?.querySelector('[role="meter"]')).toBeNull();
+  expect(roTelemetry?.querySelector("[aria-valuenow]")).toBeNull();
+  expect(roTelemetry?.querySelector(".dk-usage-unavailable")).not.toBeNull();
   expect(document.querySelector('[data-skill="readonly-skill"] .dk-count-badge')?.textContent).toBe("Usage unavailable");
+
+  const fullTelemetry = document.querySelector('[data-skill="full-labels-skill"] .dk-telemetry');
+  expect(fullTelemetry?.getAttribute("data-telemetry")).toBe("available");
+  expect(fullTelemetry?.querySelector('[role="meter"]')?.getAttribute("aria-valuenow")).toBe("0");
   expect(document.querySelector('[data-skill="full-labels-skill"] .dk-count-badge')?.textContent).toBe("0 calls");
   await click(document.querySelector<HTMLButtonElement>('[data-usage-filter="unused"]')!);
   expect([...document.querySelectorAll<HTMLElement>(".installed-list > li")].map((el) => el.dataset.skill)).toEqual([

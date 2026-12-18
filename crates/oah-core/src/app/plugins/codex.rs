@@ -1,6 +1,6 @@
 use super::{
-    BAD_DATA, Entries, Entry, Problem, Provider, Read, github_origin, part, provider::TIMEOUT,
-    qualified, text,
+    BAD_DATA, Entries, Entry, MetaIdentity, Problem, Provider, Read, github_origin, part,
+    provider::TIMEOUT, qualified, text,
 };
 use crate::dto::PluginAction;
 use crate::net::trending::GitHubRepositoryName;
@@ -214,6 +214,7 @@ fn rows(
 ) -> Result<Vec<Entry>, Problem> {
     let mut rows: Vec<Entry> = Vec::new();
     let mut first_by_id: HashMap<String, usize> = HashMap::new();
+    let codex_root = provider.config_root("CODEX_HOME", &[".codex"]);
     for plugin in plugins {
         let (_, market) = qualified(&plugin.plugin_id).ok_or(BAD_DATA)?;
         if market != plugin.marketplace_name || plugin.installed != (view == Read::Installed) {
@@ -246,6 +247,15 @@ fn rows(
         entry.row.scope = Some("user".to_owned());
         if plugin.installed {
             entry.row.enabled = Some(plugin.enabled);
+        }
+        if view == Read::Installed {
+            entry.meta_identity = Some(MetaIdentity {
+                scope: entry.row.scope.clone(),
+                install_root: codex_root.clone(),
+                project_id: None,
+                stable_id: entry.target.clone(),
+                usage_observable: true,
+            });
         }
         if plugin.install_policy == "AVAILABLE" {
             entry.row.actions.push(match view {

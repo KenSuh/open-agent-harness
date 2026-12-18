@@ -20,6 +20,7 @@ use crate::net::trending::GitHubRepositoryName;
 use provider::Provider;
 use std::collections::HashSet;
 use std::hash::BuildHasher;
+use std::path::PathBuf;
 
 const RESULT_LIMIT: usize = 100;
 
@@ -76,6 +77,17 @@ impl Entries {
     }
 }
 
+/// Stable provider-specific identity used to derive persistent opaque `meta_key` values and
+/// distinguish providers whose runtime usage OAH can observe from passive declarations.
+#[derive(Debug, Clone)]
+struct MetaIdentity {
+    scope: Option<String>,
+    install_root: PathBuf,
+    project_id: Option<String>,
+    stable_id: String,
+    usage_observable: bool,
+}
+
 #[derive(Debug)]
 struct Entry {
     row: PluginDto,
@@ -83,6 +95,7 @@ struct Entry {
     receipt: u64,
     content_revision: Option<String>,
     repository: Option<String>,
+    meta_identity: Option<MetaIdentity>,
 }
 
 impl Entry {
@@ -92,6 +105,7 @@ impl Entry {
             receipt: 0,
             content_revision: None,
             repository: None,
+            meta_identity: None,
             row: PluginDto {
                 id,
                 name,
@@ -159,80 +173,75 @@ fn list(
     repository: Option<GitHubRepositoryName<'_>>,
 ) -> PluginListDto {
     let result = match (agent, view, repository) {
-        (AgentId::Cursor, Read::Catalog, None) => cursor::catalog(session).map(|e| (e, None)),
+        (AgentId::Cursor, Read::Catalog, None) => cursor::catalog(session),
         (AgentId::Cursor, Read::Catalog, Some(repo))
             if repo.as_str().eq_ignore_ascii_case(cursor::REPOSITORY) =>
         {
-            cursor::catalog(session).map(|e| (e, None))
+            cursor::catalog(session)
         }
         (AgentId::Cursor | AgentId::Antigravity | AgentId::Opencode, _, Some(_)) => {
             Err(Problem::Unsupported(repository_guidance(agent)))
         }
-        (_, _, Some(repo)) => provider::with_provider(session, agent, |provider| {
-            let project_context = provider.project_context();
-            provider
-                .read_repository(repo, view, None)
-                .map(|entries| (entries, project_context))
-        }),
-        (_, _, None) => provider::with_provider(session, agent, |provider| {
-            let project_context = provider.project_context();
-            provider
-                .read(view)
-                .map(|entries| (entries, project_context))
-        }),
+        (_, _, Some(repo)) => {
+            provider::with_provider(session, agent, |provider| provider.read_repository(repo, view, None))
+        }
+        (_, _, None) => provider::with_provider(session, agent, |provider| provider.read(view)),
     };
-    let (entries, project_context) = match result {
+    let entries = match result {
         Ok(value) => value,
         Err(problem) => return problem.list(),
     };
     let query = query.to_lowercase();
-    let plugins = entries
-        .rows
-        .into_iter()
-        .map(|entry| entry.row)
-        .filter(|row| {
-            repository.is_some()
-                || query.is_empty()
-                || [
-                    Some(row.name.as_str()),
-                    Some(row.id.as_str()),
-                    row.source.as_deref(),
-                    row.description.as_deref(),
-                ]
-                .into_iter()
-                .flatten()
-                .any(|text| text.to_lowercase().contains(&query))
-        });
-    let mut plugins: Vec<_> = match view {
-        Read::Installed => plugins.collect(),
-        Read::Catalog => plugins.take(RESULT_LIMIT).collect(),
+    let filtered_entries = entries.rows.into_iter().filter(|entry| {
+        let row = &entry.row;
+        repository.is_some()
+            || query.is_empty()
+            || [
+                Some(row.name.as_str()),
+                Some(row.id.as_str()),
+                row.source.as_deref(),
+                row.description.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|text| text.to_lowercase().contains(&query))
+    });
+    let mut filtered_entries: Vec<_> = match view {
+        Read::Installed => filtered_entries.collect(),
+        Read::Catalog => filtered_entries.take(RESULT_LIMIT).collect(),
     };
     if view == Read::Installed {
-        let home = crate::paths::user_home(session.env()).unwrap_or_default();
         let table = lookup_table(session.env());
-        for plugin in &mut plugins {
+        for entry in &mut filtered_entries {
+            let plugin = &mut entry.row;
             plugin.summary = Some(extract_plugin_summary(
                 plugin.description.as_deref(),
                 plugin.source.as_deref(),
                 &plugin.name,
             ));
-            let (install_root, project_id) = match (plugin.scope.as_deref(), project_context.as_ref()) {
-                (Some("project" | "local"), Some((id, root))) => (root.as_path(), Some(id.as_str())),
-                _ => (home.as_path(), None),
+            let Some(identity) = entry.meta_identity.as_ref() else {
+                plugin.meta_key = None;
+                plugin.labels = Vec::new();
+                plugin.usage = None;
+                continue;
             };
             let key = plugin_meta_key(
                 agent,
-                plugin.scope.as_deref(),
-                install_root,
-                project_id,
-                &plugin.id,
+                identity.scope.as_deref(),
+                &identity.install_root,
+                identity.project_id.as_deref(),
+                &identity.stable_id,
             );
             plugin.meta_key = Some(key.clone());
             match &table {
                 Some(table) => {
                     let (labels, usage) = table.get(&key).cloned().unwrap_or_default();
                     plugin.labels = labels;
-                    plugin.usage = Some(usage);
+                    plugin.usage = if identity.usage_observable || usage.count > 0 {
+                        Some(usage)
+                    } else {
+                        None
+                    };
                 }
                 None => {
                     plugin.labels = Vec::new();
@@ -241,6 +250,7 @@ fn list(
             }
         }
     }
+    let plugins: Vec<_> = filtered_entries.into_iter().map(|entry| entry.row).collect();
     let notice = if repository.is_some() && plugins.is_empty() {
         Some(repository_guidance(agent))
     } else {

@@ -120,6 +120,18 @@ pub enum SkillSelector {
     Path(PathBuf),
 }
 
+/// Owning plugin identity carried internally when a skill root comes from an enabled plugin,
+/// so execution observers can attribute plugin invocations to the exact persistent `plugin_meta_key`
+/// without exposing internal paths in serialized selection records.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginObservation {
+    pub agent: crate::config::AgentId,
+    pub scope: String,
+    pub install_root: PathBuf,
+    pub project_id: Option<String>,
+    pub plugin_id: String,
+}
+
 /// One explicit directory containing immediate `<skill>/SKILL.md` children.
 #[derive(Clone, Debug, Default)]
 pub struct SkillRoot {
@@ -131,6 +143,8 @@ pub struct SkillRoot {
     pub only: Vec<String>,
     /// The last switch matching the qualified ID or resolved file path wins.
     pub switches: Vec<(SkillSelector, bool)>,
+    /// Internal owning plugin identity for enabled plugin roots.
+    pub plugin_observation: Option<PluginObservation>,
 }
 
 #[derive(Clone)]
@@ -143,6 +157,7 @@ pub struct InstalledSkill {
     pub origin: String,
     pub digest: String,
     pub text: String,
+    pub plugin_observation: Option<PluginObservation>,
 }
 
 #[derive(Default)]
@@ -358,6 +373,7 @@ fn read_skill(
         origin: root.origin.clone(),
         digest: sha256_hex(&data)[..16].to_owned(),
         text: text.to_owned(),
+        plugin_observation: root.plugin_observation.clone(),
     }))
 }
 

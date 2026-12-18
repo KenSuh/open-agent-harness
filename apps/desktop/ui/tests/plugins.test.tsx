@@ -534,6 +534,46 @@ describe("plugin screens follow the open project", () => {
     expect(row("idle@market")?.querySelector('[data-label="Retire"]')?.getAttribute("data-color")).toBe("amber");
   });
 
+  it("renders unavailable telemetry without a zero meter and excludes OpenCode declarations from Unused (0) (L3-C2)", async () => {
+    const t = withAgents();
+    const opencodeDecl: PluginDto = {
+      id: "configured-0123456789abcdef",
+      name: "profile-inline",
+      source: "OPENCODE_CONFIG_CONTENT",
+      version: null,
+      scope: "profile",
+      enabled: null,
+      description: null,
+      actions: [],
+      installation: "configured",
+      revision: null,
+      meta_key: "plugin:v1:opencode-stable",
+      summary: "Plugin from OPENCODE_CONFIG_CONTENT",
+      labels: [{ text: "Pinned", color: "emerald" }],
+      usage: null,
+    };
+    t.override.pluginsInstalled = async (req) => (req.agent === "opencode" ? ready([opencodeDecl]) : ready([]));
+    await mount(<App transport={t} initialPage="explore" />);
+    await click(button("Plugin Management"));
+    await click(document.querySelector<HTMLButtonElement>('.plugins .agent-picker [data-agent="opencode"]')!);
+
+    const item = row("configured-0123456789abcdef")!;
+    const telemetry = item.querySelector(".dk-telemetry")!;
+    expect(telemetry.getAttribute("data-telemetry")).toBe("unavailable");
+    expect(telemetry.querySelector('[role="meter"]')).toBeNull();
+    expect(telemetry.querySelector("[aria-valuenow]")).toBeNull();
+    expect(telemetry.querySelector(".dk-usage-unavailable")).not.toBeNull();
+    expect(item.querySelector(".dk-count-badge")?.textContent).toBe("Usage unavailable");
+    expect(item.querySelector(".dk-last-used")?.textContent).toBe("Telemetry unavailable");
+    expect(item.querySelector('[data-label="Pinned"]')).not.toBeNull();
+
+    // Unused (0) badge count must be 0 and filtering by Unused (0) must exclude unavailable OpenCode rows
+    const unusedBtn = document.querySelector<HTMLButtonElement>('.plugins [data-usage-filter="unused"]')!;
+    expect(unusedBtn.querySelector(".dk-seg-count")?.textContent).toBe("0");
+    await click(unusedBtn);
+    expect(document.querySelectorAll(".plugins .installed-list > li").length).toBe(0);
+  });
+
   it("uses opaque plugin meta_key and preserves saved labels across stale refreshes in both orderings (L3-C1, L3-C5, L3-C8)", async () => {
     const plugin: PluginDto = {
       ...ponytail,

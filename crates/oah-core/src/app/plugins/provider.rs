@@ -173,6 +173,25 @@ impl Provider<'_> {
         &self.location.directory
     }
 
+    /// Resolves the effective profile/config root for a provider, honoring an environment
+    /// variable override (resolved against `self.directory()` if relative) or falling back
+    /// to `<user_home>/<default_segments...>`.
+    pub(super) fn config_root(&self, env_var: &str, default_segments: &[&str]) -> PathBuf {
+        if !env_var.is_empty()
+            && let Some(value) = self.env().non_empty(env_var)
+        {
+            let path = PathBuf::from(value);
+            return if path.is_absolute() {
+                path
+            } else {
+                self.directory().join(path)
+            };
+        }
+        let mut path = user_home(self.env()).unwrap_or_default();
+        path.extend(default_segments);
+        path
+    }
+
     pub(super) fn verify_selection(&self) -> Result<(), Problem> {
         if !project_scope_applies(self.agent) {
             return Ok(());

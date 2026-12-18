@@ -534,6 +534,9 @@ pub fn select_file(
             ));
         };
         let (status, record) = select(state, need, review_ids, basis)?;
+        if status == SelectionStatus::Stored {
+            crate::app::skill_plugin_meta::record_selected_reviews(env, &project.root, review_ids);
+        }
         Ok((task.into(), status, record))
     })
 }

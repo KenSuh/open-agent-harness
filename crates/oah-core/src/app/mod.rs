@@ -26,7 +26,7 @@ mod review;
 mod settings;
 mod skill_apply;
 mod skill_discovery;
-mod skill_plugin_meta;
+pub(crate) mod skill_plugin_meta;
 mod starter_skills;
 pub mod sync;
 mod trending;
@@ -78,8 +78,8 @@ pub use skill_discovery::{CANDIDATE_LIMIT, DISCOVER_SKILLS, discover_skills, dis
 pub use skill_plugin_meta::{
     CustomLabelDto, EnrichedInstalledSkillDto, ItemMetaDto, ItemMetaKind, LABEL_PALETTE,
     RecordItemUsageReq, SetItemLabelsReq, SkillPluginMetaListDto, UsageStatsDto,
-    extract_plugin_summary, extract_skill_summary, plugin_meta_key, record_plugin_invocation,
-    record_skill_invocation, skill_meta_key, skill_plugin_meta_list,
+    extract_plugin_summary, extract_skill_summary, plugin_meta_key, record_observed_skill_path,
+    record_plugin_invocation, record_skill_invocation, skill_meta_key, skill_plugin_meta_list,
     skill_plugin_meta_record_usage, skill_plugin_meta_set_labels,
 };
 pub use starter_skills::{

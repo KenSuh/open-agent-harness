@@ -73,7 +73,18 @@ impl FileLock {
                     }
                 }
                 Ok(Attempt::Contended(last)) => {
-                    if Instant::now() >= deadline {
+                    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                        return Err(match last {
+                            Some(error) => FsxError::io(
+                                FsxErrorKind::Io,
+                                target,
+                                "cannot open the lock file",
+                                error,
+                            ),
+                            None => busy(),
+                        });
+                    };
+                    if remaining.is_zero() {
                         return Err(match last {
                             Some(error) => FsxError::io(
                                 FsxErrorKind::Io,
@@ -84,7 +95,7 @@ impl FileLock {
                             None => busy(),
                         });
                     }
-                    std::thread::sleep(options.poll);
+                    std::thread::sleep(options.poll.min(remaining));
                 }
                 Err(error) => {
                     return Err(FsxError::io(
@@ -268,5 +279,26 @@ mod tests {
     fn a_target_without_a_folder_is_refused() {
         let error = lock_path_of(Path::new("config.toml")).unwrap_err();
         assert_eq!(error.kind(), FsxErrorKind::Io);
+    }
+
+    #[test]
+    fn zero_wait_try_lock_fails_immediately_when_contended() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("meta.json");
+        let _held = FileLock::acquire(&target, LockOptions::default()).unwrap();
+        let opts = LockOptions {
+            wait: Duration::ZERO,
+            poll: Duration::ZERO,
+        };
+        for _ in 0..5 {
+            let start = Instant::now();
+            let err = FileLock::acquire(&target, opts).unwrap_err();
+            let elapsed = start.elapsed();
+            assert_eq!(err.kind(), FsxErrorKind::Busy);
+            assert!(
+                elapsed < Duration::from_millis(20),
+                "non-waiting try-lock exceeded 20ms budget: {elapsed:?}"
+            );
+        }
     }
 }

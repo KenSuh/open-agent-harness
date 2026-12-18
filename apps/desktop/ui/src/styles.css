@@ -4093,6 +4093,16 @@ button.dk-filter-pill[aria-pressed="true"]:hover:not(:disabled):not([aria-disabl
   transition: width 180ms var(--ease);
 }
 
+.dk-usage-unavailable {
+  display: inline-block;
+  width: 64px;
+  height: 5px;
+  border-radius: 999px;
+  border: 1px dashed var(--dk-hairline-strong);
+  background: transparent;
+  flex-shrink: 0;
+}
+
 .dk-count-badge {
   display: inline-flex;
   align-items: center;
@@ -4360,7 +4370,8 @@ button.dk-label-submit:hover:not(:disabled):not([aria-disabled="true"]) {
     outline: 2px solid Highlight;
   }
 
-  .dk-usage-bar {
+  .dk-usage-bar,
+  .dk-usage-unavailable {
     border: 1px solid CanvasText;
   }
 

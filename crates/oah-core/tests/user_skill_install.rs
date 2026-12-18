@@ -773,13 +773,31 @@ fn skill_install_and_update_keep_usage_at_zero_until_observed_execution() {
     let user_second =
         fixture.review_at_scope(&recorded(COMMIT_B, SKILL_B), Some(SkillScopeDto::User));
 
-    // Maintenance: install + update both a project skill and a user skill.
+    // Maintenance: install + update BOTH a project skill and a user skill.
     assert_eq!(
         fixture
             .apply_project(&project_id, Engine::Claude, &first)
             .unwrap()
             .status,
         Status::Installed
+    );
+    assert_eq!(
+        fixture
+            .ctx(|ctx| {
+                app::apply_project_skill(
+                    ctx,
+                    &ApplyProjectSkillReq {
+                        project: project_id.clone(),
+                        engine: Engine::Claude,
+                        review_id: second.record.id.clone(),
+                        expected_review_id: Some(first.record.id.clone()),
+                        acknowledge_warnings: false,
+                    },
+                )
+            })
+            .unwrap()
+            .status,
+        Status::Updated
     );
     assert_eq!(
         fixture
@@ -795,15 +813,34 @@ fn skill_install_and_update_keep_usage_at_zero_until_observed_execution() {
             .status,
         Status::Updated
     );
-    let _ = second;
 
-    // Installed-but-never-called items MUST stay at 0 (Unused) with no last_used_at.
+    // Also add an unobservable OpenCode skill in the project to verify covered-zero vs unavailable.
+    let passive_skill = project.join(".opencode/skills/passive");
+    fs::create_dir_all(&passive_skill).unwrap();
+    fs::write(
+        passive_skill.join("SKILL.md"),
+        "---\nname: passive\ndescription: Unobserved OpenCode skill.\n---\n",
+    )
+    .unwrap();
+
+    // Installed-but-never-called Claude/Codex items MUST stay at covered 0 (Unused), while
+    // unobservable OpenCode skills MUST report usage = None (unavailable).
     let rows = fixture
         .ctx(|ctx| app::skills_installed_enriched(ctx, Empty {}))
         .unwrap();
-    assert_eq!(rows.len(), 2);
-    for row in &rows {
-        let usage = row.usage.as_ref().expect("usage stats present");
+    assert_eq!(rows.len(), 3);
+    let proj_row = rows
+        .iter()
+        .find(|r| r.skill.scope == SkillScopeDto::Project && r.skill.name == "tidy")
+        .unwrap();
+    let user_row = rows
+        .iter()
+        .find(|r| r.skill.scope == SkillScopeDto::User && r.skill.name == "tidy")
+        .unwrap();
+    let passive_row = rows.iter().find(|r| r.skill.name == "passive").unwrap();
+    assert_ne!(proj_row.meta_key, user_row.meta_key);
+    for row in [proj_row, user_row] {
+        let usage = row.usage.as_ref().expect("observable skill usage present");
         assert_eq!(
             usage.count, 0,
             "maintenance install/update must not fabricate usage for {}",
@@ -811,30 +848,55 @@ fn skill_install_and_update_keep_usage_at_zero_until_observed_execution() {
         );
         assert!(usage.last_used_at.is_none());
     }
+    assert!(
+        passive_row.usage.is_none(),
+        "unobservable OpenCode skill must report unavailable usage, got {:?}",
+        passive_row.usage
+    );
 
-    // One observed execution increments only that installation to 1.
-    let target_key = rows[0].meta_key.clone();
-    let other_key = rows[1].meta_key.clone();
-    assert_ne!(target_key, other_key);
-    fixture
+    // Real production execution event via packet_render::stage_plans selects the project copy of
+    // `tidy` and increments ONLY that installation's usage count end-to-end.
+    let state = project.join(".git/oah");
+    fs::create_dir_all(&state).unwrap();
+    fs::write(
+        project.join(".oah/config.toml"),
+        "[stages]\ninitial = \"claude\"\n\n[skills]\ntelemetry = true\nrules = [{ skill = \"tidy\", kinds = [\"implementation\"], stages = [\"initial\"], reason = \"tidy check\" }]\n",
+    )
+    .unwrap();
+    let plan = fixture
         .ctx(|ctx| {
-            app::skill_plugin_meta_record_usage(
+            oah_core::packet_render::stage_plans(
                 ctx,
-                app::RecordItemUsageReq {
-                    key: target_key.clone(),
-                    kind: app::ItemMetaKind::Skill,
+                &project,
+                &state,
+                &["src/lib.rs"],
+                oah_core::packet_render::StagePlanOptions {
+                    kind: Some("implementation"),
+                    no_rerank: true,
+                    ..Default::default()
                 },
+                |_| {},
             )
         })
         .unwrap();
+    assert!(
+        plan.stages[0].skills.iter().any(|s| s.id == "tidy"),
+        "expected stage_plans to select tidy, got {:?}",
+        plan.stages[0].skills
+    );
 
     let after = fixture
         .ctx(|ctx| app::skills_installed_enriched(ctx, Empty {}))
         .unwrap();
-    let used = after.iter().find(|r| r.meta_key == target_key).unwrap();
-    let unused = after.iter().find(|r| r.meta_key == other_key).unwrap();
+    let used = after.iter().find(|r| r.meta_key == proj_row.meta_key).unwrap();
+    let unused = after.iter().find(|r| r.meta_key == user_row.meta_key).unwrap();
+    let passive_after = after
+        .iter()
+        .find(|r| r.meta_key == passive_row.meta_key)
+        .unwrap();
     assert_eq!(used.usage.as_ref().unwrap().count, 1);
     assert!(used.usage.as_ref().unwrap().last_used_at.is_some());
     assert_eq!(unused.usage.as_ref().unwrap().count, 0);
     assert!(unused.usage.as_ref().unwrap().last_used_at.is_none());
+    assert!(passive_after.usage.is_none());
 }

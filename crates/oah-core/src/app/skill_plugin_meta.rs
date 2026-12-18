@@ -27,8 +27,8 @@ const MAX_LABELS_PER_ITEM: usize = 8;
 const MAX_SUMMARY_CHARS: usize = 140;
 const MAX_SKILL_MD_BYTES: u64 = 32_768;
 const BEST_EFFORT_LOCK_OPTIONS: LockOptions = LockOptions {
-    wait: Duration::from_millis(20),
-    poll: Duration::from_millis(5),
+    wait: Duration::ZERO,
+    poll: Duration::ZERO,
 };
 
 /// Built-in DialKit preset color palette names for custom labels.
@@ -311,8 +311,8 @@ pub fn record_skill_invocation(
     );
 }
 
-/// Records an observed plugin execution (best-effort with a tightly bounded lock wait, never fails
-/// or stalls the caller).
+/// Records an observed plugin execution (best-effort with a single non-waiting lock attempt,
+/// never fails or stalls the caller).
 pub fn record_plugin_invocation(
     env: &Env,
     agent: AgentId,
@@ -331,6 +331,178 @@ pub fn record_plugin_invocation(
         SystemTime::now(),
         BEST_EFFORT_LOCK_OPTIONS,
     );
+}
+
+/// Records an observed invocation for a locally installed skill given its `SKILL.md` file or
+/// skill directory path, computing the exact `skill_meta_key` used by `skills_installed_enriched`.
+/// Skills outside recognized project/user skill folders (e.g., bundled kit cache) are ignored.
+pub fn record_observed_skill_path(env: &Env, project_root: Option<&Path>, skill_path: &Path) {
+    let skill_dir = if skill_path.file_name().and_then(|n| n.to_str()) == Some("SKILL.md") {
+        let Some(parent) = skill_path.parent() else {
+            return;
+        };
+        parent
+    } else {
+        skill_path
+    };
+    let canon_dir = canonical_or_self(skill_dir);
+    let Some(parent_skills_dir) = canon_dir.parent() else {
+        return;
+    };
+
+    if let Some(root) = project_root {
+        let root_canon = canonical_or_self(root);
+        let project_id = paths::folder_id(&root_canon);
+        for &(relative, engine, _) in super::installed::PROJECT_LOCATIONS {
+            let expected_skills =
+                canonical_or_self(&super::installed::config_dir(env, &root_canon, relative).join("skills"));
+            if parent_skills_dir == expected_skills {
+                record_skill_invocation(
+                    env,
+                    SkillScopeDto::Project,
+                    engine,
+                    &root_canon,
+                    Some(&project_id),
+                    &canon_dir,
+                );
+                return;
+            }
+        }
+    }
+
+    if let Ok(home) = paths::user_home(env) {
+        let home_canon = canonical_or_self(&home);
+        for &(relative, engine, _) in super::installed::USER_LOCATIONS {
+            let expected_skills =
+                canonical_or_self(&super::installed::config_dir(env, &home_canon, relative).join("skills"));
+            if parent_skills_dir == expected_skills {
+                record_skill_invocation(
+                    env,
+                    SkillScopeDto::User,
+                    engine,
+                    &home_canon,
+                    None,
+                    &canon_dir,
+                );
+                return;
+            }
+        }
+    }
+}
+
+/// Records observed skill and enabled-plugin invocations from a production `skills::selection`
+/// pass (e.g., `packet_render::stage_plans` or `native_offer::prepare`).
+pub(crate) fn record_selection_observations(
+    env: &Env,
+    project_root: Option<&Path>,
+    selection: &crate::skills::selection::Selection,
+) {
+    let mut seen_plugins = HashSet::new();
+    for skill in &selection.skills {
+        if let Some(obs) = &skill.plugin_observation {
+            let key = plugin_meta_key(
+                obs.agent,
+                Some(&obs.scope),
+                &obs.install_root,
+                obs.project_id.as_deref(),
+                &obs.plugin_id,
+            );
+            if seen_plugins.insert(key) {
+                record_plugin_invocation(
+                    env,
+                    obs.agent,
+                    Some(&obs.scope),
+                    &obs.install_root,
+                    obs.project_id.as_deref(),
+                    &obs.plugin_id,
+                );
+            }
+        } else {
+            record_observed_skill_path(env, project_root, &skill.path);
+        }
+    }
+}
+
+/// Records observed skill invocations when `oah skills select` binds reviewed skills to a task
+/// need and those review IDs match locally installed managed skill copies.
+pub(crate) fn record_selected_reviews(env: &Env, project_root: &Path, review_ids: &[String]) {
+    use crate::fsx::skill_publish::{Engine, ProjectRoot, SkillLeaf, UserRoot};
+
+    if review_ids.is_empty() {
+        return;
+    }
+    let targets: HashSet<&str> = review_ids.iter().map(String::as_str).collect();
+    let root_canon = canonical_or_self(project_root);
+    let project_id = paths::folder_id(&root_canon);
+    let home_canon = paths::user_home(env).ok().map(|h| canonical_or_self(&h));
+
+    if let Some(home_ref) = home_canon.as_deref()
+        && let Ok(project_pin) = ProjectRoot::open(&root_canon, home_ref)
+    {
+        for (relative, publish_engine, agent) in [
+            (".claude", Engine::Claude, AgentId::Claude),
+            (".agents", Engine::Codex, AgentId::Codex),
+        ] {
+            let skills_dir = root_canon.join(relative).join("skills");
+            let Ok(entries) = fs::read_dir(&skills_dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                let Ok(leaf) = SkillLeaf::new(&name) else {
+                    continue;
+                };
+                if let Ok(Some(installed)) = project_pin.installed(publish_engine, &leaf)
+                    && targets.contains(installed.binding.review_id.as_str())
+                {
+                    record_skill_invocation(
+                        env,
+                        SkillScopeDto::Project,
+                        agent,
+                        &root_canon,
+                        Some(&project_id),
+                        &skills_dir.join(&name),
+                    );
+                }
+            }
+        }
+    }
+
+    if let Some(home_canon) = home_canon
+        && let Ok(user_pin) = UserRoot::open(&home_canon)
+    {
+        for (relative, publish_engine, agent) in [
+            (".claude", Engine::Claude, AgentId::Claude),
+            (".agents", Engine::Codex, AgentId::Codex),
+        ] {
+            let skills_dir = home_canon.join(relative).join("skills");
+            let Ok(entries) = fs::read_dir(&skills_dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                let Ok(leaf) = SkillLeaf::new(&name) else {
+                    continue;
+                };
+                if let Ok(Some(installed)) = user_pin.installed(publish_engine, &leaf)
+                    && targets.contains(installed.binding.review_id.as_str())
+                {
+                    record_skill_invocation(
+                        env,
+                        SkillScopeDto::User,
+                        agent,
+                        &home_canon,
+                        None,
+                        &skills_dir.join(&name),
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// Loads persisted metadata for read-only inventory enrichment (never fails inventory reads).
@@ -434,7 +606,9 @@ fn with_locked_doc<T>(
     mutate: impl FnOnce(&mut MetaDocument) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let path = meta_path(env)?;
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path.parent()
+        && !parent.is_dir()
+    {
         fs::create_dir_all(parent).map_err(|error| {
             FsxError::io(FsxErrorKind::Io, parent, "cannot create OAH_HOME", error)
         })?;
@@ -1189,34 +1363,50 @@ mod tests {
         let held = FileLock::acquire(&path, LockOptions::default()).unwrap();
 
         let skill_dir = dir.path().join(".agents/skills/fast");
-        let start = std::time::Instant::now();
-        record_skill_invocation(
-            &env,
-            SkillScopeDto::User,
-            AgentId::Codex,
-            dir.path(),
-            None,
-            &skill_dir,
-        );
-        record_plugin_invocation(
-            &env,
-            AgentId::Codex,
-            Some("user"),
-            dir.path(),
-            None,
-            "fast@market",
-        );
-        let elapsed = start.elapsed();
-        assert!(
-            elapsed < Duration::from_millis(500),
-            "best-effort telemetry stalled for {elapsed:?} while lock was held"
-        );
-        drop(held);
+        let total_start = std::time::Instant::now();
+        for _ in 0..5 {
+            let s0 = std::time::Instant::now();
+            record_skill_invocation(
+                &env,
+                SkillScopeDto::User,
+                AgentId::Codex,
+                dir.path(),
+                None,
+                &skill_dir,
+            );
+            let d_skill = s0.elapsed();
+            assert!(
+                d_skill < Duration::from_millis(20),
+                "contended skill telemetry exceeded 20ms budget: {d_skill:?}"
+            );
 
-        // Explicit label save still succeeds cleanly once the lock is released.
+            let p0 = std::time::Instant::now();
+            record_plugin_invocation(
+                &env,
+                AgentId::Codex,
+                Some("user"),
+                dir.path(),
+                None,
+                "fast@market",
+            );
+            let d_plugin = p0.elapsed();
+            assert!(
+                d_plugin < Duration::from_millis(20),
+                "contended plugin telemetry exceeded 20ms budget: {d_plugin:?}"
+            );
+        }
+        let total_elapsed = total_start.elapsed();
+        assert!(
+            total_elapsed < Duration::from_millis(100),
+            "10 non-waiting best-effort telemetry calls stalled for {total_elapsed:?} under a held lock"
+        );
+        assert!(
+            !path.exists(),
+            "contended best-effort telemetry must not write while another writer holds the lock"
+        );
+
+        // Explicit user label save MUST keep the normal serialized writer lock (blocks until release).
         let session = Session::new(env);
-        let cancel = CancelToken::new();
-        let ctx = session.ctx(&cancel, &NoProgress);
         let key = skill_meta_key(
             SkillScopeDto::User,
             AgentId::Codex,
@@ -1224,19 +1414,35 @@ mod tests {
             None,
             &skill_dir,
         );
-        let saved = skill_plugin_meta_set_labels(
-            &ctx,
-            SetItemLabelsReq {
-                key,
-                kind: ItemMetaKind::Skill,
-                labels: vec![CustomLabelDto {
-                    text: "Ready".into(),
-                    color: "emerald".into(),
-                }],
-            },
-        )
-        .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            let cancel = CancelToken::new();
+            let ctx = session.ctx(&cancel, &NoProgress);
+            tx.send(()).unwrap();
+            skill_plugin_meta_set_labels(
+                &ctx,
+                SetItemLabelsReq {
+                    key,
+                    kind: ItemMetaKind::Skill,
+                    labels: vec![CustomLabelDto {
+                        text: "Ready".into(),
+                        color: "emerald".into(),
+                    }],
+                },
+            )
+            .unwrap()
+        });
+        rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(
+            !writer.is_finished(),
+            "explicit label save must wait on the writer lock instead of dropping writes"
+        );
+        drop(held);
+
+        let saved = writer.join().unwrap();
         assert_eq!(saved.labels.len(), 1);
+        assert_eq!(saved.labels[0].text, "Ready");
     }
 
     #[test]
