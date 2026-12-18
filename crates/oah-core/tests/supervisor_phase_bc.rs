@@ -516,6 +516,14 @@ async fn supervisor_mcp_conformance_all_six_tools_async_notifications_oversize_a
             "[supervisor.engines.grok]\ncommand = \"grok\"\nspawn_args = [\"--non-interactive\", \"--prompt-stdin\"]\neffort_flag = \"--effort\"\n",
         )
         .unwrap();
+        let _ = Command::new("git")
+            .current_dir(&repo)
+            .args(["add", ".oah/config.toml"])
+            .status();
+        let _ = Command::new("git")
+            .current_dir(&repo)
+            .args(["commit", "-m", "add custom grok config", "--quiet"])
+            .status();
     }
 
     let env = test_env(&repo, &home, &bin_dir);
