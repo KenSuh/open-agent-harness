@@ -59,9 +59,10 @@ mod tests {
 
     #[test]
     fn network_row_numbers_are_unique_and_stable() {
+        // Row 11 (Jev difficulty) retired under OAH v1.9.1 Pure Rust local router policy.
         assert_eq!(
             ROWS.map(|row| row.number),
-            [2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+            [2, 3, 6, 7, 8, 9, 10, 12, 13, 14]
         );
     }
 

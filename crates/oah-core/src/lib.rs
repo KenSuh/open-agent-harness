@@ -73,6 +73,7 @@ pub mod recommend_request;
 pub mod registry;
 pub mod review;
 pub mod review_records;
+pub mod router;
 pub mod rules;
 pub mod saved_runs;
 pub mod scope;

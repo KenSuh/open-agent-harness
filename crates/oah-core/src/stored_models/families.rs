@@ -48,12 +48,7 @@ pub(super) fn offline_claude() -> &'static Entry {
             .claude
             .aliases
             .keys()
-            .map(|name| Model {
-                name: name.clone(),
-                default: false,
-                listed: true,
-                efforts: Vec::new(),
-            })
+            .map(|name| Model::basic(name.clone(), Vec::new(), false, true))
             .collect(),
         ..Entry::default()
     });
@@ -186,6 +181,28 @@ pub(super) fn in_data(engine: Engine, data: &Benchmark) -> impl Iterator<Item = 
     names
         .into_iter()
         .filter_map(move |name| candidate(engine, name, data))
+}
+
+pub(super) fn price_for(engine: Engine, name: &str) -> Option<f64> {
+    let rules = &FAMILIES.engines;
+    match engine {
+        Engine::Claude => {
+            if let Some(prices) = rules.claude.aliases.get(name) {
+                return Some(prices.iter().sum());
+            }
+            let parts = CLAUDE.captures(name)?;
+            let family = parts.name("family")?.as_str();
+            rules.claude.aliases.get(family).map(|p| p.iter().sum())
+        }
+        Engine::Codex => {
+            let parts = CODEX.captures(name)?;
+            if parts.get(0)?.as_str() != name {
+                return None;
+            }
+            let family = parts.name("family")?.as_str();
+            rules.codex.families.get(family).map(|p| p.iter().sum())
+        }
+    }
 }
 
 pub(super) fn claude_ids_for_admission(data: &Benchmark) -> impl Iterator<Item = Candidate<'_>> {

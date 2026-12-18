@@ -83,8 +83,8 @@ impl PacketStagePlans {
 
 /// Resolve the Plan for a new packet from its repository and already normalized scope.
 /// `state` is the source state directory (the parent of the native `v1` directory). This records
-/// local selection telemetry when enabled and uses the session's approved difficulty advice path.
-/// The notice callback runs before the first difficulty request whose scope notice was not recorded.
+/// local selection telemetry when enabled, uses the Pure Rust local router for difficulty advice
+/// (zero remote Jev calls, zero quota, zero notices), and keeps live Jev skill reranking when enabled.
 /// This operation leaves packet publication to the caller.
 ///
 /// # Errors
@@ -96,7 +96,7 @@ pub fn stage_plans(
     state: &Path,
     scope: &[&str],
     options: StagePlanOptions<'_>,
-    mut notice: impl FnMut(&str),
+    _notice: impl FnMut(&str),
 ) -> Result<PacketStagePlans, String> {
     let cancelled = |error| crate::Error::from(error).to_string();
     ctx.cancel.check().map_err(cancelled)?;
@@ -125,8 +125,7 @@ pub fn stage_plans(
     let telemetry = leaf("telemetry").and_then(Value::as_bool) == Some(true);
     let rerank_config = rerank_settings(&config).map_err(|error| error.to_string())?;
     let breaker = Breaker::new(state, &rerank_config)?;
-    let probe = (!options.no_rerank)
-        .then(|| DifficultyProbe::for_scope(root, state, &config, &rerank_config, breaker, scope));
+    let probe = (!options.no_rerank).then(|| DifficultyProbe::for_scope(scope));
     let overrides: Vec<_> = [
         ("intensity", options.intensity),
         ("reasoning", options.reasoning),
@@ -179,7 +178,7 @@ pub fn stage_plans(
         };
         let advice = match &probe {
             None => DISABLED.to_owned(),
-            Some(probe) => probe.advisory(ctx, axes, &mut notice)?,
+            Some(probe) => probe.advisory(ctx, axes)?,
         };
         plans.push(PlannedStage {
             stage,
@@ -236,6 +235,9 @@ fn rank_skills(
             Ok(admission) => admission,
             Err(reason) => break 'rank reason.to_owned(),
         };
+        if selection.skills.is_empty() {
+            break 'rank "no-candidates".to_owned();
+        }
         let key = admission.key(ctx);
         check_cancel()?;
         let key = match key {
@@ -244,9 +246,6 @@ fn rank_skills(
         };
         if let Some(reason) = breaker.refusal() {
             break 'rank reason.to_owned();
-        }
-        if selection.skills.is_empty() {
-            break 'rank "no-candidates".to_owned();
         }
 
         let value = |name| match settings.get(name) {
