@@ -1925,3 +1925,127 @@ async fn supervisor_complete_worker_on_managed_worker_does_not_drop_kill_process
     let _ = shutdown_tx.send(true);
     handle.await.unwrap();
 }
+
+#[tokio::test]
+async fn supervisor_ensure_started_converges_via_ipc_while_start_lock_is_held() {
+    use oah_core::fsx::{FileLock, LockOptions};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (env, _home) = test_env(dir.path());
+    let fake_bin = dir.path().join("fake-oah-bin");
+    fs::write(&fake_bin, b"synthetic-oah-binary-for-convergence-test").unwrap();
+    let expected_sha = daemon::binary_sha256(&fake_bin).unwrap();
+
+    let cfg = EffectiveSupervisorConfig::resolve(&env, Some(dir.path()), false, true).unwrap();
+    let state_paths = StatePaths::new(cfg.state_dir.clone());
+    state_paths.ensure_private_dir().unwrap();
+
+    // Hold `start.lock` before any daemon is live, simulating a slow parallel starter on Windows.
+    let held_start_lock =
+        FileLock::acquire(&state_paths.start_lock_target, LockOptions::default()).unwrap();
+
+    let opts = ClientOptions {
+        project_root: Some(dir.path().to_path_buf()),
+        no_supervisor: false,
+        isolated: true,
+        idle_timeout_secs: Some(30),
+        daemon_bin: Some(fake_bin),
+    };
+    let env_c = env.clone();
+    let caller =
+        tokio::spawn(
+            async move { ensure_started_async(&env_c, StartReason::ExplicitCli, &opts).await },
+        );
+
+    // Let caller miss the initial fast-path and enter the `start.lock` polling loop.
+    time::sleep(Duration::from_millis(150)).await;
+
+    // Bring up the daemon while `held_start_lock` is STILL held.
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let (ready_tx, ready_rx) = oneshot::channel();
+    let serve_opts = ServeOptions {
+        idle_shutdown_override: Some(Duration::from_secs(30)),
+        binary_sha256_override: Some(expected_sha),
+        foreground: true,
+        shutdown_rx: Some(shutdown_rx),
+        ready_tx: Some(Arc::new(Mutex::new(Some(ready_tx)))),
+    };
+    let env_s = env.clone();
+    let cfg_s = cfg.clone();
+    let daemon_handle = tokio::spawn(async move {
+        daemon::serve(&env_s, cfg_s, serve_opts).await.unwrap();
+    });
+    let daemon_info = time::timeout(Duration::from_secs(5), ready_rx)
+        .await
+        .expect("daemon ready timeout")
+        .expect("daemon ready channel");
+
+    // Caller must converge on the live daemon via IPC without waiting for `held_start_lock` release.
+    let converged = time::timeout(Duration::from_secs(3), caller)
+        .await
+        .expect("ensure_started_async did not converge while start.lock was held")
+        .unwrap()
+        .expect("ensure_started_async returned error");
+    assert_eq!(converged.pid, daemon_info.pid);
+    assert!(!converged.version_drift);
+
+    drop(held_start_lock);
+    let _ = shutdown_tx.send(true);
+    daemon_handle.await.unwrap();
+}
+
+#[test]
+fn supervisor_stop_delivers_draining_true_before_single_thread_exit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (env, _home) = test_env(dir.path());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        let cfg = EffectiveSupervisorConfig::resolve(&env, Some(dir.path()), false, true).unwrap();
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let serve_opts = ServeOptions {
+            idle_shutdown_override: Some(Duration::from_secs(30)),
+            binary_sha256_override: Some("stop-test-sha".into()),
+            foreground: true,
+            shutdown_rx: None,
+            ready_tx: Some(Arc::new(Mutex::new(Some(ready_tx)))),
+        };
+        let env_s = env.clone();
+        let cfg_s = cfg.clone();
+        let daemon_handle = tokio::spawn(async move {
+            daemon::serve(&env_s, cfg_s, serve_opts).await.unwrap();
+        });
+        let _info = time::timeout(Duration::from_secs(5), ready_rx)
+            .await
+            .expect("daemon ready timeout")
+            .expect("daemon ready channel");
+
+        let reply = request_once(
+            &cfg.instance_key,
+            &env,
+            RequestOp::Stop(StopParams {
+                force: false,
+                if_idle: false,
+                reason: Some("single-thread-stop-test".into()),
+            }),
+            IO_TIMEOUT,
+        )
+        .await
+        .expect("Stop request must receive reply before daemon exits");
+        match reply {
+            ResponsePayload::Stopped(res) => {
+                assert!(res.draining, "expected draining=true on Stop reply");
+                assert_eq!(res.active_workers, 0);
+            }
+            other => panic!("expected Stopped reply, got {other:?}"),
+        }
+
+        time::timeout(Duration::from_secs(5), daemon_handle)
+            .await
+            .expect("daemon did not exit after Stop")
+            .unwrap();
+    });
+}

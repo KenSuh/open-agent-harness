@@ -7,3 +7,9 @@ version = "1.9.0"
 edition = "2024"
 license = "MIT"
 publish = false
+
+# Compile SHA-256 with optimizations in dev/test builds so hashing the debug `oah`
+# binary (~100-400 MiB with DWARF on Linux) completes in tens of milliseconds instead
+# of seconds during Supervisor daemon startup and Windows binary staging.
+[profile.dev.package.sha2]
+opt-level = 3

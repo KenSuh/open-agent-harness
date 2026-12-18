@@ -64,8 +64,10 @@ where
             format!("IPC frame length {len} outside allowed bounds 1..={limit}"),
         ));
     }
-    stream.write_u32_le(len).await?;
-    stream.write_all(&bytes).await?;
+    let mut frame = Vec::with_capacity(4 + bytes.len());
+    frame.extend_from_slice(&len.to_le_bytes());
+    frame.extend_from_slice(&bytes);
+    stream.write_all(&frame).await?;
     stream.flush().await
 }
 

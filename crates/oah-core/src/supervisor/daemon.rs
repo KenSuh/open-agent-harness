@@ -27,8 +27,8 @@ use super::watchdog::{
 use super::{ClientOptions, StartReason, SupervisorError};
 use crate::error::{Coded, codes};
 #[cfg(windows)]
-use crate::fsx;
-use crate::fsx::{FileLock, Fingerprint, LockOptions};
+use crate::fsx::{self, Fingerprint};
+use crate::fsx::{FileLock, FsxErrorKind, LockOptions};
 use crate::paths::Env;
 use crate::worker_effort::{AUTO_EFFORT_CAP, cap_auto_label, effective_auto_cap};
 use serde_json::json;
@@ -41,12 +41,16 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::io::AsyncReadExt;
 use tokio::sync::{Notify, Semaphore, broadcast, mpsc, oneshot, watch};
 use tokio::time;
 
-const FAST_PING_TIMEOUT: Duration = Duration::from_millis(250);
-const START_READY_TIMEOUT: Duration = Duration::from_secs(5);
-const START_LOCK_WAIT: Duration = Duration::from_secs(8);
+const FAST_PING_TIMEOUT: Duration = Duration::from_millis(500);
+const READY_PING_TIMEOUT: Duration = Duration::from_secs(1);
+const START_READY_TIMEOUT: Duration = Duration::from_secs(10);
+const START_LOCK_WAIT: Duration = Duration::from_secs(20);
+const START_LOCK_POLL_SLICE: Duration = Duration::from_millis(100);
+const STOP_REPLY_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 const UPGRADE_DRAIN_WAIT: Duration = Duration::from_secs(3);
 const EVENT_BROADCAST_CAPACITY: usize = 1024;
 const MAX_WAIT_EVENTS_SECS: u64 = 120;
@@ -113,11 +117,16 @@ pub async fn ensure_started_async(
     cfg.require_enabled(env, reason)?;
 
     let daemon_bin = resolve_daemon_binary(env, options)?;
-    let expected_sha = binary_sha256(&daemon_bin).unwrap_or_default();
+    let expected_sha_cache = std::sync::OnceLock::new();
+    let expected_sha = || -> &str {
+        expected_sha_cache
+            .get_or_init(|| binary_sha256(&daemon_bin).unwrap_or_default())
+            .as_str()
+    };
 
-    // 1. Fast path: try authenticated IPC connect + Ping within 250ms.
+    // 1. Fast path: try authenticated IPC connect + Ping BEFORE acquiring `start.lock`.
     if let Ok(mut info) = ping_once(&cfg.instance_key, env, FAST_PING_TIMEOUT).await {
-        if daemon_matches(&info, &expected_sha) {
+        if daemon_matches(&info, expected_sha()) {
             return Ok(info);
         }
         if info.active_managed_workers == 0 && info.active_checked_in_workers == 0 {
@@ -139,27 +148,55 @@ pub async fn ensure_started_async(
         }
     }
 
-    // 2. Serialize start/recovery across concurrent callers via `start.lock`.
+    // 2. Serialize start/recovery across concurrent callers via `start.lock`, polling in short
+    //    slices so parallel callers converge immediately via IPC once the winning starter brings
+    //    the daemon online (avoids `OAH_FILE_BUSY` on slow Windows cold starts).
     let state_paths = StatePaths::new(cfg.state_dir.clone());
     state_paths.ensure_private_dir()?;
 
-    let start_lock_target = state_paths.start_lock_target.clone();
-    let _start_lock = tokio::task::spawn_blocking(move || {
-        FileLock::acquire(
-            &start_lock_target,
-            LockOptions {
-                wait: START_LOCK_WAIT,
-                poll: Duration::from_millis(25),
-            },
-        )
-    })
-    .await
-    .map_err(|err| SupervisorError::start_failed(format!("start lock task failed: {err}")))?
-    .map_err(|err| SupervisorError::start_failed(format!("could not acquire start lock: {err}")))?;
+    let lock_deadline = Instant::now() + START_LOCK_WAIT;
+    let _start_lock = loop {
+        let remaining = lock_deadline.saturating_duration_since(Instant::now());
+        let slice = remaining.min(START_LOCK_POLL_SLICE);
+        let start_lock_target = state_paths.start_lock_target.clone();
+        let attempt = tokio::task::spawn_blocking(move || {
+            FileLock::acquire(
+                &start_lock_target,
+                LockOptions {
+                    wait: slice,
+                    poll: Duration::from_millis(25),
+                },
+            )
+        })
+        .await
+        .map_err(|err| SupervisorError::start_failed(format!("start lock task failed: {err}")))?;
+
+        match attempt {
+            Ok(lock) => break lock,
+            Err(err) if err.kind() == FsxErrorKind::Busy => {
+                if let Ok(info) = ping_once(&cfg.instance_key, env, FAST_PING_TIMEOUT).await
+                    && daemon_matches(&info, expected_sha())
+                {
+                    return Ok(info);
+                }
+                if Instant::now() >= lock_deadline {
+                    return Err(SupervisorError::start_failed(format!(
+                        "could not acquire start lock: OAH_FILE_BUSY: another writer held the lock for {} ms",
+                        START_LOCK_WAIT.as_millis()
+                    )));
+                }
+            }
+            Err(err) => {
+                return Err(SupervisorError::start_failed(format!(
+                    "could not acquire start lock: {err}"
+                )));
+            }
+        }
+    };
 
     // Double-check fast path now that we hold `start.lock` (concurrent callers converge here).
     if let Ok(mut info) = ping_once(&cfg.instance_key, env, FAST_PING_TIMEOUT).await {
-        if !daemon_matches(&info, &expected_sha) {
+        if !daemon_matches(&info, expected_sha()) {
             info.version_drift = true;
         }
         return Ok(info);
@@ -209,7 +246,7 @@ pub async fn ensure_started_async(
         spawn_detached_daemon(env, &cfg, &daemon_bin, options)?;
     }
 
-    // 4. Wait for readiness with exponential backoff (20ms -> 50ms -> 100ms -> 250ms) up to 5s.
+    // 4. Wait for readiness with exponential backoff (20ms -> 50ms -> 100ms -> 250ms).
     let deadline = Instant::now() + START_READY_TIMEOUT;
     let backoffs = [
         Duration::from_millis(20),
@@ -220,7 +257,11 @@ pub async fn ensure_started_async(
     let mut step = 0usize;
     let mut last_err = String::from("Supervisor daemon did not respond before deadline");
     while Instant::now() < deadline {
-        match ping_once(&cfg.instance_key, env, FAST_PING_TIMEOUT).await {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let ping_budget = remaining
+            .min(READY_PING_TIMEOUT)
+            .max(Duration::from_millis(50));
+        match ping_once(&cfg.instance_key, env, ping_budget).await {
             Ok(info) => return Ok(info),
             Err(err) => {
                 last_err = err.to_string();
@@ -691,17 +732,15 @@ fn prepare_launch_binary(
             None => true,
         };
         if needs_publish {
-            fsx::publish_executable(&staged, &source_bytes, |_| Ok::<(), Infallible>(()))?
-                .unwrap_or_else(|never| match never {});
-        }
-        // Verify SHA-256 fingerprint before executing (§10.3 #6).
-        let (verified, _) = fsx::read_regular_optional(&staged)?.ok_or_else(|| {
-            SupervisorError::start_failed("staged Windows runtime binary disappeared")
-        })?;
-        if Fingerprint::of(&verified).to_hex() != digest {
-            return Err(SupervisorError::ipc_unauthenticated(
-                "staged Windows runtime binary SHA-256 verification failed",
-            ));
+            // `publish_executable` reads back and SHA-256 verifies the published file (§10.3 #6).
+            let receipt =
+                fsx::publish_executable(&staged, &source_bytes, |_| Ok::<(), Infallible>(()))?
+                    .unwrap_or_else(|never| match never {});
+            if receipt.fingerprint().to_hex() != digest {
+                return Err(SupervisorError::ipc_unauthenticated(
+                    "staged Windows runtime binary SHA-256 verification failed",
+                ));
+            }
         }
         cleanup_old_staged_binaries(&runtime_dir, &staged);
         Ok(staged)
@@ -728,8 +767,27 @@ fn cleanup_old_staged_binaries(runtime_dir: &Path, active: &Path) {
 }
 
 pub fn binary_sha256(path: &Path) -> io::Result<String> {
-    let bytes = fs::read(path)?;
-    Ok(Fingerprint::of(&bytes).to_hex())
+    use io::Read;
+    use sha2::{Digest, Sha256};
+
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        hex.push(DIGITS[(byte >> 4) as usize] as char);
+        hex.push(DIGITS[(byte & 0x0f) as usize] as char);
+    }
+    Ok(hex)
 }
 
 // ---------------------------------------------------------------------------
@@ -939,14 +997,8 @@ pub async fn serve(
         ))
     })?;
 
-    let mut listener = IpcListener::bind(&cfg.instance_key, env).map_err(|err| {
-        if err.kind() == io::ErrorKind::PermissionDenied {
-            SupervisorError::ipc_unauthenticated(err.to_string())
-        } else {
-            SupervisorError::start_failed(format!("failed to bind Supervisor IPC: {err}"))
-        }
-    })?;
-
+    // Load state and hash our own executable BEFORE binding the IPC listener so clients
+    // can never connect to a bound socket and hit `IPC auth timeout` while startup I/O runs.
     let store = StateStore::load(state_paths.clone())?;
     let previous_gen = read_daemon_metadata(&state_paths.daemon_json).map_or(0, |m| m.generation);
     let generation = previous_gen.saturating_add(1);
@@ -964,6 +1016,14 @@ pub async fn serve(
         .unwrap_or_default();
     let endpoint = ipc::endpoint_for(&cfg.instance_key, env);
     let started_at = now_rfc3339();
+
+    let mut listener = IpcListener::bind(&cfg.instance_key, env).map_err(|err| {
+        if err.kind() == io::ErrorKind::PermissionDenied {
+            SupervisorError::ipc_unauthenticated(err.to_string())
+        } else {
+            SupervisorError::start_failed(format!("failed to bind Supervisor IPC: {err}"))
+        }
+    })?;
 
     let daemon_meta = DaemonMetadata {
         pid,
@@ -1244,8 +1304,17 @@ async fn handle_connection(mut stream: IpcServer, runtime: Arc<DaemonRuntime>) {
             handle_subscribe(&mut stream, req.request_id, params, runtime).await;
         }
         op => {
-            let response = dispatch_request(req.request_id, op, &runtime).await;
+            let (response, trigger_shutdown) = dispatch_request(req.request_id, op, &runtime).await;
             let _ = time::timeout(IO_TIMEOUT, write_reply(&mut stream, &response)).await;
+            if trigger_shutdown {
+                // Wait briefly for the caller to finish reading the Stop reply and close its end
+                // before signaling daemon shutdown. On Windows Named Pipes (and single-threaded
+                // Tokio runtimes), breaking out of `serve()` immediately can tear down the pipe
+                // before the client reads `draining: true`.
+                let mut eof_buf = [0u8; 1];
+                let _ = time::timeout(STOP_REPLY_DRAIN_TIMEOUT, stream.read(&mut eof_buf)).await;
+                let _ = runtime.shutdown_tx.send(true);
+            }
         }
     }
 }
@@ -1355,29 +1424,36 @@ async fn dispatch_request(
     request_id: u64,
     op: RequestOp,
     runtime: &Arc<DaemonRuntime>,
-) -> IpcResponse {
+) -> (IpcResponse, bool) {
     match op {
-        RequestOp::Ping => {
-            IpcResponse::ok(request_id, ResponsePayload::Pong(runtime.daemon_info()))
+        RequestOp::Ping => (
+            IpcResponse::ok(request_id, ResponsePayload::Pong(runtime.daemon_info())),
+            false,
+        ),
+        RequestOp::Status(params) => (handle_status(request_id, params, runtime), false),
+        RequestOp::Spawn(params) => (handle_spawn(request_id, params, runtime), false),
+        RequestOp::Checkin(params) => (handle_checkin(request_id, params, runtime), false),
+        RequestOp::Heartbeat(params) => {
+            (handle_heartbeat(request_id, params, runtime).await, false)
         }
-        RequestOp::Status(params) => handle_status(request_id, params, runtime),
-        RequestOp::Spawn(params) => handle_spawn(request_id, params, runtime),
-        RequestOp::Checkin(params) => handle_checkin(request_id, params, runtime),
-        RequestOp::Heartbeat(params) => handle_heartbeat(request_id, params, runtime).await,
-        RequestOp::Events(params) => handle_events(request_id, params, runtime).await,
-        RequestOp::Inspect(params) => handle_inspect(request_id, params, runtime),
-        RequestOp::Kill(params) => handle_kill(request_id, params, runtime).await,
+        RequestOp::Events(params) => (handle_events(request_id, params, runtime).await, false),
+        RequestOp::Inspect(params) => (handle_inspect(request_id, params, runtime), false),
+        RequestOp::Kill(params) => (handle_kill(request_id, params, runtime).await, false),
         RequestOp::Stop(params) => handle_stop(request_id, params, runtime).await,
-        RequestOp::AckAlert(params) => handle_ack_alert(request_id, params, runtime),
-        RequestOp::RecordEvent(params) => handle_record_event(request_id, params, runtime),
-        RequestOp::CompleteWorker(params) => {
-            handle_complete_worker(request_id, params, runtime).await
-        }
-        RequestOp::Subscribe(_) => IpcResponse::err(
-            request_id,
-            codes::SUP_INVALID_REQUEST,
-            "subscribe must be handled as a stream",
-            None,
+        RequestOp::AckAlert(params) => (handle_ack_alert(request_id, params, runtime), false),
+        RequestOp::RecordEvent(params) => (handle_record_event(request_id, params, runtime), false),
+        RequestOp::CompleteWorker(params) => (
+            handle_complete_worker(request_id, params, runtime).await,
+            false,
+        ),
+        RequestOp::Subscribe(_) => (
+            IpcResponse::err(
+                request_id,
+                codes::SUP_INVALID_REQUEST,
+                "subscribe must be handled as a stream",
+                None,
+            ),
+            false,
         ),
     }
 }
@@ -2062,7 +2138,7 @@ async fn handle_stop(
     request_id: u64,
     params: StopParams,
     runtime: &Arc<DaemonRuntime>,
-) -> IpcResponse {
+) -> (IpcResponse, bool) {
     let (active_managed, active_external) = {
         let guard = runtime.state.lock().expect("state lock");
         (guard.active_managed_worker_ids(), guard.active_counts().1)
@@ -2073,35 +2149,43 @@ async fn handle_stop(
     // explicit `if_idle=true` stop (such as during app updates); only active
     // workers keep the daemon busy for `if_idle`.
     if params.if_idle && active_workers > 0 {
-        return IpcResponse::ok(
-            request_id,
-            ResponsePayload::Stopped(StopResult {
-                draining: false,
-                active_workers,
-            }),
+        return (
+            IpcResponse::ok(
+                request_id,
+                ResponsePayload::Stopped(StopResult {
+                    draining: false,
+                    active_workers,
+                }),
+            ),
+            false,
         );
     }
 
     if !params.force && !active_managed.is_empty() {
-        return IpcResponse::err(
-            request_id,
-            codes::SUP_WORKERS_ACTIVE,
-            format!(
-                "{} managed worker(s) still active: {}",
-                active_managed.len(),
-                active_managed.join(", ")
+        return (
+            IpcResponse::err(
+                request_id,
+                codes::SUP_WORKERS_ACTIVE,
+                format!(
+                    "{} managed worker(s) still active: {}",
+                    active_managed.len(),
+                    active_managed.join(", ")
+                ),
+                crate::error::hint_for(codes::SUP_WORKERS_ACTIVE).map(ToOwned::to_owned),
             ),
-            crate::error::hint_for(codes::SUP_WORKERS_ACTIVE).map(ToOwned::to_owned),
+            false,
         );
     }
 
-    let _ = runtime.shutdown_tx.send(true);
-    IpcResponse::ok(
-        request_id,
-        ResponsePayload::Stopped(StopResult {
-            draining: true,
-            active_workers: active_managed.len(),
-        }),
+    (
+        IpcResponse::ok(
+            request_id,
+            ResponsePayload::Stopped(StopResult {
+                draining: true,
+                active_workers: active_managed.len(),
+            }),
+        ),
+        true,
     )
 }
 
@@ -2483,14 +2567,14 @@ mod tests {
                 to_u16("supervisor"),
                 to_u16("serve"),
                 to_u16("--home"),
-                to_u16(r"C:\Users\Test User\.oah\"),
+                to_u16(r"C:\oah-test\Test User\.oah\"),
                 to_u16(r#"a "quoted" arg"#),
             ],
         );
         assert_eq!(cmd.last(), Some(&0));
         assert_eq!(
             from_u16(&cmd[..cmd.len() - 1]),
-            r#""C:\Program Files\OAH\oah.exe" supervisor serve --home "C:\Users\Test User\.oah\\" "a \"quoted\" arg""#
+            r#""C:\Program Files\OAH\oah.exe" supervisor serve --home "C:\oah-test\Test User\.oah\\" "a \"quoted\" arg""#
         );
 
         let env_blk = encode_windows_env_block(&[
@@ -2515,9 +2599,9 @@ mod tests {
 
         assert_eq!(
             from_u16(&strip_windows_verbatim_prefix(&to_u16(
-                r"\\?\C:\Users\test\home"
+                r"\\?\C:\oah-test\home"
             ))),
-            r"C:\Users\test\home"
+            r"C:\oah-test\home"
         );
         assert_eq!(
             from_u16(&strip_windows_verbatim_prefix(&to_u16(
@@ -2526,10 +2610,48 @@ mod tests {
             r"\\server\share\home"
         );
         assert_eq!(
-            from_u16(&strip_windows_verbatim_prefix(&to_u16(
-                r"C:\Users\test\home"
-            ))),
-            r"C:\Users\test\home"
+            from_u16(&strip_windows_verbatim_prefix(&to_u16(r"C:\oah-test\home"))),
+            r"C:\oah-test\home"
         );
+    }
+
+    #[test]
+    fn binary_sha256_streams_multi_chunk_file_matching_fingerprint() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample-bin");
+        let payload: Vec<u8> = (0u32..(150 * 1024)).map(|i| (i % 251) as u8).collect();
+        fs::write(&path, &payload).unwrap();
+
+        let streamed = binary_sha256(&path).unwrap();
+        let expected = crate::fsx::Fingerprint::of(&payload).to_hex();
+        assert_eq!(streamed, expected);
+    }
+
+    #[tokio::test]
+    async fn handle_stop_defers_shutdown_signal_until_after_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = test_runtime(dir.path(), Duration::from_secs(1));
+        let (resp, trigger_shutdown) = handle_stop(
+            7,
+            StopParams {
+                force: false,
+                if_idle: false,
+                reason: Some("unit-test".into()),
+            },
+            &runtime,
+        )
+        .await;
+        assert!(trigger_shutdown);
+        assert!(
+            !*runtime.shutdown_tx.borrow(),
+            "handle_stop must not signal shutdown_tx before handle_connection flushes the reply"
+        );
+        match resp.payload {
+            ResponsePayload::Stopped(res) => {
+                assert!(res.draining);
+                assert_eq!(res.active_workers, 0);
+            }
+            other => panic!("expected Stopped payload, got {other:?}"),
+        }
     }
 }
