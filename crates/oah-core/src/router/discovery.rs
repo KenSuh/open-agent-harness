@@ -443,8 +443,16 @@ mod tests {
 
     impl FakeProbe {
         fn new() -> Self {
+            let (root, fake_home) = if cfg!(windows) {
+                (Path::new("C:\\"), "C:\\fake-home")
+            } else {
+                (Path::new("/"), "/fake-home")
+            };
             Self {
-                env: Env::new(Path::new("/")).unwrap().with("HOME", "/fake-home"),
+                env: Env::new(root)
+                    .unwrap()
+                    .with("HOME", fake_home)
+                    .with("USERPROFILE", fake_home),
                 binaries: BTreeMap::new(),
                 outputs: BTreeMap::new(),
                 rpc_outputs: BTreeMap::new(),
@@ -495,8 +503,8 @@ mod tests {
             );
         }
 
-        fn add_path(&mut self, path: &str) {
-            self.existing_paths.insert(PathBuf::from(path));
+        fn add_path(&mut self, path: impl Into<PathBuf>) {
+            self.existing_paths.insert(path.into());
         }
     }
 
@@ -604,7 +612,12 @@ mod tests {
         // 7. Gemini: installed with unverifiable local credentials -> must fail closed!
         probe.add_bin("gemini");
         probe.add_output("gemini", &["--version"], 0, "0.5.0\n");
-        probe.add_path("/fake-home/.gemini/oauth_creds.json");
+        let fake_home = if cfg!(windows) {
+            PathBuf::from("C:\\fake-home")
+        } else {
+            PathBuf::from("/fake-home")
+        };
+        probe.add_path(fake_home.join(".gemini").join("oauth_creds.json"));
 
         // 8. Grok: installed with ambiguous `grok models` output -> must fail closed!
         probe.add_bin("grok");

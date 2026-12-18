@@ -476,7 +476,8 @@ mod tests {
 
         let env = Env::new(dir.path().to_path_buf())
             .unwrap()
-            .with("HOME", &home);
+            .with("HOME", &home)
+            .with("USERPROFILE", &home);
         let mut probe = StubProbe::new(env.clone(), Os::Linux);
         probe.located.push((
             String::from("cursor"),
