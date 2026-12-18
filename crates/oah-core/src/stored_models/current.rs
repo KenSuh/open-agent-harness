@@ -293,25 +293,41 @@ fn codex_models(env: &Env) -> Vec<Model> {
             let max_output_tokens = row["max_output_tokens"]
                 .as_u64()
                 .and_then(|v| usize::try_from(v).ok());
-            let supports_vision = row["supports_vision"].as_bool().or_else(|| {
-                row["input_modalities"]
+            let opt_bool = |key: &str| -> Result<Option<bool>, ()> {
+                match row.get(key) {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(Value::Bool(flag)) => Ok(Some(*flag)),
+                    Some(_) => Err(()),
+                }
+            };
+            let supports_tools = opt_bool("supports_tools").ok()?;
+            let supports_structured_output = opt_bool("supports_structured_output").ok()?;
+            let shared_context_window = opt_bool("shared_context_window").ok()?;
+            // L1R-C7: Never invent availability/liveness defaults; preserve absent fields as None
+            // and reject malformed non-boolean evidence (e.g. "available":"unknown").
+            let available = opt_bool("available").ok()?;
+            let marked_dead = opt_bool("marked_dead").ok()?;
+            let supports_vision = match row.get("supports_vision") {
+                Some(Value::Bool(flag)) => Some(*flag),
+                Some(Value::Null) | None => row["input_modalities"]
                     .as_array()
-                    .map(|mods| mods.iter().any(|m| m.as_str() == Some("image")))
-            });
+                    .map(|mods| mods.iter().any(|m| m.as_str() == Some("image"))),
+                Some(_) => return None,
+            };
             Some(Model {
                 name: name.into(),
                 default: row["is_default"].as_bool() == Some(true)
                     || row["default"].as_bool() == Some(true),
                 listed,
                 efforts,
-                supports_tools: row["supports_tools"].as_bool(),
+                supports_tools,
                 supports_vision,
-                supports_structured_output: row["supports_structured_output"].as_bool(),
+                supports_structured_output,
                 context_window,
                 max_output_tokens,
-                shared_context_window: row["shared_context_window"].as_bool(),
-                available: row["available"].as_bool().or(Some(true)),
-                marked_dead: row["marked_dead"].as_bool().or(Some(false)),
+                shared_context_window,
+                available,
+                marked_dead,
                 ..Model::default()
             })
         })
@@ -352,11 +368,8 @@ fn claude_models(text: &str) -> Vec<Model> {
         .captures_iter(&block("--model"))
         .filter_map(|row| {
             let name = row.get(1)?.as_str();
-            seen.insert(name.to_owned()).then(|| Model {
-                available: Some(true),
-                marked_dead: Some(false),
-                ..Model::basic(name.to_owned(), efforts.clone(), false, true)
-            })
+            seen.insert(name.to_owned())
+                .then(|| Model::basic(name.to_owned(), efforts.clone(), false, true))
         })
         .collect()
 }
@@ -381,11 +394,11 @@ fn current_claude_models(env: &Env, base: &[OsString], bare: bool) -> (Vec<Model
         "claude --help + alias check"
     };
     if let Some(efforts) = models.first().map(|row| row.efforts.clone()) {
-        models.extend(confirmed.into_iter().map(|name| Model {
-            available: Some(true),
-            marked_dead: Some(false),
-            ..Model::basic(name.to_owned(), efforts.clone(), false, true)
-        }));
+        models.extend(
+            confirmed
+                .into_iter()
+                .map(|name| Model::basic(name.to_owned(), efforts.clone(), false, true)),
+        );
     }
     (models, source)
 }
@@ -469,4 +482,14 @@ fn confirm_aliases(
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+pub(super) fn codex_models_for_test(env: &Env) -> Vec<Model> {
+    codex_models(env)
+}
+
+#[cfg(test)]
+pub(super) fn claude_models_for_test(text: &str) -> Vec<Model> {
+    claude_models(text)
 }

@@ -112,6 +112,32 @@ fn args(kind: &str) -> Vec<&str> {
 fn records_local_router_judgement_offline_with_exact_public_fields_and_preserves_preview() {
     let f = Fixture::repo();
     let claude = f.claude_fixture();
+    let models_dir = f.root.path().join("unused-state/models");
+    fs::create_dir_all(&models_dir).unwrap();
+    let claude_models: Vec<_> = ["opus", "sonnet", "haiku", "fable"]
+        .into_iter()
+        .map(|name| {
+            json!({
+                "name": name,
+                "listed": true,
+                "available": true,
+                "marked_dead": false,
+                "efforts": ["low", "medium", "high", "xhigh", "max"]
+            })
+        })
+        .collect();
+    fs::write(
+        models_dir.join("catalog.json"),
+        serde_json::to_vec(&json!({
+            "claude": {
+                "checked_at": "2099-01-01T00:00:00Z",
+                "cli_version": "2.1.316",
+                "models": claude_models
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     f.configure(&format!(
         "[engines.claude]\ncommand = [{}]\n\n[rerank]\nenabled = true\nprovider = 'typesafe'\n",
         serde_json::to_string(claude.as_os_str().to_string_lossy().as_ref()).unwrap()
@@ -189,12 +215,12 @@ fn records_local_router_judgement_offline_with_exact_public_fields_and_preserves
             .count(),
         1
     );
-    assert_eq!(
-        fs::read_dir(f.root.path().join("unused-state"))
-            .unwrap()
-            .count(),
-        1
-    );
+    let mut state_entries: Vec<_> = fs::read_dir(f.root.path().join("unused-state"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    state_entries.sort();
+    assert_eq!(state_entries, ["difficulty", "models"]);
     assert!(!f.root.path().join("unused-oah-home").exists());
 }
 

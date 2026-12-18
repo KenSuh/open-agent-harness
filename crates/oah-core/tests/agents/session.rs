@@ -261,7 +261,12 @@ fn antigravity_preserves_focus_throttle_manual_rescan_and_retry_semantics() {
         FakeProbe::new(Os::Macos)
             .program("agy", "/bin/agy")
             .run("/bin/agy login --help", Some(0), help, "")
-            .run("/bin/agy login --status", status_exit, STATUS_SENTINEL, "")
+            .run(
+                "/bin/agy login --status",
+                status_exit,
+                &format!("Signed in as {STATUS_SENTINEL}\n"),
+                "",
+            )
     };
     let id = AgentId::Antigravity;
     let session = session();

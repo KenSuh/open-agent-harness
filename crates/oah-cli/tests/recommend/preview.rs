@@ -126,11 +126,34 @@ impl Project {
     fn cache(&self, rows: &[(&str, bool)]) {
         let models: Vec<_> = rows.iter().map(|(name, listed)| json!({
             "slug": name, "visibility": if *listed { "list" } else { "hide" },
+            "available": true, "marked_dead": false,
             "supported_reasoning_levels": ["low", {"effort": "medium"}, "high", "xhigh", "max"]
         })).collect();
         self.write(
             "home/.codex/models_cache.json",
             serde_json::to_vec(&json!({"models": models})).unwrap(),
+        );
+    }
+
+    fn claude_catalog(&self, stamp: &str, version: &str, names: &[&str], efforts: &[&str]) {
+        let models: Vec<_> = names
+            .iter()
+            .map(|name| {
+                json!({
+                    "name": name,
+                    "listed": true,
+                    "available": true,
+                    "marked_dead": false,
+                    "efforts": efforts
+                })
+            })
+            .collect();
+        self.write(
+            "state/models/catalog.json",
+            serde_json::to_vec(&json!({"claude": {
+                "checked_at": stamp, "cli_version": version, "models": models
+            }}))
+            .unwrap(),
         );
     }
 
@@ -330,10 +353,19 @@ fn cases(oracle: Option<(&Path, &Path)>) {
             .contains("Epoch AI")
     );
     assert_eq!(check(DESIGN, &codex, "gpt-6.1-sol")["tier"], "max");
+    project.claude_catalog(
+        "2099-01-01T00:00:00Z",
+        "2.1.316",
+        &["opus", "sonnet", "haiku", "fable"],
+        &["low", "medium", "high", "xhigh", "max"],
+    );
     check(QUICK, &initial, "haiku");
     project.config("[engines.claude]\ncommand = [\"../bin/claude\", \"prefix\"]\n");
     check(QUICK, &claude, "haiku");
     project.config("");
+    // Without persisted availability/liveness metadata, live Claude --help + --bare alias refresh
+    // must fail closed rather than inventing available=true/marked_dead=false.
+    fs::remove_file(project.temp.path().join("state/models/catalog.json")).unwrap();
     project.executable("bin/claude", r#"#!/bin/sh
 case "$1" in
 --version) printf '%s\n' '2.1.316 (Claude Code)' ;;
@@ -347,8 +379,14 @@ auth) if [ "$2" = status ]; then printf '{"loggedIn":true}\n'; else exit 91; fi 
 *) printf 'unexpected claude call\n' > "$HOME/unexpected"; exit 91 ;;
 esac
 "#);
-    check(QUICK, &claude, "haiku");
+    check(QUICK, &claude, "OAH_ROUTER_NO_ELIGIBLE_CANDIDATE:");
     project.executable("bin/claude", CLAUDE);
+    project.claude_catalog(
+        "2099-01-01T00:00:00Z",
+        "2.1.316",
+        &["opus", "sonnet", "haiku", "fable"],
+        &["low", "medium", "high", "xhigh", "max"],
+    );
     let aa_path = "state/models/benchmarks-aa.json";
     project.write(
         aa_path,
@@ -493,6 +531,12 @@ fn high_difficulty_previews_cap_effort_at_high() {
         ("gpt-6.1-terra", true),
         ("gpt-6-astra", true),
     ]);
+    project.claude_catalog(
+        "2099-01-01T00:00:00Z",
+        "2.1.316",
+        &["opus", "sonnet", "haiku", "fable"],
+        &["low", "medium", "high", "xhigh", "max"],
+    );
     project.config("");
 
     let scenarios: &[(&[&str], &[&str])] = &[
@@ -597,6 +641,12 @@ fn legacy_claude_max_effort_clamps_on_high_only_model() {
     let project = Project::new();
     let claude_high_only = CLAUDE.replace("(low, medium, high, xhigh, max)", "(low, medium, high)");
     project.executable("bin/claude", &claude_high_only);
+    project.claude_catalog(
+        "2099-01-01T00:00:00Z",
+        "2.1.316",
+        &["opus", "sonnet", "haiku", "fable"],
+        &["low", "medium", "high"],
+    );
     project.config("[engines.claude.tiers.max]\neffort = \"max\"\n");
 
     let axes = &[
@@ -673,6 +723,7 @@ if [ "$1" = login ] && [ "$2" = --help ]; then
     exit 0
 fi
 if [ "$1" = login ] && [ "$2" = --status ]; then
+    printf 'Signed in\n'
     exit 0
 fi
 exit 91
@@ -856,6 +907,7 @@ if [ "$1" = login ] && [ "$2" = --help ]; then
     exit 0
 fi
 if [ "$1" = login ] && [ "$2" = --status ]; then
+    printf 'Signed in\n'
     exit 0
 fi
 exit 91
@@ -913,29 +965,220 @@ exit 91
             .contains("Epoch AI"),
         "fallback model must credit Epoch AI, not Artificial Analysis: {payload}"
     );
+
+    // L1R-C5: Codex catalog with `gpt-6-sol` and `gpt-6.1-sol` under partial AA cache covering
+    // only `gpt-6.1-sol` must credit Epoch AI identically across `allowed_models`, explicit
+    // `tiers.low.model` pin, and `tier_pools.low` (while pinning `gpt-6.1-sol` credits AA).
+    project.catalog("2099-01-01T00:00:00Z", "0.163.0", &["gpt-6-sol", "gpt-6.1-sol"]);
+    for (label, cfg) in [
+        ("allowed_models", "[engines.codex]\nallowed_models = ['gpt-6-sol']\n"),
+        ("tier_pin", "[engines.codex.tiers.low]\nmodel = 'gpt-6-sol'\n"),
+        ("tier_pool", "[engines.codex.tier_pools]\nlow = ['gpt-6-sol']\n"),
+    ] {
+        project.config(cfg);
+        let (out, _) = run(&project, QUICK, &["--engine", "codex"], None);
+        assert!(
+            out.status.success(),
+            "{label} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let body: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(body["model"]["model"], "gpt-6-sol", "{label}: {body}");
+        assert_eq!(
+            body["model"]["score_source"], "Epoch AI",
+            "{label} must credit Epoch AI for fallback model: {body}"
+        );
+        assert!(
+            body["model"]["score_credit"]
+                .as_str()
+                .unwrap()
+                .contains("Epoch AI"),
+            "{label}: {body}"
+        );
+    }
+
+    project.config("[engines.codex.tiers.low]\nmodel = 'gpt-6.1-sol'\n");
+    let (aa_pin, _) = run(&project, QUICK, &["--engine", "codex"], None);
+    assert!(
+        aa_pin.status.success(),
+        "{}",
+        String::from_utf8_lossy(&aa_pin.stderr)
+    );
+    let aa_body: Value = serde_json::from_slice(&aa_pin.stdout).unwrap();
+    assert_eq!(aa_body["model"]["model"], "gpt-6.1-sol");
+    assert_eq!(aa_body["model"]["score_source"], "Artificial Analysis");
+}
+
+#[test]
+fn live_refresh_missing_or_malformed_liveness_fails_closed() {
+    let project = Project::new();
+    project.config("");
+
+    // 1. Missing available/marked_dead in Codex models_cache.json with no persisted catalog fails closed.
+    project.write(
+        "home/.codex/models_cache.json",
+        serde_json::to_vec(&json!({
+            "models": [{
+                "slug": "gpt-6.1-terra",
+                "visibility": "list",
+                "supported_reasoning_levels": ["low", "medium", "high"]
+            }]
+        }))
+        .unwrap(),
+    );
+    let (missing_out, _) = run(&project, AXES, &["--stage", "review"], None);
+    assert_eq!(
+        missing_out.status.code(),
+        Some(1),
+        "missing liveness must fail closed: stdout={} stderr={}",
+        String::from_utf8_lossy(&missing_out.stdout),
+        String::from_utf8_lossy(&missing_out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&missing_out.stderr)
+            .starts_with("OAH_ROUTER_NO_ELIGIBLE_CANDIDATE:")
+    );
+
+    // 2. Malformed non-boolean available/marked_dead in Codex models_cache.json fails closed.
+    project.write(
+        "home/.codex/models_cache.json",
+        r#"{"models":[{"slug":"gpt-6.1-terra","visibility":"list","supported_reasoning_levels":["low","medium","high"],"available":"unknown","marked_dead":"true"}]}"#,
+    );
+    let (malformed_out, _) = run(&project, AXES, &["--stage", "review"], None);
+    assert_eq!(
+        malformed_out.status.code(),
+        Some(1),
+        "malformed liveness must fail closed: stdout={} stderr={}",
+        String::from_utf8_lossy(&malformed_out.stdout),
+        String::from_utf8_lossy(&malformed_out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&malformed_out.stderr)
+            .starts_with("OAH_ROUTER_NO_ELIGIBLE_CANDIDATE:")
+    );
+
+    // 3. Claude live --help refresh without persisted liveness metadata fails closed.
+    let (claude_out, _) = run(&project, QUICK, &["--engine", "claude"], None);
+    assert_eq!(claude_out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&claude_out.stderr)
+            .starts_with("OAH_ROUTER_NO_ELIGIBLE_CANDIDATE:")
+    );
+
+    // 4. Positive control: explicit boolean evidence in models_cache.json succeeds.
+    project.cache(&[("gpt-6.1-terra", true)]);
+    let (ok_out, _) = run(&project, AXES, &["--stage", "review"], None);
+    assert!(
+        ok_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+    let payload: Value = serde_json::from_slice(&ok_out.stdout).unwrap();
+    assert_eq!(payload["model"]["model"], "gpt-6.1-terra");
 }
 
 #[test]
 fn cli_enforces_opencode_provider_isolation_negative_exit0_status_and_strict_efforts_schema() {
     let project = Project::new();
-    // 1. Codex returning exit 0 with "Not logged in" must fail closed!
+    // 1. Codex returning exit 0 with negative, conflicting, empty, or unknown status must fail closed!
+    for status in [
+        "Not logged in",
+        "Authenticated: false",
+        "Not currently logged in",
+        r#"{"loggedIn":true,"authenticated":false}"#,
+        r#"{"loggedIn":false}"#,
+        "Status unknown",
+        "{}",
+    ] {
+        project.executable(
+            "bin/codex",
+            &format!(
+                "#!/bin/sh\ncase \"$1\" in\n--version) printf '%s\\n' \"codex-cli 0.178.0\" ;;\nlogin) printf '%s\\n' '{status}'; exit 0 ;;\n*) exit 91 ;;\nesac\n"
+            ),
+        );
+        let (codex_out, _) = run(&project, QUICK, &["--engine", "codex"], None);
+        assert_eq!(
+            codex_out.status.code(),
+            Some(1),
+            "codex status={status:?} must fail closed: stdout={} stderr={}",
+            String::from_utf8_lossy(&codex_out.stdout),
+            String::from_utf8_lossy(&codex_out.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&codex_out.stderr)
+                .starts_with("OAH_ROUTER_NO_ELIGIBLE_CANDIDATE:"),
+            "codex status={status:?} stderr={}",
+            String::from_utf8_lossy(&codex_out.stderr)
+        );
+    }
+
+    // Codex affirmative status on stderr alone (when stdout is empty) succeeds.
     project.executable(
         "bin/codex",
-        r#"#!/bin/sh
-case "$1" in
---version) printf '%s\n' "codex-cli 0.178.0" ;;
-login) printf 'Not logged in\n'; exit 0 ;;
-*) exit 91 ;;
-esac
-"#,
+        "#!/bin/sh\ncase \"$1\" in\n--version) printf '%s\\n' \"codex-cli 0.178.0\" ;;\nlogin) printf 'Logged in using ChatGPT\\n' >&2; exit 0 ;;\n*) exit 91 ;;\nesac\n",
     );
-    let (codex_out, _) = run(&project, QUICK, &["--engine", "codex"], None);
-    assert_eq!(codex_out.status.code(), Some(1));
+    let (codex_stderr_ok, _) = run(&project, QUICK, &["--engine", "codex"], None);
     assert!(
-        String::from_utf8_lossy(&codex_out.stderr)
-            .starts_with("OAH_ROUTER_NO_ELIGIBLE_CANDIDATE:"),
-        "exit-0 Not logged in must fail closed: {}",
-        String::from_utf8_lossy(&codex_out.stderr)
+        codex_stderr_ok.status.success(),
+        "codex stderr affirmative status must succeed: {}",
+        String::from_utf8_lossy(&codex_stderr_ok.stderr)
+    );
+
+    // 1b. Antigravity exit-0 negative JSON, conflicting flags, empty object, or unknown status must fail closed!
+    project.write(
+        "state/models/catalog.json",
+        serde_json::to_vec(&json!({
+            "antigravity": {
+                "models": [{
+                    "name": "gpt-6.1-terra",
+                    "listed": true,
+                    "available": true,
+                    "marked_dead": false,
+                    "efforts": ["low", "medium", "high"]
+                }]
+            }
+        }))
+        .unwrap(),
+    );
+    for status in [
+        "Not logged in",
+        "Authenticated: false",
+        "Not currently logged in",
+        r#"{"loggedIn":true,"authenticated":false}"#,
+        r#"{"loggedIn":false}"#,
+        "Status unknown",
+        "{}",
+    ] {
+        project.executable(
+            "bin/agy",
+            &format!(
+                "#!/bin/sh\ncase \"$2\" in\n--help) printf '  --status  show status\\n' ;;\n--status) printf '%s\\n' '{status}'; exit 0 ;;\n*) exit 91 ;;\nesac\n"
+            ),
+        );
+        let (agy_out, _) = run(&project, QUICK, &["--engine", "agy"], None);
+        assert_eq!(
+            agy_out.status.code(),
+            Some(1),
+            "agy status={status:?} must fail closed: stdout={} stderr={}",
+            String::from_utf8_lossy(&agy_out.stdout),
+            String::from_utf8_lossy(&agy_out.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&agy_out.stderr)
+                .starts_with("OAH_ROUTER_NO_ELIGIBLE_CANDIDATE:"),
+            "agy status={status:?} stderr={}",
+            String::from_utf8_lossy(&agy_out.stderr)
+        );
+    }
+    project.executable(
+        "bin/agy",
+        "#!/bin/sh\ncase \"$2\" in\n--help) printf '  --status  show status\\n' ;;\n--status) printf 'Logged in\\n'; exit 0 ;;\n*) exit 91 ;;\nesac\n",
+    );
+    let (agy_ok, _) = run(&project, QUICK, &["--engine", "agy"], None);
+    assert!(
+        agy_ok.status.success(),
+        "agy affirmative Logged in must succeed: {}",
+        String::from_utf8_lossy(&agy_ok.stderr)
     );
 
     // 2. OpenCode connected ONLY to provider-a must refuse provider-b/model and accept provider-a/model!

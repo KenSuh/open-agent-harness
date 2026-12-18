@@ -263,11 +263,20 @@ pub fn route_model_for_project_with_probe(
             let target_agent = only_agent.expect("legacy engine has target agent");
             // Resolve the explicitly admitted model against real catalog evidence; NEVER skip
             // Stage 2 literal effort / capability / availability validation or return router=None.
-            let pinned_candidate = pool
+            // L1R-C5: Carry the selected candidate's actual per-model ScoreProvenance instead of
+            // inheriting the legacy admission's agent-wide benchmark attribution.
+            let (pinned_candidate, pinned_provenance) = pool
                 .candidates
                 .iter()
                 .find(|c| c.agent == target_agent && c.model_id == admitted.model)
                 .cloned()
+                .map(|candidate| {
+                    let provenance = pool
+                        .score_meta_by_model
+                        .get(&(target_agent, candidate.model_id.clone()))
+                        .cloned();
+                    (candidate, provenance)
+                })
                 .or_else(|| {
                     let catalog_row = current.entry.model(&admitted.model).or_else(|| {
                         (*engine == Engine::Claude)
@@ -327,6 +336,12 @@ pub fn route_model_for_project_with_probe(
             let mut preview = admitted;
             preview.warnings.extend(warnings);
             preview.effort = routed.selected.effort.as_str().to_owned();
+            let (score_source, score_date, score_credit) = pinned_provenance
+                .map(|prov| (Some(prov.source), Some(prov.date), Some(prov.credit)))
+                .unwrap_or((None, None, None));
+            preview.score_source = score_source;
+            preview.score_date = score_date;
+            preview.score_credit = score_credit;
             preview.router = Some(routed);
             return Ok(preview);
         }

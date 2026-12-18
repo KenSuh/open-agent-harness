@@ -6,8 +6,9 @@
 
 use super::filter::AgentFamily;
 use crate::agents::{
-    Configured, Probe, Resolution, SignIn, SignInCheck, Status, check_sign_in, copilot, detect,
-    is_affirmative_sign_in_text, is_negative_sign_in_text, opencode, profile,
+    Configured, JsonAuthClassification, Probe, Resolution, SignIn, SignInCheck, SignInEvidence,
+    Status, check_sign_in, classify_json_auth_object, copilot, detect, is_negative_sign_in_text,
+    opencode, profile, verify_affirmative_sign_in,
 };
 use crate::config::AgentId;
 use crate::error::Coded;
@@ -239,9 +240,19 @@ fn probe_claude_strict(
                 verified_providers: BTreeSet::new(),
             };
         }
+        if is_negative_sign_in_text(&output.stderr) {
+            return AgentRuntimeState {
+                agent: AgentFamily::Claude,
+                installed: true,
+                sign_in: AgentSignInState::SignedOut,
+                version,
+                detail: Some("signed out (claude auth login)".into()),
+                verified_providers: BTreeSet::new(),
+            };
+        }
         if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&output.stdout) {
-            return match map.get("loggedIn") {
-                Some(Value::Bool(true)) => AgentRuntimeState {
+            return match classify_json_auth_object(&map) {
+                JsonAuthClassification::Affirmative => AgentRuntimeState {
                     agent: AgentFamily::Claude,
                     installed: true,
                     sign_in: AgentSignInState::SignedIn,
@@ -249,7 +260,7 @@ fn probe_claude_strict(
                     detail: None,
                     verified_providers: BTreeSet::new(),
                 },
-                Some(Value::Bool(false)) => AgentRuntimeState {
+                JsonAuthClassification::Negative => AgentRuntimeState {
                     agent: AgentFamily::Claude,
                     installed: true,
                     sign_in: AgentSignInState::SignedOut,
@@ -257,7 +268,18 @@ fn probe_claude_strict(
                     detail: Some("signed out (claude auth login)".into()),
                     verified_providers: BTreeSet::new(),
                 },
-                _ => AgentRuntimeState {
+                JsonAuthClassification::ConflictingOrInvalid => AgentRuntimeState {
+                    agent: AgentFamily::Claude,
+                    installed: true,
+                    sign_in: AgentSignInState::Unknown,
+                    version,
+                    detail: Some(
+                        "claude auth status had conflicting or non-boolean sign-in flags (fail-closed)"
+                            .into(),
+                    ),
+                    verified_providers: BTreeSet::new(),
+                },
+                JsonAuthClassification::NoFlags => AgentRuntimeState {
                     agent: AgentFamily::Claude,
                     installed: true,
                     sign_in: AgentSignInState::Unknown,
@@ -317,74 +339,33 @@ fn probe_codex_strict(
                 };
             }
         };
-        if output.exit != Some(0) {
-            return AgentRuntimeState {
-                agent: AgentFamily::Codex,
-                installed: true,
-                sign_in: AgentSignInState::SignedOut,
-                version,
-                detail: Some("signed out (codex login)".into()),
-                verified_providers: BTreeSet::new(),
-            };
-        }
-        if is_negative_sign_in_text(&output.stdout) || is_negative_sign_in_text(&output.stderr) {
-            return AgentRuntimeState {
-                agent: AgentFamily::Codex,
-                installed: true,
-                sign_in: AgentSignInState::SignedOut,
-                version,
-                detail: Some("signed out (codex login)".into()),
-                verified_providers: BTreeSet::new(),
-            };
-        }
-        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&output.stdout) {
-            let affirmative = ["loggedIn", "logged_in", "authenticated", "isAuthenticated"]
-                .iter()
-                .find_map(|key| map.get(*key));
-            return match affirmative {
-                Some(Value::Bool(true)) => AgentRuntimeState {
-                    agent: AgentFamily::Codex,
-                    installed: true,
-                    sign_in: AgentSignInState::SignedIn,
-                    version,
-                    detail: None,
-                    verified_providers: BTreeSet::new(),
-                },
-                Some(Value::Bool(false)) => AgentRuntimeState {
-                    agent: AgentFamily::Codex,
-                    installed: true,
-                    sign_in: AgentSignInState::SignedOut,
-                    version,
-                    detail: Some("signed out (codex login)".into()),
-                    verified_providers: BTreeSet::new(),
-                },
-                _ => AgentRuntimeState {
-                    agent: AgentFamily::Codex,
-                    installed: true,
-                    sign_in: AgentSignInState::Unknown,
-                    version,
-                    detail: Some("codex login status JSON lacked affirmative sign-in flag".into()),
-                    verified_providers: BTreeSet::new(),
-                },
-            };
-        }
-        if is_affirmative_sign_in_text(&output.stdout) {
-            return AgentRuntimeState {
+        match verify_affirmative_sign_in(output.exit, &output.stdout, &output.stderr) {
+            SignInEvidence::SignedIn => AgentRuntimeState {
                 agent: AgentFamily::Codex,
                 installed: true,
                 sign_in: AgentSignInState::SignedIn,
                 version,
                 detail: None,
                 verified_providers: BTreeSet::new(),
-            };
-        }
-        AgentRuntimeState {
-            agent: AgentFamily::Codex,
-            installed: true,
-            sign_in: AgentSignInState::Unknown,
-            version,
-            detail: Some("codex login status output was ambiguous (fail-closed)".into()),
-            verified_providers: BTreeSet::new(),
+            },
+            SignInEvidence::SignedOut => AgentRuntimeState {
+                agent: AgentFamily::Codex,
+                installed: true,
+                sign_in: AgentSignInState::SignedOut,
+                version,
+                detail: Some("signed out (codex login)".into()),
+                verified_providers: BTreeSet::new(),
+            },
+            SignInEvidence::Unknown => AgentRuntimeState {
+                agent: AgentFamily::Codex,
+                installed: true,
+                sign_in: AgentSignInState::Unknown,
+                version,
+                detail: Some(
+                    "codex login status output was ambiguous or conflicting (fail-closed)".into(),
+                ),
+                verified_providers: BTreeSet::new(),
+            },
         }
     })
 }
@@ -520,6 +501,17 @@ mod tests {
         }
 
         fn add_output(&mut self, bin: &str, args: &[&str], exit: i32, stdout: &str) {
+            self.add_output_with_stderr(bin, args, exit, stdout, "");
+        }
+
+        fn add_output_with_stderr(
+            &mut self,
+            bin: &str,
+            args: &[&str],
+            exit: i32,
+            stdout: &str,
+            stderr: &str,
+        ) {
             self.outputs.insert(
                 (
                     bin.to_owned(),
@@ -528,7 +520,7 @@ mod tests {
                 RunOutput {
                     exit: Some(exit),
                     stdout: stdout.to_owned(),
-                    stderr: String::new(),
+                    stderr: stderr.to_owned(),
                 },
             );
         }
@@ -625,7 +617,7 @@ mod tests {
         // 3. Antigravity: signed in
         probe.add_bin("agy");
         probe.add_output("agy", &["login", "--help"], 0, "  --status  show status\n");
-        probe.add_output("agy", &["login", "--status"], 0, "");
+        probe.add_output("agy", &["login", "--status"], 0, "Signed in\n");
 
         // 4. Cursor: app bundle installed, sign-in unknown -> must fail closed!
         probe.add_path("/Applications/Cursor.app");
@@ -694,17 +686,73 @@ mod tests {
         use crate::agents::signed_in;
         use crate::router::{RouterInput, filter::CandidateModel, route};
 
-        // Generic status parser must never accept exit-0 negative replies as signed in.
+        // Generic v0.4 doctor parser rejects negative phrases and conflicting/false JSON flags.
         assert!(!signed_in(Some(0), "Not logged in\n"));
         assert!(!signed_in(Some(0), "Logged out\n"));
         assert!(!signed_in(Some(0), "Not authenticated\n"));
+        assert!(!signed_in(Some(0), "Authenticated: false\n"));
+        assert!(!signed_in(Some(0), "Not currently logged in\n"));
+        assert!(!signed_in(Some(0), r#"{"loggedIn":false}"#));
+        assert!(!signed_in(
+            Some(0),
+            r#"{"loggedIn":true,"authenticated":false}"#
+        ));
         assert!(signed_in(Some(0), "Logged in using ChatGPT\n"));
         assert!(signed_in(Some(0), r#"{"loggedIn":true}"#));
-        assert!(!signed_in(Some(0), r#"{"loggedIn":false}"#));
 
-        // Codex exit-0 "Not logged in" -> SignedOut; ambiguous empty/unknown -> Unknown (fail-closed)
+        // Strict affirmative parser rejects negatives, conflicts, empty JSON objects, and unknown text.
+        assert_eq!(
+            verify_affirmative_sign_in(Some(0), "Authenticated: false\n", ""),
+            SignInEvidence::SignedOut
+        );
+        assert_eq!(
+            verify_affirmative_sign_in(Some(0), "Not currently logged in\n", ""),
+            SignInEvidence::SignedOut
+        );
+        assert_eq!(
+            verify_affirmative_sign_in(
+                Some(0),
+                r#"{"loggedIn":true,"authenticated":false}"#,
+                ""
+            ),
+            SignInEvidence::Unknown
+        );
+        assert_eq!(
+            verify_affirmative_sign_in(Some(0), r#"{"loggedIn":false}"#, ""),
+            SignInEvidence::SignedOut
+        );
+        assert_eq!(
+            verify_affirmative_sign_in(Some(0), "Status unknown\n", ""),
+            SignInEvidence::Unknown
+        );
+        assert_eq!(
+            verify_affirmative_sign_in(Some(0), "{}", ""),
+            SignInEvidence::Unknown
+        );
+        assert_eq!(
+            verify_affirmative_sign_in(Some(0), "", ""),
+            SignInEvidence::Unknown
+        );
+        assert_eq!(
+            verify_affirmative_sign_in(Some(0), "", "Logged in using ChatGPT\n"),
+            SignInEvidence::SignedIn
+        );
+        assert_eq!(
+            verify_affirmative_sign_in(Some(0), "Logged in\n", "Not logged in\n"),
+            SignInEvidence::Unknown
+        );
+
+        // Codex exit-0 negative, conflicting, empty, or unknown replies must fail closed.
         for (stdout, expected) in [
             ("Not logged in\n", AgentSignInState::SignedOut),
+            ("Authenticated: false\n", AgentSignInState::SignedOut),
+            ("Not currently logged in\n", AgentSignInState::SignedOut),
+            (r#"{"loggedIn":false}"#, AgentSignInState::SignedOut),
+            (
+                r#"{"loggedIn":true,"authenticated":false}"#,
+                AgentSignInState::Unknown,
+            ),
+            ("Status unknown\n", AgentSignInState::Unknown),
             ("", AgentSignInState::Unknown),
             ("status: pending", AgentSignInState::Unknown),
             ("{}", AgentSignInState::Unknown),
@@ -725,10 +773,38 @@ mod tests {
             );
         }
 
-        // Claude exit-0 empty object `{}` or negative text -> fail-closed
+        // Codex affirmative response on stderr alone when stdout is empty is accepted.
+        {
+            let mut probe = FakeProbe::new();
+            probe.add_bin("codex");
+            probe.add_output("codex", &["--version"], 0, "codex-cli 0.178.0\n");
+            probe.add_output_with_stderr(
+                "codex",
+                &["login", "status"],
+                0,
+                "",
+                "Logged in using ChatGPT\n",
+            );
+            let report = discover_agents(&probe, &BTreeMap::new(), Some(AgentFamily::Codex));
+            assert_eq!(
+                report.state_for(AgentFamily::Codex).unwrap().sign_in,
+                AgentSignInState::SignedIn
+            );
+            assert!(report.signed_in_agents().contains(&AgentFamily::Codex));
+        }
+
+        // Claude exit-0 empty object `{}`, conflicting JSON flags, or negative text -> fail-closed
         for (stdout, expected) in [
             ("{}", AgentSignInState::Unknown),
+            (
+                r#"{"loggedIn":true,"authenticated":false}"#,
+                AgentSignInState::Unknown,
+            ),
+            (r#"{"loggedIn":false}"#, AgentSignInState::SignedOut),
             ("Not logged in\n", AgentSignInState::SignedOut),
+            ("Authenticated: false\n", AgentSignInState::SignedOut),
+            ("Not currently logged in\n", AgentSignInState::SignedOut),
+            ("Status unknown\n", AgentSignInState::Unknown),
             ("", AgentSignInState::Unknown),
         ] {
             let mut probe = FakeProbe::new();
@@ -742,6 +818,35 @@ mod tests {
                 "claude stdout={stdout:?}"
             );
             assert!(!report.signed_in_agents().contains(&AgentFamily::Claude));
+        }
+
+        // Antigravity exit-0 requires affirmative auth evidence; negative JSON, conflicts, empty
+        // objects, and arbitrary unknown text must fail closed.
+        for (stdout, expected) in [
+            (r#"{"loggedIn":false}"#, AgentSignInState::SignedOut),
+            (
+                r#"{"loggedIn":true,"authenticated":false}"#,
+                AgentSignInState::Unknown,
+            ),
+            ("Status unknown\n", AgentSignInState::Unknown),
+            ("{}", AgentSignInState::Unknown),
+            ("", AgentSignInState::Unknown),
+            ("Authenticated: false\n", AgentSignInState::SignedOut),
+            ("Not currently logged in\n", AgentSignInState::SignedOut),
+            ("Not logged in\n", AgentSignInState::SignedOut),
+        ] {
+            let mut probe = FakeProbe::new();
+            probe.add_bin("agy");
+            probe.add_output("agy", &["login", "--help"], 0, "  --status  show status\n");
+            probe.add_output("agy", &["login", "--status"], 0, stdout);
+            let report =
+                discover_agents(&probe, &BTreeMap::new(), Some(AgentFamily::Antigravity));
+            assert_eq!(
+                report.state_for(AgentFamily::Antigravity).unwrap().sign_in,
+                expected,
+                "antigravity stdout={stdout:?}"
+            );
+            assert!(!report.signed_in_agents().contains(&AgentFamily::Antigravity));
         }
 
         // OpenCode: empty connection objects `{}` or missing provider id must NOT count as signed in.

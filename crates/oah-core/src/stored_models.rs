@@ -620,9 +620,10 @@ fn build_candidate_from_model(
     )
 }
 
-/// Build a single validated [`CandidateModel`] from an explicit catalog row (e.g., an explicitly
-/// pinned hidden model or a Claude full model ID resolved to its listed family row), preserving
-/// exact literal efforts, capabilities, and availability without inventing metadata.
+/// Build a single validated [`CandidateModel`] and its per-model [`ScoreProvenance`] from an
+/// explicit catalog row (e.g., an explicitly pinned hidden model or a Claude full model ID
+/// resolved to its listed family row), preserving exact literal efforts, capabilities,
+/// availability, and score attribution without inventing metadata.
 fn candidate_for_explicit_model(
     models_dir: &Path,
     agent: crate::router::filter::AgentFamily,
@@ -631,7 +632,7 @@ fn candidate_for_explicit_model(
     model_id: &str,
     fetch_scores: bool,
     settings: Option<&SelectionSettings>,
-) -> crate::router::filter::CandidateModel {
+) -> (crate::router::filter::CandidateModel, Option<ScoreProvenance>) {
     let legacy_engine = match agent {
         crate::router::filter::AgentFamily::Claude => Some(Engine::Claude),
         crate::router::filter::AgentFamily::Codex => Some(Engine::Codex),
@@ -679,7 +680,6 @@ fn candidate_for_explicit_model(
         prepared_scores.as_ref(),
         true,
     )
-    .0
 }
 
 fn lookup_benchmark_tasks<'a>(
@@ -702,10 +702,9 @@ fn lookup_benchmark_tasks<'a>(
     if let Some(tasks) = lookup_in(active) {
         return Some((tasks, active));
     }
-    if legacy_engine.is_none()
-        && let Some(benchmarks) = stored
-    {
-        if let Some(aa) = &benchmarks.aa
+    if let Some(benchmarks) = stored {
+        if legacy_engine.is_none()
+            && let Some(aa) = &benchmarks.aa
             && let Some(tasks) = lookup_in(aa)
         {
             return Some((tasks, aa));
@@ -1143,5 +1142,138 @@ mod router_candidate_tests {
                 .contains_key(&(AgentFamily::Antigravity, "custom-unscored-id".to_owned())),
             "unscored model must not falsely inherit any benchmark attribution"
         );
+
+        // L1R-C5: Explicit pin helper (`candidate_for_explicit_model`) must preserve exact per-model
+        // ScoreProvenance (Epoch AI for older `gpt-6-sol` under partial AA cache covering only `gpt-6.1-sol`).
+        let codex_entry = catalog::Entry {
+            cli_version: Some("0.163.0".into()),
+            checked_at: Some("2099-01-01T00:00:00Z".into()),
+            source: "test".into(),
+            models: vec![
+                catalog::Model {
+                    name: "gpt-6-sol".into(),
+                    listed: true,
+                    available: Some(true),
+                    marked_dead: Some(false),
+                    efforts: vec!["low".into(), "medium".into(), "high".into()],
+                    ..catalog::Model::default()
+                },
+                catalog::Model {
+                    name: "gpt-6.1-sol".into(),
+                    listed: true,
+                    available: Some(true),
+                    marked_dead: Some(false),
+                    efforts: vec!["low".into(), "medium".into(), "high".into()],
+                    ..catalog::Model::default()
+                },
+                catalog::Model {
+                    name: "custom-unscored-id".into(),
+                    listed: true,
+                    available: Some(true),
+                    marked_dead: Some(false),
+                    efforts: vec!["low".into(), "medium".into(), "high".into()],
+                    ..catalog::Model::default()
+                },
+            ],
+        };
+        let (_, older_sol_prov) = candidate_for_explicit_model(
+            &models_dir,
+            AgentFamily::Codex,
+            &codex_entry,
+            &codex_entry.models[0],
+            "gpt-6-sol",
+            true,
+            None,
+        );
+        let older_sol_prov = older_sol_prov.expect("gpt-6-sol must retain Epoch AI provenance");
+        assert_eq!(older_sol_prov.source, "Epoch AI");
+        assert!(older_sol_prov.credit.contains("Epoch AI"));
+
+        let (_, newer_sol_prov) = candidate_for_explicit_model(
+            &models_dir,
+            AgentFamily::Codex,
+            &codex_entry,
+            &codex_entry.models[1],
+            "gpt-6.1-sol",
+            true,
+            None,
+        );
+        let newer_sol_prov = newer_sol_prov.expect("gpt-6.1-sol must retain AA provenance");
+        assert_eq!(newer_sol_prov.source, "Artificial Analysis");
+
+        let (_, unscored_prov) = candidate_for_explicit_model(
+            &models_dir,
+            AgentFamily::Codex,
+            &codex_entry,
+            &codex_entry.models[2],
+            "custom-unscored-id",
+            true,
+            None,
+        );
+        assert!(
+            unscored_prov.is_none(),
+            "explicit unscored candidate must not inherit agent-wide provenance"
+        );
+    }
+
+    #[test]
+    fn live_refresh_preserves_unknown_liveness_and_rejects_malformed_booleans() {
+        let dir = tempfile::tempdir().unwrap();
+        let codex_home = dir.path().join("codex-home");
+        fs::create_dir_all(&codex_home).unwrap();
+        fs::write(
+            codex_home.join("models_cache.json"),
+            serde_json::to_vec(&json!({
+                "models": [
+                    {
+                        "slug": "missing-liveness",
+                        "visibility": "list",
+                        "supported_reasoning_levels": ["low", "medium", "high"]
+                    },
+                    {
+                        "slug": "malformed-liveness",
+                        "visibility": "list",
+                        "supported_reasoning_levels": ["low", "medium", "high"],
+                        "available": "unknown",
+                        "marked_dead": "true"
+                    },
+                    {
+                        "slug": "explicit-liveness",
+                        "visibility": "list",
+                        "supported_reasoning_levels": ["low", "medium", "high"],
+                        "available": true,
+                        "marked_dead": false
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let env = crate::paths::Env::new(dir.path())
+            .unwrap()
+            .with("CODEX_HOME", &codex_home);
+        let codex_rows = current::codex_models_for_test(&env);
+        assert_eq!(codex_rows.len(), 2, "malformed-liveness row must be rejected");
+        let missing = codex_rows
+            .iter()
+            .find(|m| m.name == "missing-liveness")
+            .expect("missing-liveness preserved with None metadata");
+        assert_eq!(missing.available, None);
+        assert_eq!(missing.marked_dead, None);
+        let explicit = codex_rows
+            .iter()
+            .find(|m| m.name == "explicit-liveness")
+            .expect("explicit-liveness preserved with explicit booleans");
+        assert_eq!(explicit.available, Some(true));
+        assert_eq!(explicit.marked_dead, Some(false));
+
+        let claude_rows = current::claude_models_for_test(
+            "--model MODEL use 'opus', 'sonnet', or 'haiku'\n--effort LEVEL (low, medium, high)\n",
+        );
+        assert_eq!(claude_rows.len(), 3);
+        for row in &claude_rows {
+            assert_eq!(row.available, None);
+            assert_eq!(row.marked_dead, None);
+        }
     }
 }
