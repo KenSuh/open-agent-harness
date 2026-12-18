@@ -30,7 +30,8 @@ STALE_EFFORT_CLAIM = re.compile(
     r"|highest\s+(?:allowed\s+)?effort\s+is\s+xhigh"
     r"|xhigh\s+is\s+the\s+(?:highest|top|maximum)",
     re.IGNORECASE)
-# Historical Python-only codes still documented in guides/troubleshooting after the Pure Rust transition.
+# Historical codes still documented in guides/troubleshooting after the Pure Rust transition
+# and v1.9.1 retirement of Jev difficulty tiering in favor of the pure Rust local router.
 RETIRED_CODES: Final[set[str]] = {
     "OAH_CAPABILITY_RECEIVING_FAILED",
     "OAH_DESIGN_APPLIED",
@@ -45,6 +46,8 @@ RETIRED_CODES: Final[set[str]] = {
     "OAH_LAND_POLICY_LOOSENED",
     "OAH_LAND_REVIEW_REQUIRED",
     "OAH_LAND_SCAN_REQUIRED",
+    "OAH_RERANK_SCOPE_WIDENED",
+    "OAH_RERANK_SECRET",
     "OAH_REVIEW_ATTEMPTS_EXHAUSTED",
     "OAH_REVIEW_DIRTY_TREE",
     "OAH_REVIEW_VERSION_MISMATCH",

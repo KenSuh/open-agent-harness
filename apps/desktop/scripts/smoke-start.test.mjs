@@ -16,7 +16,7 @@ const run = promisify(execFile);
 const mac = { skip: process.platform !== "darwin" || process.arch !== "arm64" };
 const linux = { skip: process.platform !== "linux" || process.arch !== "x64" };
 const previousVersion = "1.7.14";
-const candidateVersion = "1.9.0";
+const candidateVersion = "1.9.1";
 
 function tempDir(t) {
   const root = mkdtempSync(join(realpathSync(tmpdir()), "oah-smoke-fixture-"));

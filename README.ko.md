@@ -17,14 +17,14 @@
 
 # open-agent-harness (`oah`)
 
-**`v1.9.0` · `100% Pure Rust` · `macOS / Windows / Linux`** — 자동 시작 로컬 Supervisor, 결정적 영향 지도, 경로 예약 리스, 증거 게이트로 AI 개발팀을 운영합니다. **Orca, tmux, VS Code, Cursor, 단독 터미널** 어디서든 **로그인된 에이전트 하나만 있으면** 바로 시작할 수 있습니다.
+**`v1.9.1` · `100% Pure Rust` · `macOS / Windows / Linux`** — 자동 시작 로컬 Supervisor, 결정적 영향 지도, 경로 예약 리스, 증거 게이트로 AI 개발팀을 운영합니다. **Orca, tmux, VS Code, Cursor, 단독 터미널** 어디서든 **로그인된 에이전트 하나만 있으면** 바로 시작할 수 있습니다.
 
 <p>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.0/OAH_1.9.0_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="macOS 13 이상 Apple Silicon Mac용 OAH 다운로드"></a>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.0/OAH_1.9.0_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Windows 11 x64용 OAH 다운로드"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.1/OAH_1.9.1_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="macOS 13 이상 Apple Silicon Mac용 OAH 다운로드"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.1/OAH_1.9.1_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Windows 11 x64용 OAH 다운로드"></a>
 </p>
 
-[빠른 설치](#데스크톱-앱) · [원샷 설정 프롬프트](#데스크톱-앱-경로-팀-구성하기) · [자동 Supervisor](#자동-supervisor-동작-원리) · [토큰 80% 절감](#oah가-토큰과-시간을-최대-80-줄이는-방법) · [작업 흐름](#어떻게-동작하는가) · [문서](#문서) · [릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.0) · [SHA256SUMS](https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.0/SHA256SUMS)
+[빠른 설치](#데스크톱-앱) · [원샷 설정 프롬프트](#데스크톱-앱-경로-팀-구성하기) · [자동 Supervisor](#자동-supervisor-동작-원리) · [토큰 80% 절감](#oah가-토큰과-시간을-최대-80-줄이는-방법) · [작업 흐름](#어떻게-동작하는가) · [문서](#문서) · [릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.1) · [SHA256SUMS](https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.1/SHA256SUMS)
 
 ---
 
@@ -32,15 +32,15 @@
 
 ### 데스크톱 앱
 
-`PATH`에 [Git 2.31 이상](https://git-scm.com/downloads)만 있으면 됩니다(`git --version`) — **Python 런타임 불필요**. 실행 전에 [`SHA256SUMS`](https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.0/SHA256SUMS)로 체크섬을 확인하세요.
+`PATH`에 [Git 2.31 이상](https://git-scm.com/downloads)만 있으면 됩니다(`git --version`) — **Python 런타임 불필요**. 실행 전에 [`SHA256SUMS`](https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.1/SHA256SUMS)로 체크섬을 확인하세요.
 
 | 플랫폼 | 다운로드 및 해시 검증 | 첫 실행 및 CLI 안내 |
 |---|---|---|
-| **macOS** (Apple Silicon, 13+) | [`OAH_1.9.0_aarch64.dmg`](https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.0/OAH_1.9.0_aarch64.dmg) · `shasum -a 256` | **응용 프로그램**으로 복사. ad hoc 서명 앱이므로 처음 한 번 **시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기** 허용. [macOS 안내](docs/ko/install-macos.md) |
-| **Windows** (Windows 11 x64) | [`OAH_1.9.0_x64-setup.exe`](https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.0/OAH_1.9.0_x64-setup.exe) · `Get-FileHash -Algorithm SHA256` | 미서명 NSIS 설치 파일. 해시 확인 후 SmartScreen에서 **추가 정보 → 실행** 선택. [Windows 안내](docs/ko/install-windows.md) |
-| **Linux** (`x86_64`) | [`.deb` / `.AppImage` / `.tar.gz`](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.0) · `sha256sum` | `.deb`은 `/usr/bin/oah` 자동 설치, `.AppImage`는 `~/.oah/bin`을 `PATH`에 추가하거나 단독 CLI `.tar.gz` 사용. [Linux 안내](docs/ko/install-linux.md) |
+| **macOS** (Apple Silicon, 13+) | [`OAH_1.9.1_aarch64.dmg`](https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.1/OAH_1.9.1_aarch64.dmg) · `shasum -a 256` | **응용 프로그램**으로 복사. ad hoc 서명 앱이므로 처음 한 번 **시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기** 허용. [macOS 안내](docs/ko/install-macos.md) |
+| **Windows** (Windows 11 x64) | [`OAH_1.9.1_x64-setup.exe`](https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.1/OAH_1.9.1_x64-setup.exe) · `Get-FileHash -Algorithm SHA256` | 미서명 NSIS 설치 파일. 해시 확인 후 SmartScreen에서 **추가 정보 → 실행** 선택. [Windows 안내](docs/ko/install-windows.md) |
+| **Linux** (`x86_64`) | [`.deb` / `.AppImage` / `.tar.gz`](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.1) · `sha256sum` | `.deb`은 `/usr/bin/oah` 자동 설치, `.AppImage`는 `~/.oah/bin`을 `PATH`에 추가하거나 단독 CLI `.tar.gz` 사용. [Linux 안내](docs/ko/install-linux.md) |
 
-- **터미널 CLI** — OAH 데스크톱 **설정 → 일반 → 터미널 명령 → 'oah' CLI를 PATH에 설치**(또는 `cargo build --release -p oah-cli` 소스 빌드) 후 `oah --version`(`oah 1.9.0`)으로 확인합니다.
+- **터미널 CLI** — OAH 데스크톱 **설정 → 일반 → 터미널 명령 → 'oah' CLI를 PATH에 설치**(또는 `cargo build --release -p oah-cli` 소스 빌드) 후 `oah --version`(`oah 1.9.1`)으로 확인합니다.
 - **앱 업데이트** — **설정 → 일반 → 앱 업데이트 확인 → 설치 후 다시 시작**에서 서명 검증 후 자동 업데이트합니다.
 
 ---

@@ -2443,7 +2443,7 @@ dependencies = [
 
 [[package]]
 name = "oah-cli"
-version = "1.9.0"
+version = "1.9.1"
 dependencies = [
  "clap",
  "fancy-regex",
@@ -2457,7 +2457,7 @@ dependencies = [
 
 [[package]]
 name = "oah-conformance"
-version = "1.9.0"
+version = "1.9.1"
 dependencies = [
  "num-bigint",
  "oah-core",
@@ -2467,7 +2467,7 @@ dependencies = [
 
 [[package]]
 name = "oah-core"
-version = "1.9.0"
+version = "1.9.1"
 dependencies = [
  "base64 0.23.1",
  "caseless",
@@ -2510,7 +2510,7 @@ dependencies = [
 
 [[package]]
 name = "oah-desktop"
-version = "1.9.0"
+version = "1.9.1"
 dependencies = [
  "oah-core",
  "serde",

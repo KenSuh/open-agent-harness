@@ -17,14 +17,14 @@
 
 # open-agent-harness (`oah`)
 
-**`v1.9.0` · `100% Pure Rust` · `macOS / Windows / Linux`** — Set up your AI coding team with an auto-starting local supervisor, deterministic impact maps, path-reserving leases, and evidence gates. Works with **any signed-in agent** across **Orca, tmux, VS Code, Cursor, or standalone terminals**.
+**`v1.9.1` · `100% Pure Rust` · `macOS / Windows / Linux`** — Set up your AI coding team with an auto-starting local supervisor, deterministic impact maps, path-reserving leases, and evidence gates. Works with **any signed-in agent** across **Orca, tmux, VS Code, Cursor, or standalone terminals**.
 
 <p>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.0/OAH_1.9.0_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="Download OAH for macOS 13 or later on Apple silicon"></a>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.0/OAH_1.9.0_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Download OAH for Windows 11 x64"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.1/OAH_1.9.1_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="Download OAH for macOS 13 or later on Apple silicon"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.1/OAH_1.9.1_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Download OAH for Windows 11 x64"></a>
 </p>
 
-[Quick Install](#desktop-app) · [1-Shot Setup Prompt](#desktop-app-path-set-up-your-team) · [Auto-Supervisor](#how-auto-supervisor-works) · [Save 80% Tokens](#how-oah-saves-up-to-80-tokens--time) · [Workflow Swimlane](#how-it-works) · [Docs](#documentation) · [Release Notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.0) · [SHA256SUMS](https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.0/SHA256SUMS)
+[Quick Install](#desktop-app) · [1-Shot Setup Prompt](#desktop-app-path-set-up-your-team) · [Auto-Supervisor](#how-auto-supervisor-works) · [Save 80% Tokens](#how-oah-saves-up-to-80-tokens--time) · [Workflow Swimlane](#how-it-works) · [Docs](#documentation) · [Release Notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.1) · [SHA256SUMS](https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.1/SHA256SUMS)
 
 ---
 
@@ -32,15 +32,15 @@
 
 ### Desktop app
 
-Requires [Git 2.31+](https://git-scm.com/downloads) on `PATH` (`git --version`) — **zero Python runtime required**. Verify downloads against [`SHA256SUMS`](https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.0/SHA256SUMS) before opening.
+Requires [Git 2.31+](https://git-scm.com/downloads) on `PATH` (`git --version`) — **zero Python runtime required**. Verify downloads against [`SHA256SUMS`](https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.1/SHA256SUMS) before opening.
 
 | Platform | Download & Verify | First-Launch & CLI Note |
 |---|---|---|
-| **macOS** (Apple silicon, 13+) | [`OAH_1.9.0_aarch64.dmg`](https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.0/OAH_1.9.0_aarch64.dmg) · `shasum -a 256` | Drag to **Applications**. Ad hoc signed: allow once in **System Settings → Privacy & Security → Open Anyway**. [macOS guide](docs/install-macos.md) |
-| **Windows** (Windows 11 x64) | [`OAH_1.9.0_x64-setup.exe`](https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.0/OAH_1.9.0_x64-setup.exe) · `Get-FileHash -Algorithm SHA256` | Unsigned NSIS installer: after verifying SHA-256, choose **More info → Run anyway** on SmartScreen. [Windows guide](docs/install-windows.md) |
-| **Linux** (`x86_64`) | [`.deb` / `.AppImage` / `.tar.gz`](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.0) · `sha256sum` | `.deb` installs `/usr/bin/oah`; for `.AppImage` add `~/.oah/bin` to `PATH`, or extract the standalone CLI `.tar.gz`. [Linux guide](docs/install-linux.md) |
+| **macOS** (Apple silicon, 13+) | [`OAH_1.9.1_aarch64.dmg`](https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.1/OAH_1.9.1_aarch64.dmg) · `shasum -a 256` | Drag to **Applications**. Ad hoc signed: allow once in **System Settings → Privacy & Security → Open Anyway**. [macOS guide](docs/install-macos.md) |
+| **Windows** (Windows 11 x64) | [`OAH_1.9.1_x64-setup.exe`](https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.1/OAH_1.9.1_x64-setup.exe) · `Get-FileHash -Algorithm SHA256` | Unsigned NSIS installer: after verifying SHA-256, choose **More info → Run anyway** on SmartScreen. [Windows guide](docs/install-windows.md) |
+| **Linux** (`x86_64`) | [`.deb` / `.AppImage` / `.tar.gz`](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.1) · `sha256sum` | `.deb` installs `/usr/bin/oah`; for `.AppImage` add `~/.oah/bin` to `PATH`, or extract the standalone CLI `.tar.gz`. [Linux guide](docs/install-linux.md) |
 
-- **Terminal CLI:** In OAH Desktop, open **Settings → General → Terminal command → Install 'oah' CLI to PATH** (or build from source with `cargo build --release -p oah-cli`), then verify `oah --version` (`oah 1.9.0`).
+- **Terminal CLI:** In OAH Desktop, open **Settings → General → Terminal command → Install 'oah' CLI to PATH** (or build from source with `cargo build --release -p oah-cli`), then verify `oah --version` (`oah 1.9.1`).
 - **In-app updates:** Open **Settings → General → Check for app updates → Install and restart** (release signature verified).
 
 ---
