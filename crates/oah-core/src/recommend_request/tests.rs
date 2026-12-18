@@ -2,7 +2,9 @@ use super::*;
 use crate::agents::{Os, Probe, Resolution, Resolved, RunError, RunOutput};
 use crate::app::Session;
 use crate::dto::{JevApprovalScope, JevInput};
-use crate::net::{Client, NetError, RecordingTransport, Request as NetRequest, Row, Token, jev_probe};
+use crate::net::{
+    Client, NetError, RecordingTransport, Request as NetRequest, Row, Token, jev_probe,
+};
 use crate::paths::Env;
 use crate::project_tools::jev_project;
 use crate::router::{

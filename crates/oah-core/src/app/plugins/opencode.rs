@@ -215,7 +215,13 @@ fn read_configs(
     project_id: Option<&str>,
 ) -> Result<(), Problem> {
     for name in ["opencode.json", "opencode.jsonc", "tui.json", "tui.jsonc"] {
-        read_file(known, &directory.join(name), scope, install_root, project_id)?;
+        read_file(
+            known,
+            &directory.join(name),
+            scope,
+            install_root,
+            project_id,
+        )?;
     }
     Ok(())
 }

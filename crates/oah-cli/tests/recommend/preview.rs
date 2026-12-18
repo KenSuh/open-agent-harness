@@ -158,10 +158,15 @@ impl Project {
     }
 
     fn catalog(&self, stamp: &str, version: &str, names: &[&str]) {
-        let models: Vec<_> = names.iter().map(|name| json!({
-            "name": name, "listed": true, "available": true, "marked_dead": false,
-            "efforts": ["low", "medium", "high", "xhigh", "max"]
-        })).collect();
+        let models: Vec<_> = names
+            .iter()
+            .map(|name| {
+                json!({
+                    "name": name, "listed": true, "available": true, "marked_dead": false,
+                    "efforts": ["low", "medium", "high", "xhigh", "max"]
+                })
+            })
+            .collect();
         self.write(
             "state/models/catalog.json",
             serde_json::to_vec(&json!({"codex": {
@@ -681,7 +686,15 @@ fn all_eight_engines_accepted_and_signed_out_or_unknown_accounts_fail_closed() {
     let project = Project::new();
     // 1. All 8 engines (+ agy alias) are accepted by CLI parser (never exit code 2),
     //    and unverified / missing / unknown agents fail closed with OAH_ROUTER_NO_ELIGIBLE_CANDIDATE.
-    for engine in ["gemini", "grok", "cursor", "copilot", "opencode", "antigravity", "agy"] {
+    for engine in [
+        "gemini",
+        "grok",
+        "cursor",
+        "copilot",
+        "opencode",
+        "antigravity",
+        "agy",
+    ] {
         let (json_out, _) = run(&project, QUICK, &["--engine", engine], None);
         assert_eq!(
             json_out.status.code(),
@@ -762,7 +775,10 @@ exit 91
         assert_eq!(payload["model"]["source"], "local-router");
         assert_eq!(payload["router"]["status"], "selected");
         assert_eq!(payload["router"]["selected"]["agent"], "antigravity");
-        assert_eq!(payload["router"]["selected"]["model_id"], "gemini-4-neon-high");
+        assert_eq!(
+            payload["router"]["selected"]["model_id"],
+            "gemini-4-neon-high"
+        );
     }
 }
 
@@ -821,7 +837,10 @@ fn review_floor_refuses_all_below_floor_pool_and_marks_unscored_pool_unchecked()
 #[test]
 fn packet_request_with_stage_uses_single_constrained_decision_and_validates_config() {
     let project = Project::new();
-    project.write("repo/ask.txt", "Review the lock ordering and router invariants.");
+    project.write(
+        "repo/ask.txt",
+        "Review the lock ordering and router invariants.",
+    );
     project.catalog("2000-01-01T00:00:00Z", "0.163.0", &["gpt-6.1-terra"]);
     project.write("home/.codex/models_cache.json", "not JSON");
 
@@ -890,7 +909,10 @@ fn packet_request_with_stage_uses_single_constrained_decision_and_validates_conf
     assert_eq!(payload["router"]["status"], "selected");
     assert_eq!(payload["router"]["selected"]["agent"], "codex");
     assert_eq!(payload["router"]["selected"]["model_id"], "gpt-6.1-terra");
-    assert_eq!(payload["router"]["selected"]["effort"], payload["model"]["effort"]);
+    assert_eq!(
+        payload["router"]["selected"]["effort"],
+        payload["model"]["effort"]
+    );
     let text_out = String::from_utf8_lossy(&ok_text.stdout);
     assert!(text_out.contains("OAH_RECOMMEND_MODEL engine=codex stage=review"));
     assert!(text_out.contains("model=gpt-6.1-terra"));
@@ -969,11 +991,24 @@ exit 91
     // L1R-C5: Codex catalog with `gpt-6-sol` and `gpt-6.1-sol` under partial AA cache covering
     // only `gpt-6.1-sol` must credit Epoch AI identically across `allowed_models`, explicit
     // `tiers.low.model` pin, and `tier_pools.low` (while pinning `gpt-6.1-sol` credits AA).
-    project.catalog("2099-01-01T00:00:00Z", "0.163.0", &["gpt-6-sol", "gpt-6.1-sol"]);
+    project.catalog(
+        "2099-01-01T00:00:00Z",
+        "0.163.0",
+        &["gpt-6-sol", "gpt-6.1-sol"],
+    );
     for (label, cfg) in [
-        ("allowed_models", "[engines.codex]\nallowed_models = ['gpt-6-sol']\n"),
-        ("tier_pin", "[engines.codex.tiers.low]\nmodel = 'gpt-6-sol'\n"),
-        ("tier_pool", "[engines.codex.tier_pools]\nlow = ['gpt-6-sol']\n"),
+        (
+            "allowed_models",
+            "[engines.codex]\nallowed_models = ['gpt-6-sol']\n",
+        ),
+        (
+            "tier_pin",
+            "[engines.codex.tiers.low]\nmodel = 'gpt-6-sol'\n",
+        ),
+        (
+            "tier_pool",
+            "[engines.codex.tier_pools]\nlow = ['gpt-6-sol']\n",
+        ),
     ] {
         project.config(cfg);
         let (out, _) = run(&project, QUICK, &["--engine", "codex"], None);
@@ -1269,7 +1304,10 @@ esac
     );
     let payload: Value = serde_json::from_slice(&oc_ok.stdout).unwrap();
     assert_eq!(payload["model"]["model"], "provider-a/model");
-    assert_eq!(payload["router"]["selected"]["model_id"], "provider-a/model");
+    assert_eq!(
+        payload["router"]["selected"]["model_id"],
+        "provider-a/model"
+    );
 
     // 3. Malformed efforts schema `{"medium": false}` in catalog.json must fail closed with OAH_STATE_CORRUPT!
     project.write(

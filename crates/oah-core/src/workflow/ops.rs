@@ -635,7 +635,9 @@ pub fn rules_sync_at(ctx: &Ctx<'_>, root: &Path, req: RulesSyncReq) -> Result<Ru
     let mut result = rules_sync_at_with_lang(ctx, root, req, None)?;
     if result.synced && register_mcp {
         let report = crate::init::mcp::register_detected(ctx.env);
-        result.mcp = Some(crate::dto::McpRegistrationDto::from_report(ctx.env, &report));
+        result.mcp = Some(crate::dto::McpRegistrationDto::from_report(
+            ctx.env, &report,
+        ));
     }
     Ok(result)
 }

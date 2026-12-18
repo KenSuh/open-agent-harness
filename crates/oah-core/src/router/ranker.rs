@@ -193,7 +193,12 @@ mod tests {
     use super::*;
     use crate::router::signals::{SignalInput, score_stage1};
 
-    fn make_candidate(agent: AgentFamily, model_id: &str, quality: f64, cost: f64) -> CandidateModel {
+    fn make_candidate(
+        agent: AgentFamily,
+        model_id: &str,
+        quality: f64,
+        cost: f64,
+    ) -> CandidateModel {
         CandidateModel {
             agent,
             model_id: model_id.to_string(),

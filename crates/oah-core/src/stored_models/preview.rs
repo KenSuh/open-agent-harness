@@ -196,8 +196,7 @@ pub fn route_model_for_project_with_probe(
     }
 
     // 3. Discover verified local sign-in state via `crate::agents::Probe` (fail-closed on unknown/signed-out).
-    let discovery: AgentDiscoveryReport =
-        discover_agents(probe, &configured_commands, only_agent);
+    let discovery: AgentDiscoveryReport = discover_agents(probe, &configured_commands, only_agent);
     let signed_in = discovery.signed_in_agents();
     let verified_opencode_providers = discovery.verified_opencode_providers();
 
@@ -351,9 +350,13 @@ pub fn route_model_for_project_with_probe(
     // Apply the exact same review-floor admission decision (`OAH_MODEL_BELOW_FLOOR` / `floor_checked`)
     // to both normal and explicit-allow paths; never leave below-floor models eligible with
     // `floor_checked=true`.
-    let legacy_prepared = legacy_current
-        .as_ref()
-        .map(|(engine, current)| (*engine, current, stored_models.prepare_entry(*engine, &current.entry, &settings)));
+    let legacy_prepared = legacy_current.as_ref().map(|(engine, current)| {
+        (
+            *engine,
+            current,
+            stored_models.prepare_entry(*engine, &current.entry, &settings),
+        )
+    });
 
     if let Some((_, current, prepared)) = &legacy_prepared
         && req.stage == Some("review")
@@ -481,9 +484,7 @@ pub(crate) fn configured_agent_commands_from_config(
     config: &SourceConfig,
     settings: Option<&SelectionSettings>,
 ) -> BTreeMap<AgentFamily, Vec<String>> {
-    let mut commands = settings
-        .map(configured_agent_commands)
-        .unwrap_or_default();
+    let mut commands = settings.map(configured_agent_commands).unwrap_or_default();
     if let Ok(raw_agents) = config.section("agents", &crate::config::SourceTable::new()) {
         for agent_id in AgentId::ALL {
             if let Some(crate::config::SourceValue::Table(tbl)) = raw_agents.get(agent_id.as_str())

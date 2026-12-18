@@ -381,9 +381,8 @@ fn doctor_exits_zero_only_when_every_agent_the_stages_use_is_usable() {
 
 #[test]
 fn configured_copilot_wrapper_forwards_stdin_rpc_and_honors_negative_status_despite_gh_auth() {
-    let (_dir, session) = opened(
-        "[agents.copilot]\ncommand = [\"node\", \"/opt/copilot/wrapper.js\"]\n",
-    );
+    let (_dir, session) =
+        opened("[agents.copilot]\ncommand = [\"node\", \"/opt/copilot/wrapper.js\"]\n");
     let cancel = CancelToken::new();
     let ctx = session.ctx(&cancel, &NoProgress);
     let neg_body = r#"{"jsonrpc":"2.0","id":1,"result":{"isAuthenticated":false}}"#;

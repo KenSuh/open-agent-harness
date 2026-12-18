@@ -453,8 +453,10 @@ mod tests {
         }
 
         fn add_bin(&mut self, name: &str) {
-            self.binaries
-                .insert(name.to_owned(), PathBuf::from(format!("/usr/local/bin/{name}")));
+            self.binaries.insert(
+                name.to_owned(),
+                PathBuf::from(format!("/usr/local/bin/{name}")),
+            );
         }
 
         fn add_output(&mut self, bin: &str, args: &[&str], exit: i32, stdout: &str) {
@@ -670,11 +672,7 @@ mod tests {
             SignInEvidence::SignedOut
         );
         assert_eq!(
-            verify_affirmative_sign_in(
-                Some(0),
-                r#"{"loggedIn":true,"authenticated":false}"#,
-                ""
-            ),
+            verify_affirmative_sign_in(Some(0), r#"{"loggedIn":true,"authenticated":false}"#, ""),
             SignInEvidence::Unknown
         );
         assert_eq!(
@@ -799,14 +797,17 @@ mod tests {
             probe.add_bin("agy");
             probe.add_output("agy", &["login", "--help"], 0, "  --status  show status\n");
             probe.add_output("agy", &["login", "--status"], 0, stdout);
-            let report =
-                discover_agents(&probe, &BTreeMap::new(), Some(AgentFamily::Antigravity));
+            let report = discover_agents(&probe, &BTreeMap::new(), Some(AgentFamily::Antigravity));
             assert_eq!(
                 report.state_for(AgentFamily::Antigravity).unwrap().sign_in,
                 expected,
                 "antigravity stdout={stdout:?}"
             );
-            assert!(!report.signed_in_agents().contains(&AgentFamily::Antigravity));
+            assert!(
+                !report
+                    .signed_in_agents()
+                    .contains(&AgentFamily::Antigravity)
+            );
         }
 
         // OpenCode: empty connection objects `{}` or missing provider id must NOT count as signed in.
@@ -843,7 +844,10 @@ mod tests {
         let signed_in_set = report.signed_in_agents();
         let verified_providers = report.verified_opencode_providers();
         assert!(signed_in_set.contains(&AgentFamily::OpenCode));
-        assert_eq!(verified_providers, BTreeSet::from(["provider-a".to_owned()]));
+        assert_eq!(
+            verified_providers,
+            BTreeSet::from(["provider-a".to_owned()])
+        );
 
         let make_oc = |model_id: &str| CandidateModel {
             agent: AgentFamily::OpenCode,
@@ -900,13 +904,15 @@ mod tests {
             routed
                 .rejected
                 .iter()
-                .any(|r| r.model_id == "provider-b/model" && r.reason == "opencode_provider_not_signed_in")
+                .any(|r| r.model_id == "provider-b/model"
+                    && r.reason == "opencode_provider_not_signed_in")
         );
         assert!(
             routed
                 .rejected
                 .iter()
-                .any(|r| r.model_id == "unqualified-model" && r.reason == "opencode_provider_unqualified")
+                .any(|r| r.model_id == "unqualified-model"
+                    && r.reason == "opencode_provider_unqualified")
         );
     }
 
@@ -915,7 +921,12 @@ mod tests {
         // Grok signed in via `grok models` Available models section
         let mut grok_in = FakeProbe::new();
         grok_in.add_bin("grok");
-        grok_in.add_output("grok", &["--version"], 0, "grok 1.0.112 (87734434fd21) [stable]\n");
+        grok_in.add_output(
+            "grok",
+            &["--version"],
+            0,
+            "grok 1.0.112 (87734434fd21) [stable]\n",
+        );
         grok_in.add_output(
             "grok",
             &["models"],
@@ -965,7 +976,12 @@ mod tests {
         cursor_in.add_bin("cursor-agent");
         cursor_in.add_output("cursor-agent", &["--help"], 0, "Cursor Agent CLI\n");
         cursor_in.add_output("cursor-agent", &["--version"], 0, "2026.02.27-e7d2ef6\n");
-        cursor_in.add_output("cursor-agent", &["status"], 0, "Logged in as synthetic@example.test\n");
+        cursor_in.add_output(
+            "cursor-agent",
+            &["status"],
+            0,
+            "Logged in as synthetic@example.test\n",
+        );
         let report = discover_agents(&cursor_in, &BTreeMap::new(), Some(AgentFamily::Cursor));
         assert_eq!(
             report.state_for(AgentFamily::Cursor).unwrap().sign_in,

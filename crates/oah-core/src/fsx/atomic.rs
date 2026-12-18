@@ -406,7 +406,7 @@ pub fn publish_new(path: &Path, bytes: &[u8]) -> Result<WriteReceipt, FsxError> 
 
 /// Writes a new private file (`0600` without extended ACLs on Unix; protected user-only DACL on
 /// Windows) that must not exist yet, never replacing one that does.
-#[cfg(any(not(unix), test))]
+#[cfg(test)]
 pub(crate) fn publish_new_private(path: &Path, bytes: &[u8]) -> Result<WriteReceipt, FsxError> {
     publish_new_private_checked(path, bytes, || Ok(()))
 }
@@ -716,8 +716,8 @@ pub(crate) fn publish_new_private_at_dir(
             ));
         }
         Err(error) if error.kind() == io::ErrorKind::Unsupported => {
-            let linked = rx::linkat(dir, &temp_name, dir, name, AtFlags::empty())
-                .map_err(io::Error::from);
+            let linked =
+                rx::linkat(dir, &temp_name, dir, name, AtFlags::empty()).map_err(io::Error::from);
             let _ = rx::unlinkat(dir, &temp_name, AtFlags::empty());
             match linked {
                 Ok(()) => {}

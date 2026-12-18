@@ -193,9 +193,7 @@ impl EngineExecutionAdapter for BuiltinEngineAdapter {
         // (e.g. an empty FakeProbe paired with a tempdir bin PATH), allow resolving the verified
         // candidate binary name (never bare `agent` for Cursor).
         let probe_saw_env_path = probe.env().var("PATH") == env.var("PATH");
-        if !probe_saw_env_path
-            && let Some(exe) = self.resolve_binary(env)
-        {
+        if !probe_saw_env_path && let Some(exe) = self.resolve_binary(env) {
             return Ok(EngineProbe {
                 engine: self.id.clone(),
                 installed: true,
@@ -480,9 +478,11 @@ mod tests {
             .unwrap()
             .with("HOME", &home);
         let mut probe = StubProbe::new(env.clone(), Os::Linux);
-        probe
-            .located
-            .push((String::from("cursor"), local_bin.clone(), cursor_ide.clone()));
+        probe.located.push((
+            String::from("cursor"),
+            local_bin.clone(),
+            cursor_ide.clone(),
+        ));
         probe.runs.push((
             cursor_ide.clone(),
             vec![String::from("--version")],
@@ -496,7 +496,10 @@ mod tests {
         let probed = BuiltinEngineAdapter::new(EngineId::Cursor)
             .probe_with(&env, &probe)
             .unwrap();
-        assert!(probed.installed, "Cursor IDE CLI should still detect as installed");
+        assert!(
+            probed.installed,
+            "Cursor IDE CLI should still detect as installed"
+        );
         assert_eq!(
             probed.executable, None,
             "IDE launcher ~/.local/bin/cursor must NEVER become Supervisor executable (L2-C10)"

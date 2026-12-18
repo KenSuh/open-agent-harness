@@ -10,12 +10,12 @@ pub mod filter;
 pub mod ranker;
 pub mod signals;
 
-use filter::{AgentFamily, CandidateModel, RejectedCandidate, RequestRequirements, filter_candidates};
+use filter::{
+    AgentFamily, CandidateModel, RejectedCandidate, RequestRequirements, filter_candidates,
+};
 use ranker::{RankedCandidate, RouterProfile, has_finite_factors, rank_candidates};
 use serde::Serialize;
-use signals::{
-    RouterEffort, RouterTier, SignalInput, Stage1Result, effort_for_tier, score_stage1,
-};
+use signals::{RouterEffort, RouterTier, SignalInput, Stage1Result, effort_for_tier, score_stage1};
 use std::collections::BTreeSet;
 
 /// Full input to the Pure Rust router.

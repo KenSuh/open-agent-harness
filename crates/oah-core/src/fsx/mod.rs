@@ -36,14 +36,6 @@ pub(crate) use atomic::Access;
 #[cfg(windows)]
 pub(crate) use atomic::FileIdentity;
 pub(crate) use atomic::file_identity;
-#[cfg(unix)]
-pub(crate) use atomic::{
-    open_regular_at, publish_new_private_at_dir, write_atomic_preserving_access_at_dir,
-};
-#[cfg(not(unix))]
-pub(crate) use atomic::{
-    publish_new_private_checked, write_atomic_preserving_access_checked,
-};
 pub(crate) use atomic::{
     CheckedStage, ObservedFile, RegularOpenError, check_preservable_access, open_regular,
     open_regular_file, read_regular_optional, regular_file_metadata,
@@ -52,6 +44,12 @@ pub(crate) use atomic::{
 pub use atomic::{
     Fingerprint, WriteReceipt, publish_executable, publish_new, read_optional, write_atomic,
 };
+#[cfg(unix)]
+pub(crate) use atomic::{
+    open_regular_at, publish_new_private_at_dir, write_atomic_preserving_access_at_dir,
+};
+#[cfg(not(unix))]
+pub(crate) use atomic::{publish_new_private_checked, write_atomic_preserving_access_checked};
 pub use error::{FsxError, FsxErrorKind};
 pub use lock::{FileLock, LockOptions};
 pub use selfwrite::{SelfWriteMatch, SelfWrites};

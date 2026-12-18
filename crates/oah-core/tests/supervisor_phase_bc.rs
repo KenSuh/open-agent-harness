@@ -1451,9 +1451,12 @@ fn supervisor_grok_and_cursor_reuse_verified_core_discovery() {
     assert_eq!(sup_grok.executable.as_deref(), Some(grok_bin.as_path()));
 
     // Foreign PATH `grok` is rejected by Supervisor just like core (never bypassed)
-    let foreign_grok = FakeProbe::new(Os::Macos)
-        .program("grok", "/bin/grok")
-        .run("/bin/grok --version", Some(0), "grok log parser", "");
+    let foreign_grok = FakeProbe::new(Os::Macos).program("grok", "/bin/grok").run(
+        "/bin/grok --version",
+        Some(0),
+        "grok log parser",
+        "",
+    );
     let sup_foreign = BuiltinEngineAdapter::new(EngineId::Grok)
         .probe_with(Probe::env(&foreign_grok), &foreign_grok)
         .unwrap();
@@ -1479,7 +1482,12 @@ fn supervisor_grok_and_cursor_reuse_verified_core_discovery() {
     let ide_probe = FakeProbe::new(Os::Linux)
         .env("HOME", &ide_home.to_string_lossy())
         .located("cursor", &ide_bin_dir, &ide_cursor_str)
-        .run(&format!("{ide_cursor_str} --version"), Some(0), "Cursor 1.7.44\n", "");
+        .run(
+            &format!("{ide_cursor_str} --version"),
+            Some(0),
+            "Cursor 1.7.44\n",
+            "",
+        );
     let sup_cursor_ide = BuiltinEngineAdapter::new(EngineId::Cursor)
         .probe_with(Probe::env(&ide_probe), &ide_probe)
         .unwrap();

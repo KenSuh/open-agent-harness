@@ -11,9 +11,7 @@ use oah_core::app::Session;
 use oah_core::intent::python_repr;
 use oah_core::paths::Env;
 use oah_core::recommend_request::{self as request, Jev};
-use oah_core::router::{
-    RouterOutput, RouterRefusal, filter::AgentFamily, signals::Stage1Result,
-};
+use oah_core::router::{RouterOutput, RouterRefusal, filter::AgentFamily, signals::Stage1Result};
 use oah_core::stored_models::{ModelPreview, ProjectRouteRequest, route_model_for_project};
 use oah_core::tasks::{CancelToken, NoProgress};
 use oah_core::worker_tier::{
@@ -251,8 +249,7 @@ fn parse_source_args<'a>(args: &[&'a str]) -> Result<Option<Options<'a>>, String
                 continue;
             }
             "--engine" => {
-                check_choice(flag, value, ENGINE_CHOICES.iter().copied())
-                    .map_err(|e| error(&e))?;
+                check_choice(flag, value, ENGINE_CHOICES.iter().copied()).map_err(|e| error(&e))?;
                 options.engine = Some(value);
                 continue;
             }
@@ -529,13 +526,10 @@ fn report<'a>(options: &Options<'a>) -> Result<Report<'a>, String> {
                 ..ProjectRouteRequest::default()
             },
         )?;
-        let routed = preview
-            .router
-            .clone()
-            .ok_or_else(|| {
-                "OAH_ROUTER_NO_ELIGIBLE_CANDIDATE: model preview lacked a validated router decision"
-                    .to_owned()
-            })?;
+        let routed = preview.router.clone().ok_or_else(|| {
+            "OAH_ROUTER_NO_ELIGIBLE_CANDIDATE: model preview lacked a validated router decision"
+                .to_owned()
+        })?;
         report.router = Some(RouterSummary::Selected {
             output: Box::new(routed),
         });

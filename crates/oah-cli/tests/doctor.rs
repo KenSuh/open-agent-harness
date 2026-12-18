@@ -504,8 +504,14 @@ fn doctor_agents_drops_error_version_sentinels_checks_gemini_3way_and_forwards_c
         .unwrap();
     let text_stdout = String::from_utf8(text_out.stdout).unwrap();
     assert!(!text_stdout.contains(&secret_sentinel), "{text_stdout}");
-    assert!(text_stdout.contains("Gemini CLI: not-signed-in"), "{text_stdout}");
-    assert!(text_stdout.contains("Copilot CLI: not-signed-in"), "{text_stdout}");
+    assert!(
+        text_stdout.contains("Gemini CLI: not-signed-in"),
+        "{text_stdout}"
+    );
+    assert!(
+        text_stdout.contains("Copilot CLI: not-signed-in"),
+        "{text_stdout}"
+    );
 
     // Case 2: Lone `selectedType = "vertex-ai"` in ~/.gemini/settings.json -> `sign-in-unknown` (NEVER `ok`)
     let gemini_dir = machine.root.join("home").join(".gemini");

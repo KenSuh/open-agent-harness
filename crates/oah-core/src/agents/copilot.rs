@@ -103,8 +103,7 @@ fn parse_gh_copilot_extension_row(stdout: &str) -> Option<Option<String>> {
         let Some(repo) = cols.next() else {
             continue;
         };
-        if name.eq_ignore_ascii_case("gh copilot")
-            && repo.eq_ignore_ascii_case("github/gh-copilot")
+        if name.eq_ignore_ascii_case("gh copilot") && repo.eq_ignore_ascii_case("github/gh-copilot")
         {
             let version = cols
                 .next()

@@ -769,7 +769,8 @@ fn skill_install_and_update_keep_usage_at_zero_until_observed_execution() {
 
     let first = fixture.review(&recorded(COMMIT_A, SKILL_A));
     let second = fixture.review(&recorded(COMMIT_B, SKILL_B));
-    let user_first = fixture.review_at_scope(&recorded(COMMIT_A, SKILL_A), Some(SkillScopeDto::User));
+    let user_first =
+        fixture.review_at_scope(&recorded(COMMIT_A, SKILL_A), Some(SkillScopeDto::User));
     let user_second =
         fixture.review_at_scope(&recorded(COMMIT_B, SKILL_B), Some(SkillScopeDto::User));
 
@@ -888,8 +889,14 @@ fn skill_install_and_update_keep_usage_at_zero_until_observed_execution() {
     let after = fixture
         .ctx(|ctx| app::skills_installed_enriched(ctx, Empty {}))
         .unwrap();
-    let used = after.iter().find(|r| r.meta_key == proj_row.meta_key).unwrap();
-    let unused = after.iter().find(|r| r.meta_key == user_row.meta_key).unwrap();
+    let used = after
+        .iter()
+        .find(|r| r.meta_key == proj_row.meta_key)
+        .unwrap();
+    let unused = after
+        .iter()
+        .find(|r| r.meta_key == user_row.meta_key)
+        .unwrap();
     let passive_after = after
         .iter()
         .find(|r| r.meta_key == passive_row.meta_key)

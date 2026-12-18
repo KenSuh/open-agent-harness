@@ -183,12 +183,10 @@ fn list(
             AgentId::Cursor | AgentId::Antigravity | AgentId::Opencode | AgentId::Grok,
             _,
             Some(_),
-        ) => {
-            Err(Problem::Unsupported(repository_guidance(agent)))
-        }
-        (_, _, Some(repo)) => {
-            provider::with_provider(session, agent, |provider| provider.read_repository(repo, view, None))
-        }
+        ) => Err(Problem::Unsupported(repository_guidance(agent))),
+        (_, _, Some(repo)) => provider::with_provider(session, agent, |provider| {
+            provider.read_repository(repo, view, None)
+        }),
         (_, _, None) => provider::with_provider(session, agent, |provider| provider.read(view)),
     };
     let entries = match result {
@@ -254,7 +252,10 @@ fn list(
             }
         }
     }
-    let plugins: Vec<_> = filtered_entries.into_iter().map(|entry| entry.row).collect();
+    let plugins: Vec<_> = filtered_entries
+        .into_iter()
+        .map(|entry| entry.row)
+        .collect();
     let notice = if repository.is_some() && plugins.is_empty() {
         Some(repository_guidance(agent))
     } else {

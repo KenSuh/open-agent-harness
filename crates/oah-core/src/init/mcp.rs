@@ -1008,12 +1008,12 @@ fn fsx_reason(err: &fsx::FsxError) -> String {
                     return text;
                 }
                 match io_err.kind() {
-                    io::ErrorKind::InvalidData => {
-                        String::from("configuration file or its access protection changed during update")
-                    }
-                    io::ErrorKind::PermissionDenied => {
-                        String::from("permission denied or file access protection cannot be guaranteed")
-                    }
+                    io::ErrorKind::InvalidData => String::from(
+                        "configuration file or its access protection changed during update",
+                    ),
+                    io::ErrorKind::PermissionDenied => String::from(
+                        "permission denied or file access protection cannot be guaranteed",
+                    ),
                     _ => io_err.kind().to_string(),
                 }
             } else {
@@ -1709,7 +1709,10 @@ fn commands_match(existing: &str, expected: &str) -> bool {
     let expected_path = Path::new(expected);
     if existing_path.is_absolute()
         && expected_path.is_absolute()
-        && let (Ok(a), Ok(b)) = (fs::canonicalize(existing_path), fs::canonicalize(expected_path))
+        && let (Ok(a), Ok(b)) = (
+            fs::canonicalize(existing_path),
+            fs::canonicalize(expected_path),
+        )
     {
         return a == b;
     }
@@ -1826,10 +1829,7 @@ fn merge_toml(existing: Option<&str>, command: Option<&str>) -> Result<Option<Ve
     Ok(Some(out))
 }
 
-fn validate_existing_toml_entry(
-    item: &Item,
-    expected_command: Option<&str>,
-) -> Result<(), String> {
+fn validate_existing_toml_entry(item: &Item, expected_command: Option<&str>) -> Result<(), String> {
     let Some(table) = item.as_table_like() else {
         return Err(String::from(
             "existing 'oah' MCP server entry is malformed (expected a TOML table)",
@@ -2091,20 +2091,30 @@ mod tests {
         let claude_other_oah = r#"{"theme":"dark","mcpServers":{"oah":{"command":"/old/oah","args":["mcp","serve"],"env":{"X":"Y"}}}}"#;
         fs::write(&claude_path, claude_other_oah).unwrap();
         let err = register_target_at(McpTarget::ClaudeCode, &claude_path, cmd).unwrap_err();
-        assert!(err.contains("different") || err.contains("unverified"), "{err}");
+        assert!(
+            err.contains("different") || err.contains("unverified"),
+            "{err}"
+        );
         assert_eq!(fs::read_to_string(&claude_path).unwrap(), claude_other_oah);
         assert!(preview_target_at(McpTarget::ClaudeCode, &claude_path, Ok(cmd)).is_err());
 
         let claude_bare_oah = r#"{"mcpServers":{"oah":{"command":"oah","args":["mcp","serve"]}}}"#;
         fs::write(&claude_path, claude_bare_oah).unwrap();
         let err = register_target_at(McpTarget::ClaudeCode, &claude_path, cmd).unwrap_err();
-        assert!(err.contains("different") || err.contains("unverified"), "{err}");
+        assert!(
+            err.contains("different") || err.contains("unverified"),
+            "{err}"
+        );
         assert_eq!(fs::read_to_string(&claude_path).unwrap(), claude_bare_oah);
 
-        let codex_other_oah = "[mcp_servers.oah]\ncommand = \"/old/oah\"\nargs = [\"mcp\", \"serve\"]\n";
+        let codex_other_oah =
+            "[mcp_servers.oah]\ncommand = \"/old/oah\"\nargs = [\"mcp\", \"serve\"]\n";
         fs::write(&codex_path, codex_other_oah).unwrap();
         let err = register_target_at(McpTarget::Codex, &codex_path, cmd).unwrap_err();
-        assert!(err.contains("different") || err.contains("unverified"), "{err}");
+        assert!(
+            err.contains("different") || err.contains("unverified"),
+            "{err}"
+        );
         assert_eq!(fs::read_to_string(&codex_path).unwrap(), codex_other_oah);
 
         // 2. Existing Codex entry with enabled = false (even with matching command), nested env,
@@ -2130,7 +2140,8 @@ mod tests {
             let prev_err =
                 preview_target_at(McpTarget::ClaudeCode, &claude_path, Ok(cmd)).unwrap_err();
             assert!(prev_err.contains("non-boolean"), "{prev_err}");
-            let apply_err = register_target_at(McpTarget::ClaudeCode, &claude_path, cmd).unwrap_err();
+            let apply_err =
+                register_target_at(McpTarget::ClaudeCode, &claude_path, cmd).unwrap_err();
             assert!(apply_err.contains("non-boolean"), "{apply_err}");
             assert_eq!(fs::read_to_string(&claude_path).unwrap(), text);
         }
@@ -2188,7 +2199,13 @@ mod tests {
         let home = dir.path();
         let claude_path = home.join(".claude.json");
 
-        for bad in ["", "   \n\t ", "{ not valid json", "[]", r#"{"mcpServers":[]}"#] {
+        for bad in [
+            "",
+            "   \n\t ",
+            "{ not valid json",
+            "[]",
+            r#"{"mcpServers":[]}"#,
+        ] {
             fs::write(&claude_path, bad).unwrap();
             let err = register_target_at(McpTarget::ClaudeCode, &claude_path, "/usr/bin/oah")
                 .unwrap_err();
@@ -2267,15 +2284,11 @@ mod tests {
         fs::create_dir_all(home.join(".cursor")).unwrap();
         let cursor_path = home.join(".cursor/mcp.json");
         let raced = r#"{"mcpServers":{"other":{"command":"other"}}}"#;
-        let err = register_target_at_with_hook(
-            McpTarget::Cursor,
-            &cursor_path,
-            "/usr/bin/oah",
-            || {
+        let err =
+            register_target_at_with_hook(McpTarget::Cursor, &cursor_path, "/usr/bin/oah", || {
                 fs::write(&cursor_path, raced).unwrap();
-            },
-        )
-        .unwrap_err();
+            })
+            .unwrap_err();
         assert!(err.contains("concurrently"), "{err}");
         assert_eq!(fs::read_to_string(&cursor_path).unwrap(), raced);
     }
@@ -2499,7 +2512,9 @@ mod tests {
         let cursor_json: JsonValue =
             serde_json::from_str(&fs::read_to_string(home.join(".cursor/mcp.json")).unwrap())
                 .unwrap();
-        let stored_cmd = cursor_json["mcpServers"]["oah"]["command"].as_str().unwrap();
+        let stored_cmd = cursor_json["mcpServers"]["oah"]["command"]
+            .as_str()
+            .unwrap();
         assert_eq!(stored_cmd, fallback_exec.to_str().unwrap());
 
         // Verify the stored command is actually executable.
@@ -2642,12 +2657,23 @@ mod tests {
         junction::create(&outside, &junction_parent).unwrap();
 
         let target = junction_parent.join("config.toml");
-        let prev_err = preview_target_at(McpTarget::Codex, &target, Ok("C:\\oah\\oah.exe")).unwrap_err();
-        assert!(prev_err.contains("junction") || prev_err.contains("symbolic link"), "{prev_err}");
+        let prev_err =
+            preview_target_at(McpTarget::Codex, &target, Ok("C:\\oah\\oah.exe")).unwrap_err();
+        assert!(
+            prev_err.contains("junction") || prev_err.contains("symbolic link"),
+            "{prev_err}"
+        );
 
-        let apply_err = register_target_at(McpTarget::Codex, &target, "C:\\oah\\oah.exe").unwrap_err();
-        assert!(apply_err.contains("junction") || apply_err.contains("symbolic link"), "{apply_err}");
-        assert_eq!(fs::read_to_string(&outside_cfg).unwrap(), "model = \"gpt-5.4\"\n");
+        let apply_err =
+            register_target_at(McpTarget::Codex, &target, "C:\\oah\\oah.exe").unwrap_err();
+        assert!(
+            apply_err.contains("junction") || apply_err.contains("symbolic link"),
+            "{apply_err}"
+        );
+        assert_eq!(
+            fs::read_to_string(&outside_cfg).unwrap(),
+            "model = \"gpt-5.4\"\n"
+        );
     }
 
     #[test]

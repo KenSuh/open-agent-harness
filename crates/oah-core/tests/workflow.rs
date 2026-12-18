@@ -602,7 +602,10 @@ fn rules_sync_refuses_stale_approval_or_conflicting_backup_without_writing() {
             &ctx,
             WorkflowProjectReq {
                 project_id: opened.id,
-                input: RulesSyncReq { approve_upgrade, register_mcp: None },
+                input: RulesSyncReq {
+                    approve_upgrade,
+                    register_mcp: None,
+                },
             },
         )
         .unwrap_err();
@@ -633,7 +636,10 @@ fn a_rule_write_refusal_reports_the_completed_config_upgrade_and_keeps_the_backu
         &ctx,
         WorkflowProjectReq {
             project_id: opened.id,
-            input: RulesSyncReq { approve_upgrade, register_mcp: None },
+            input: RulesSyncReq {
+                approve_upgrade,
+                register_mcp: None,
+            },
         },
     )
     .unwrap();
@@ -2004,7 +2010,10 @@ fn rules_sync_requires_explicit_register_mcp_true_and_reports_per_target_outcome
     .unwrap();
     assert!(omitted.synced);
     assert!(omitted.mcp.is_none());
-    assert_eq!(fs::read_to_string(home.join(".claude.json")).unwrap(), "   \n");
+    assert_eq!(
+        fs::read_to_string(home.join(".claude.json")).unwrap(),
+        "   \n"
+    );
     assert!(!home.join(".cursor/mcp.json").exists());
 
     // 2. Explicit `register_mcp: Some(false)` also leaves global MCP configs untouched.
@@ -2047,7 +2056,10 @@ fn rules_sync_requires_explicit_register_mcp_true_and_reports_per_target_outcome
         mcp.command
     );
     let claude = mcp.targets.iter().find(|t| t.target == "claude").unwrap();
-    assert_eq!(claude.action, oah_core::init::mcp::McpRegisterAction::Failed);
+    assert_eq!(
+        claude.action,
+        oah_core::init::mcp::McpRegisterAction::Failed
+    );
     let raw_home = home.display().to_string();
     assert!(
         claude
@@ -2064,7 +2076,10 @@ fn rules_sync_requires_explicit_register_mcp_true_and_reports_per_target_outcome
         claude.error
     );
     let cursor = mcp.targets.iter().find(|t| t.target == "cursor").unwrap();
-    assert_eq!(cursor.action, oah_core::init::mcp::McpRegisterAction::Created);
+    assert_eq!(
+        cursor.action,
+        oah_core::init::mcp::McpRegisterAction::Created
+    );
     assert!(
         cursor
             .path
@@ -2075,5 +2090,8 @@ fn rules_sync_requires_explicit_register_mcp_true_and_reports_per_target_outcome
     );
     assert!(home.join(".cursor/mcp.json").is_file());
     // Blank JSON file bytes must remain preserved on failure.
-    assert_eq!(fs::read_to_string(home.join(".claude.json")).unwrap(), "   \n");
+    assert_eq!(
+        fs::read_to_string(home.join(".claude.json")).unwrap(),
+        "   \n"
+    );
 }

@@ -71,7 +71,8 @@ fn validate_bundle(probe: &dyn Probe, bundle: &Path) -> Option<Option<String>> {
         // Synthetic bundle in unit tests with no Info.plist attached.
         return Some(None);
     };
-    let has_identity_fields = plist.contains("CFBundleName") || plist.contains("CFBundleIdentifier");
+    let has_identity_fields =
+        plist.contains("CFBundleName") || plist.contains("CFBundleIdentifier");
     if has_identity_fields && !is_cursor_plist(&plist) {
         return None;
     }
@@ -83,7 +84,9 @@ fn validate_bundle(probe: &dyn Probe, bundle: &Path) -> Option<Option<String>> {
 
 fn push_unique(list: &mut Vec<Resolved>, resolution: Resolution) {
     if let Resolution::Found(program) = resolution
-        && !list.iter().any(|existing| existing.source == program.source)
+        && !list
+            .iter()
+            .any(|existing| existing.source == program.source)
     {
         list.push(program);
     }
@@ -95,7 +98,10 @@ fn cursor_cli_candidates(probe: &dyn Probe) -> Vec<Resolved> {
     match probe.os() {
         Os::Linux => {
             for folder in ["/usr/bin", "/usr/share/cursor", "/opt/Cursor"] {
-                push_unique(&mut candidates, probe.resolve_in("cursor", Path::new(folder)));
+                push_unique(
+                    &mut candidates,
+                    probe.resolve_in("cursor", Path::new(folder)),
+                );
             }
             if let Ok(home) = user_home(probe.env()) {
                 push_unique(
@@ -349,10 +355,7 @@ fn is_email_token(token: &str) -> bool {
         && !domain.starts_with('.')
         && !domain.ends_with('.')
         && domain.split('.').all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         });
     local_ok && domain_ok
 }
@@ -547,8 +550,7 @@ fn parse_status_json(exit: Option<i32>, stdout: &str) -> Option<bool> {
         ) {
             return Some(false);
         }
-        if exit == Some(0)
-            && matches!(lower.as_str(), "authenticated" | "logged_in" | "signed_in")
+        if exit == Some(0) && matches!(lower.as_str(), "authenticated" | "logged_in" | "signed_in")
         {
             return Some(true);
         }
@@ -630,7 +632,8 @@ impl AgentAdapter for Cursor {
         }
         if let Some(program) = resolve_verified_cursor_agent(probe)
             && let Ok(output) = probe.run(&program, &["status"], DEADLINE)
-            && let Some(signed_in) = parse_status_output(output.exit, &output.stdout, &output.stderr)
+            && let Some(signed_in) =
+                parse_status_output(output.exit, &output.stdout, &output.stderr)
         {
             return Ok(if signed_in {
                 SignIn::SignedIn

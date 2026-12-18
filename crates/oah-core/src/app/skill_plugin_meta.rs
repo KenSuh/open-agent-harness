@@ -248,10 +248,7 @@ pub fn extract_plugin_summary(
 }
 
 /// Lists all persisted custom labels and usage telemetry entries from `$OAH_HOME/skill-plugin-meta.json`.
-pub fn skill_plugin_meta_list(
-    ctx: &Ctx<'_>,
-    _req: Empty,
-) -> Result<SkillPluginMetaListDto, Error> {
+pub fn skill_plugin_meta_list(ctx: &Ctx<'_>, _req: Empty) -> Result<SkillPluginMetaListDto, Error> {
     let doc = load_strict(ctx.env)?;
     let items = doc
         .items
@@ -354,8 +351,9 @@ pub fn record_observed_skill_path(env: &Env, project_root: Option<&Path>, skill_
         let root_canon = canonical_or_self(root);
         let project_id = paths::folder_id(&root_canon);
         for &(relative, engine, _) in super::installed::PROJECT_LOCATIONS {
-            let expected_skills =
-                canonical_or_self(&super::installed::config_dir(env, &root_canon, relative).join("skills"));
+            let expected_skills = canonical_or_self(
+                &super::installed::config_dir(env, &root_canon, relative).join("skills"),
+            );
             if parent_skills_dir == expected_skills {
                 record_skill_invocation(
                     env,
@@ -373,8 +371,9 @@ pub fn record_observed_skill_path(env: &Env, project_root: Option<&Path>, skill_
     if let Ok(home) = paths::user_home(env) {
         let home_canon = canonical_or_self(&home);
         for &(relative, engine, _) in super::installed::USER_LOCATIONS {
-            let expected_skills =
-                canonical_or_self(&super::installed::config_dir(env, &home_canon, relative).join("skills"));
+            let expected_skills = canonical_or_self(
+                &super::installed::config_dir(env, &home_canon, relative).join("skills"),
+            );
             if parent_skills_dir == expected_skills {
                 record_skill_invocation(
                     env,
@@ -777,7 +776,11 @@ fn one_line_summary(raw: &str) -> Option<String> {
         }
     }
     let trimmed = collapsed.trim();
-    if trimmed.is_empty() || trimmed.chars().all(|c| c == '\u{fffd}' || c.is_whitespace()) {
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .all(|c| c == '\u{fffd}' || c.is_whitespace())
+    {
         return None;
     }
     Some(truncate_chars(trimmed, MAX_SUMMARY_CHARS))
@@ -806,7 +809,9 @@ fn first_markdown_summary(text: &str) -> Option<String> {
         if in_fence
             || line.is_empty()
             || line.starts_with("<!--")
-            || line.chars().all(|c| matches!(c, '-' | '*' | '_' | '=' | '|'))
+            || line
+                .chars()
+                .all(|c| matches!(c, '-' | '*' | '_' | '=' | '|'))
         {
             continue;
         }
@@ -857,7 +862,10 @@ mod tests {
         let env = Env::new(dir.path())
             .unwrap()
             .with("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .with(if cfg!(windows) { "USERPROFILE" } else { "HOME" }, dir.path())
+            .with(
+                if cfg!(windows) { "USERPROFILE" } else { "HOME" },
+                dir.path(),
+            )
             .with("OAH_HOME", &oah_home);
         (dir, env)
     }
@@ -1002,7 +1010,12 @@ mod tests {
         assert_eq!(listed.items[0].key, key);
         assert_eq!(listed.items[0].labels.len(), 2);
         assert_eq!(listed.items[0].usage.count, 2);
-        assert!(paths::oah_home(&env).unwrap().join(META_FILE_NAME).is_file());
+        assert!(
+            paths::oah_home(&env)
+                .unwrap()
+                .join(META_FILE_NAME)
+                .is_file()
+        );
     }
 
     #[test]
@@ -1324,7 +1337,10 @@ mod tests {
         let path = meta_path(&env).unwrap();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, &compact).unwrap();
-        assert_eq!(skill_plugin_meta_list(&ctx, Empty {}).unwrap().items.len(), 6_100);
+        assert_eq!(
+            skill_plugin_meta_list(&ctx, Empty {}).unwrap().items.len(),
+            6_100
+        );
 
         let label_err = skill_plugin_meta_set_labels(
             &ctx,
@@ -1340,7 +1356,10 @@ mod tests {
         .unwrap_err();
         assert_eq!(label_err.code(), config_codes::INVALID);
         assert_eq!(fs::read(&path).unwrap(), compact);
-        assert_eq!(skill_plugin_meta_list(&ctx, Empty {}).unwrap().items.len(), 6_100);
+        assert_eq!(
+            skill_plugin_meta_list(&ctx, Empty {}).unwrap().items.len(),
+            6_100
+        );
 
         let usage_err = skill_plugin_meta_record_usage(
             &ctx,
@@ -1352,7 +1371,10 @@ mod tests {
         .unwrap_err();
         assert_eq!(usage_err.code(), config_codes::INVALID);
         assert_eq!(fs::read(&path).unwrap(), compact);
-        assert_eq!(skill_plugin_meta_list(&ctx, Empty {}).unwrap().items.len(), 6_100);
+        assert_eq!(
+            skill_plugin_meta_list(&ctx, Empty {}).unwrap().items.len(),
+            6_100
+        );
     }
 
     #[test]
@@ -1532,7 +1554,10 @@ mod tests {
 
         let first = record_usage_at(&env, &req, t_newer, LockOptions::default()).unwrap();
         assert_eq!(first.usage.count, 1);
-        assert_eq!(first.usage.last_used_at.as_deref(), Some(newer_iso.as_str()));
+        assert_eq!(
+            first.usage.last_used_at.as_deref(),
+            Some(newer_iso.as_str())
+        );
 
         // Delayed writer with an older timestamp arrives second: count increments, timestamp stays newer.
         let second = record_usage_at(&env, &req, t_older, LockOptions::default()).unwrap();
@@ -1552,7 +1577,13 @@ mod tests {
         let env_delayed = env.clone();
         let req_delayed = req.clone();
         let handle = std::thread::spawn(move || {
-            record_usage_at(&env_delayed, &req_delayed, t_delayed, LockOptions::default()).unwrap()
+            record_usage_at(
+                &env_delayed,
+                &req_delayed,
+                t_delayed,
+                LockOptions::default(),
+            )
+            .unwrap()
         });
         // Give the delayed thread time to start waiting on the lock, then commit the newer event
         // directly before releasing the lock.

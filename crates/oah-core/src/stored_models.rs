@@ -379,7 +379,8 @@ pub struct ScoreProvenance {
 #[derive(Clone, Debug, Default)]
 pub struct RouterCandidatePool {
     pub candidates: Vec<crate::router::filter::CandidateModel>,
-    pub score_meta_by_model: BTreeMap<(crate::router::filter::AgentFamily, String), ScoreProvenance>,
+    pub score_meta_by_model:
+        BTreeMap<(crate::router::filter::AgentFamily, String), ScoreProvenance>,
     pub notices: Vec<String>,
 }
 
@@ -458,8 +459,7 @@ fn router_candidates_from_entries(
             (_, None) => &PACKAGED,
         };
 
-        let engine_settings =
-            settings.and_then(|s| legacy_engine.map(|e| &s.engines[e as usize]));
+        let engine_settings = settings.and_then(|s| legacy_engine.map(|e| &s.engines[e as usize]));
 
         // L1R-C5: Reuse `scores::prepare` common-task normalization for Claude/Codex so
         // models evaluated on different task subsets never invert benchmark rankings.
@@ -522,7 +522,10 @@ fn build_candidate_from_model(
     stored: Option<&StoredBenchmarks>,
     prepared_scores: Option<&BTreeMap<String, f64>>,
     explicit_override: bool,
-) -> (crate::router::filter::CandidateModel, Option<ScoreProvenance>) {
+) -> (
+    crate::router::filter::CandidateModel,
+    Option<ScoreProvenance>,
+) {
     use crate::router::{filter::CandidateModel, signals::RouterEffort};
 
     // L1R-C6: Never clamp or invent advertised effort levels!
@@ -547,20 +550,10 @@ fn build_candidate_from_model(
 
     // L1R-C5: Resolve live benchmark scores via validated cache, common-task normalization,
     // and per-model source attribution (never attributing an agent-wide cache to a fallback model).
-    let task_hit = lookup_benchmark_tasks(
-        agent,
-        legacy_engine,
-        model_id,
-        active_benchmark,
-        stored,
-    );
+    let task_hit = lookup_benchmark_tasks(agent, legacy_engine, model_id, active_benchmark, stored);
     let normalized_score = prepared_scores.and_then(|map| map.get(model_id).copied());
-    let (task_quality, capability, used_source) = derive_quality_and_capability(
-        model,
-        task_hit,
-        normalized_score,
-        active_benchmark,
-    );
+    let (task_quality, capability, used_source) =
+        derive_quality_and_capability(model, task_hit, normalized_score, active_benchmark);
     let provenance = used_source
         .filter(|bench| !bench.source.is_empty())
         .map(|bench| ScoreProvenance {
@@ -632,7 +625,10 @@ fn candidate_for_explicit_model(
     model_id: &str,
     fetch_scores: bool,
     settings: Option<&SelectionSettings>,
-) -> (crate::router::filter::CandidateModel, Option<ScoreProvenance>) {
+) -> (
+    crate::router::filter::CandidateModel,
+    Option<ScoreProvenance>,
+) {
     let legacy_engine = match agent {
         crate::router::filter::AgentFamily::Claude => Some(Engine::Claude),
         crate::router::filter::AgentFamily::Codex => Some(Engine::Codex),
@@ -1253,7 +1249,11 @@ mod router_candidate_tests {
             .unwrap()
             .with("CODEX_HOME", &codex_home);
         let codex_rows = current::codex_models_for_test(&env);
-        assert_eq!(codex_rows.len(), 2, "malformed-liveness row must be rejected");
+        assert_eq!(
+            codex_rows.len(),
+            2,
+            "malformed-liveness row must be rejected"
+        );
         let missing = codex_rows
             .iter()
             .find(|m| m.name == "missing-liveness")

@@ -206,7 +206,10 @@ fn classify_status_line(line: &str) -> LineStatus {
             }
 
             let suffix = collapsed[end..].trim_start();
-            if let Some(rest) = suffix.strip_prefix(':').or_else(|| suffix.strip_prefix('=')) {
+            if let Some(rest) = suffix
+                .strip_prefix(':')
+                .or_else(|| suffix.strip_prefix('='))
+            {
                 let first_val = rest
                     .trim_start()
                     .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
@@ -389,10 +392,9 @@ pub(crate) fn is_strict_version_token(token: &str, min_parts: usize) -> bool {
     if parts.len() < min_parts || parts.len() > 3 {
         return false;
     }
-    if !parts
-        .iter()
-        .all(|part| !part.is_empty() && part.len() <= 10 && part.bytes().all(|b| b.is_ascii_digit()))
-    {
+    if !parts.iter().all(|part| {
+        !part.is_empty() && part.len() <= 10 && part.bytes().all(|b| b.is_ascii_digit())
+    }) {
         return false;
     }
     if let Some(suffix) = suffix
@@ -590,7 +592,15 @@ pub(crate) fn resolve_agent_command(probe: &dyn Probe, command: &str) -> Resolut
         || !matches!(found, Resolution::Missing)
         || !matches!(
             command,
-            "claude" | "codex" | "gemini" | "copilot" | "opencode" | "agy" | "grok" | "cursor" | "cursor-agent"
+            "claude"
+                | "codex"
+                | "gemini"
+                | "copilot"
+                | "opencode"
+                | "agy"
+                | "grok"
+                | "cursor"
+                | "cursor-agent"
         )
     {
         return found;

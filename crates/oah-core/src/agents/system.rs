@@ -200,9 +200,7 @@ impl Probe for SystemProbe<'_> {
                 }
                 let binary_path = path.join("Contents").join("MacOS").join("Cursor");
                 std::fs::symlink_metadata(&binary_path).is_ok_and(|bin_meta| {
-                    !bin_meta.file_type().is_symlink()
-                        && bin_meta.is_file()
-                        && bin_meta.len() > 0
+                    !bin_meta.file_type().is_symlink() && bin_meta.is_file() && bin_meta.len() > 0
                 })
             }
             Os::Windows => {

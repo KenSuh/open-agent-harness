@@ -68,8 +68,11 @@ impl Fixture {
             for name in [
                 "uv", "node", "claude", "codex", "graphify", "gh", "gitleaks", "jq", "rg",
             ] {
-                fs::write(tools.join(format!("{name}.cmd")), "@echo off\r\nexit /b 0\r\n")
-                    .unwrap();
+                fs::write(
+                    tools.join(format!("{name}.cmd")),
+                    "@echo off\r\nexit /b 0\r\n",
+                )
+                .unwrap();
             }
             fs::create_dir_all(oah_home.join("bin")).unwrap();
             fs::copy(oah_bin(), oah_home.join("bin/oah.exe")).unwrap();
@@ -146,7 +149,10 @@ fn init_dry_run_previews_mcp_targets_respects_no_mcp_and_writes_nothing() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("MCP servers (`oah mcp serve`):"), "{stdout}");
+    assert!(
+        stdout.contains("MCP servers (`oah mcp serve`):"),
+        "{stdout}"
+    );
     assert!(stdout.contains("Claude Code"), "{stdout}");
     assert!(stdout.contains("Codex"), "{stdout}");
     assert!(stdout.contains("Cursor"), "{stdout}");
@@ -242,8 +248,14 @@ fn init_apply_preserves_0600_honors_overrides_no_mcp_and_reports_partial_failure
         "stderr: {}",
         String::from_utf8_lossy(&out_off.stderr)
     );
-    assert_eq!(fs::read_to_string(&claude_off).unwrap(), r#"{"theme":"dark"}"#);
-    assert_eq!(fs::read_to_string(&codex_off).unwrap(), "model = \"gpt-5.4\"\n");
+    assert_eq!(
+        fs::read_to_string(&claude_off).unwrap(),
+        r#"{"theme":"dark"}"#
+    );
+    assert_eq!(
+        fs::read_to_string(&codex_off).unwrap(),
+        "model = \"gpt-5.4\"\n"
+    );
     assert_eq!(
         fs::metadata(&claude_off).unwrap().permissions().mode() & 0o777,
         0o600
@@ -314,7 +326,11 @@ fn init_apply_preserves_0600_honors_overrides_no_mcp_and_reports_partial_failure
     let f_bad = Fixture::new();
     let bad_claude = f_bad.home.join(".claude.json");
     fs::write(&bad_claude, "  \n").unwrap();
-    fs::write(f_bad.home.join(".codex/config.toml"), "model = \"gpt-5.4\"\n").unwrap();
+    fs::write(
+        f_bad.home.join(".codex/config.toml"),
+        "model = \"gpt-5.4\"\n",
+    )
+    .unwrap();
     let out_bad = f_bad
         .cmd(&[])
         .arg("init")
@@ -562,7 +578,10 @@ fn init_interactive_confirmation_never_writes_unpreviewed_target_that_appears_du
     // 1. Accepting writes ONLY the previewed Cursor target, leaves newly appeared Claude untouched,
     //    and reports incomplete pending=mcp (exit 1).
     let (f_yes, code_yes, out_yes, claude_orig) = run_interactive_case(b"y\n");
-    assert_eq!(code_yes, 1, "expected exit 1 for pending unpreviewed target:\n{out_yes}");
+    assert_eq!(
+        code_yes, 1,
+        "expected exit 1 for pending unpreviewed target:\n{out_yes}"
+    );
     assert!(f_yes.home.join(".cursor/mcp.json").is_file(), "{out_yes}");
     assert_eq!(
         fs::read_to_string(f_yes.home.join(".claude.json")).unwrap(),

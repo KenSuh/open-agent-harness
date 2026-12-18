@@ -671,7 +671,14 @@ esac
     // Maintenance update must not fabricate runtime invocations (L3-C2).
     let after_update = plugins_installed(&session, PluginsInstalledReq { agent });
     assert_eq!(after_update.plugins[0].usage.as_ref().unwrap().count, 0);
-    assert!(after_update.plugins[0].usage.as_ref().unwrap().last_used_at.is_none());
+    assert!(
+        after_update.plugins[0]
+            .usage
+            .as_ref()
+            .unwrap()
+            .last_used_at
+            .is_none()
+    );
     assert_eq!(update().status, PluginApplyStatus::Unchanged);
 
     fs::write(fixture.path().join("unconfirmed"), "").unwrap();
@@ -1456,7 +1463,11 @@ esac
     }
 
     let agent = AgentIdDto(AgentId::Claude);
-    let session_a = Session::new(env_base.clone().with("CLAUDE_CONFIG_DIR", root.join("profile-a")));
+    let session_a = Session::new(
+        env_base
+            .clone()
+            .with("CLAUDE_CONFIG_DIR", root.join("profile-a")),
+    );
     let list_a = plugins_installed(&session_a, PluginsInstalledReq { agent });
     assert_eq!(list_a.plugins.len(), 1);
     let key_a = list_a.plugins[0]
@@ -1507,7 +1518,14 @@ esac
     assert_ne!(key_a, key_b);
     assert!(list_b.plugins[0].labels.is_empty());
     assert_eq!(list_b.plugins[0].usage.as_ref().unwrap().count, 0);
-    assert!(list_b.plugins[0].usage.as_ref().unwrap().last_used_at.is_none());
+    assert!(
+        list_b.plugins[0]
+            .usage
+            .as_ref()
+            .unwrap()
+            .last_used_at
+            .is_none()
+    );
 }
 
 #[test]
@@ -1515,13 +1533,12 @@ fn opencode_declaration_keeps_stable_metadata_key_and_reports_unavailable_usage_
     let fixture = TempDir::new().unwrap();
     let root = fixture.path();
     let oah_home = root.join("oah-home");
-    let env = executable(
-        root,
-        "opencode",
-        "#!/bin/sh\nprintf 'opencode v2.4.3\\n'\n",
-    )
-    .with("OAH_HOME", &oah_home)
-    .with("OPENCODE_CONFIG_CONTENT", r#"{"plugin":["profile-inline"]}"#);
+    let env = executable(root, "opencode", "#!/bin/sh\nprintf 'opencode v2.4.3\\n'\n")
+        .with("OAH_HOME", &oah_home)
+        .with(
+            "OPENCODE_CONFIG_CONTENT",
+            r#"{"plugin":["profile-inline"]}"#,
+        );
 
     let agent = AgentIdDto(AgentId::Opencode);
     let session_1 = Session::new(env.clone());
@@ -1584,7 +1601,14 @@ fn opencode_declaration_keeps_stable_metadata_key_and_reports_unavailable_usage_
     assert_eq!(third.plugins[0].labels.len(), 1);
     assert_eq!(third.plugins[0].labels[0].text, "SessionStable");
     assert_eq!(third.plugins[0].usage.as_ref().unwrap().count, 1);
-    assert!(third.plugins[0].usage.as_ref().unwrap().last_used_at.is_some());
+    assert!(
+        third.plugins[0]
+            .usage
+            .as_ref()
+            .unwrap()
+            .last_used_at
+            .is_some()
+    );
 }
 
 #[test]

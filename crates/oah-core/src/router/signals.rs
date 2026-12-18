@@ -450,14 +450,7 @@ pub fn score_stage1(input: &SignalInput<'_>) -> Stage1Result {
             (0.6 + keyword_density(
                 &lower,
                 &[
-                    "run ",
-                    "execute",
-                    "edit ",
-                    "write ",
-                    "commit",
-                    "tool",
-                    "shell",
-                    "terminal",
+                    "run ", "execute", "edit ", "write ", "commit", "tool", "shell", "terminal",
                 ],
             ) * 0.4)
                 .clamp(0.0, 1.0)

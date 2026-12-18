@@ -223,7 +223,10 @@ impl Probe for FakeProbe {
             .collect();
         parts.extend(args.iter().map(|arg| arg.to_string()));
         let line = parts.join(" ");
-        self.inputs.lock().unwrap().push((line.clone(), input.to_vec()));
+        self.inputs
+            .lock()
+            .unwrap()
+            .push((line.clone(), input.to_vec()));
         let answer = self.input_runs.iter().find(|(known, _)| *known == line);
         answer.map_or(
             Err(RunError::Launch(String::from("not scripted"))),

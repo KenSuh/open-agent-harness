@@ -527,5 +527,12 @@ esac
 
     let after_exec = replica.inventory(AgentId::Codex);
     assert_eq!(after_exec.plugins[0].usage.as_ref().unwrap().count, 1);
-    assert!(after_exec.plugins[0].usage.as_ref().unwrap().last_used_at.is_some());
+    assert!(
+        after_exec.plugins[0]
+            .usage
+            .as_ref()
+            .unwrap()
+            .last_used_at
+            .is_some()
+    );
 }

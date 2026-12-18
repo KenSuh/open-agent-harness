@@ -42,9 +42,9 @@ pub(crate) fn grok_identity(line: &str) -> bool {
     if extras.len() > 2 {
         return false;
     }
-    extras.into_iter().all(|token| {
-        is_paren_commit_token(token) || is_bracket_channel_token(token)
-    })
+    extras
+        .into_iter()
+        .all(|token| is_paren_commit_token(token) || is_bracket_channel_token(token))
 }
 
 fn is_paren_commit_token(token: &str) -> bool {
@@ -321,7 +321,9 @@ mod tests {
             "Default model: grok-4.5\nAvailable models:\n  - grok-4.6"
         ));
         assert!(!indicates_authenticated_model_list("- Run grok login"));
-        assert!(!indicates_authenticated_model_list("Default model: grok-4.5\n"));
+        assert!(!indicates_authenticated_model_list(
+            "Default model: grok-4.5\n"
+        ));
         assert!(!indicates_authenticated_model_list("Available models:\n"));
         assert!(!indicates_authenticated_model_list(
             "Available models:\n  - Run grok login\n"

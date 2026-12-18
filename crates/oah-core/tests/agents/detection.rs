@@ -1,9 +1,7 @@
 // 감지 판정 시험: 버전 실행 실패·정체 확인·찾지 못함·거절된 shim, 확인된 상태 명령이 없는 다섯 에이전트의 감지를 미리 적은 결과로 본다.
 use crate::adapters::probed;
 use crate::fake_agents::FakeProbe;
-use oah_core::agents::{
-    AgentError, Failure, Os, Resolution, RunError, Status, detect, installed,
-};
+use oah_core::agents::{AgentError, Failure, Os, Resolution, RunError, Status, detect, installed};
 use oah_core::config::AgentId;
 use oah_core::error::Coded;
 use std::path::PathBuf;
@@ -213,7 +211,11 @@ fn cursor_is_installed_by_bundle_or_verified_cli_and_never_consults_bare_agent()
     let fallback_to_verified = FakeProbe::new(Os::Linux)
         .program("cursor", "/usr/local/bin/cursor")
         .run("/usr/local/bin/cursor --version", Some(1), "", "wrong tool")
-        .located("cursor", std::path::Path::new("/usr/bin"), "/usr/bin/cursor")
+        .located(
+            "cursor",
+            std::path::Path::new("/usr/bin"),
+            "/usr/bin/cursor",
+        )
         .run(
             "/usr/bin/cursor --version",
             Some(0),
@@ -231,12 +233,7 @@ fn cursor_is_installed_by_bundle_or_verified_cli_and_never_consults_bare_agent()
         .program("cursor-agent", "/bin/cursor-agent")
         .run("/bin/cursor-agent --help", Some(0), "Cursor Agent CLI", "")
         .run("/bin/cursor-agent --version", Some(0), "1.2.3", "")
-        .run(
-            "/bin/cursor-agent status",
-            Some(0),
-            "Unauthenticated\n",
-            "",
-        );
+        .run("/bin/cursor-agent status", Some(0), "Unauthenticated\n", "");
     let check = probed(AgentId::Cursor, &cli_signed_out, None);
     assert_eq!(
         check.status(),
@@ -283,10 +280,7 @@ fn cursor_is_installed_by_bundle_or_verified_cli_and_never_consults_bare_agent()
     }
 
     // Positive controls after affirmative labels must yield Ok (L2-C6)
-    for positive_status in [
-        "Authenticated: true\n",
-        "Logged in as user@example.com\n",
-    ] {
+    for positive_status in ["Authenticated: true\n", "Logged in as user@example.com\n"] {
         let probe = FakeProbe::new(Os::Macos)
             .program("cursor-agent", "/bin/cursor-agent")
             .run("/bin/cursor-agent --help", Some(0), "Cursor Agent CLI", "")
@@ -363,9 +357,12 @@ fn grok_detects_on_path_or_default_folder_and_checks_auth_without_leaking_output
 
     // Foreign binaries (including `grok log parser`) are rejected as unidentified with version=None (L2-C1)
     for foreign_out in ["some-other-tool 0.1.0\n", "grok log parser\n"] {
-        let foreign = FakeProbe::new(Os::Macos)
-            .program("grok", "/bin/grok")
-            .run("/bin/grok --version", Some(0), foreign_out, "");
+        let foreign = FakeProbe::new(Os::Macos).program("grok", "/bin/grok").run(
+            "/bin/grok --version",
+            Some(0),
+            foreign_out,
+            "",
+        );
         let check = probed(AgentId::Grok, &foreign, None);
         assert_eq!(check.status(), Status::Error, "{foreign_out}");
         assert_eq!(check.detection.version, None, "{foreign_out}");
@@ -522,7 +519,10 @@ fn copilot_keeps_gh_extensions_and_generic_gh_auth_separate_from_standalone_cli(
             &rpc_ok,
             "",
         );
-    assert_eq!(probed(AgentId::Copilot, &authed_rpc, None).status(), Status::Ok);
+    assert_eq!(
+        probed(AgentId::Copilot, &authed_rpc, None).status(),
+        Status::Ok
+    );
 }
 
 #[test]
@@ -536,32 +536,39 @@ fn version_errors_and_untrusted_stderr_never_leak_sentinels_into_dto() {
     let cases: Vec<(AgentId, FakeProbe)> = vec![
         (
             AgentId::Grok,
-            FakeProbe::new(Os::Linux)
-                .program("grok", "/bin/grok")
-                .run("/bin/grok --version", Some(1), "", &secret_sentinel),
+            FakeProbe::new(Os::Linux).program("grok", "/bin/grok").run(
+                "/bin/grok --version",
+                Some(1),
+                "",
+                &secret_sentinel,
+            ),
         ),
         (
             AgentId::Grok,
-            FakeProbe::new(Os::Linux)
-                .program("grok", "/bin/grok")
-                .run("/bin/grok --version", Some(1), &secret_sentinel, ""),
+            FakeProbe::new(Os::Linux).program("grok", "/bin/grok").run(
+                "/bin/grok --version",
+                Some(1),
+                &secret_sentinel,
+                "",
+            ),
         ),
         (
             AgentId::Grok,
-            FakeProbe::new(Os::Linux)
-                .program("grok", "/bin/grok")
-                .run("/bin/grok --version", Some(0), "", &secret_sentinel),
+            FakeProbe::new(Os::Linux).program("grok", "/bin/grok").run(
+                "/bin/grok --version",
+                Some(0),
+                "",
+                &secret_sentinel,
+            ),
         ),
         (
             AgentId::Grok,
-            FakeProbe::new(Os::Linux)
-                .program("grok", "/bin/grok")
-                .run(
-                    "/bin/grok --version",
-                    Some(0),
-                    &format!("grok 1.0.112 {secret_sentinel}"),
-                    "",
-                ),
+            FakeProbe::new(Os::Linux).program("grok", "/bin/grok").run(
+                "/bin/grok --version",
+                Some(0),
+                &format!("grok 1.0.112 {secret_sentinel}"),
+                "",
+            ),
         ),
         (
             AgentId::Gemini,
@@ -633,24 +640,49 @@ fn routine_probes_never_open_credential_files_for_reading() {
                 "github.com:\n    oauth_token: synthetic-gh-secret\n",
             )
             .program("claude", "/bin/claude")
-            .run("/bin/claude --version", Some(0), "2.1.329 (Claude Code)", "")
-            .run("/bin/claude auth status", Some(0), r#"{"loggedIn":true}"#, "")
+            .run(
+                "/bin/claude --version",
+                Some(0),
+                "2.1.329 (Claude Code)",
+                "",
+            )
+            .run(
+                "/bin/claude auth status",
+                Some(0),
+                r#"{"loggedIn":true}"#,
+                "",
+            )
             .program("codex", "/bin/codex")
             .run("/bin/codex --version", Some(0), "codex-cli 0.170.0", "")
             .run("/bin/codex login status", Some(0), "Logged in", "")
             .program("gemini", "/bin/gemini")
             .run("/bin/gemini --version", Some(0), "0.72.1", "")
             .program("copilot", "/bin/copilot")
-            .run("/bin/copilot version", Some(0), "GitHub Copilot CLI 1.0.117", "")
+            .run(
+                "/bin/copilot version",
+                Some(0),
+                "GitHub Copilot CLI 1.0.117",
+                "",
+            )
             .program("opencode", "/bin/opencode")
             .run("/bin/opencode --version", Some(0), "opencode v2.4.1", "")
             .program("agy", "/bin/agy")
-            .run("/bin/agy login --help", Some(0), "  --status  Check status\n", "")
+            .run(
+                "/bin/agy login --help",
+                Some(0),
+                "  --status  Check status\n",
+                "",
+            )
             .run("/bin/agy login --status", Some(0), "", "")
             .program("cursor-agent", "/bin/cursor-agent")
             .run("/bin/cursor-agent --help", Some(0), "Cursor Agent", "")
             .run("/bin/cursor-agent --version", Some(0), "1.2.3", "")
-            .run("/bin/cursor-agent status", Some(0), "Logged in as synthetic@example.test", "")
+            .run(
+                "/bin/cursor-agent status",
+                Some(0),
+                "Logged in as synthetic@example.test",
+                "",
+            )
             .program("grok", "/bin/grok")
             .run("/bin/grok --version", Some(0), "grok 1.0.112", "")
             .run("/bin/grok models", Some(1), "", "offline");

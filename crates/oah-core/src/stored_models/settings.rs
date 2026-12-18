@@ -303,7 +303,9 @@ impl EngineSettings {
                 .collect(),
             tiers: TIERS.map(|tier| {
                 let row = table(table(config, "tiers"), tier.as_str());
-                let raw_effort = leaf(row, "effort").and_then(Value::as_str).map(str::to_owned);
+                let raw_effort = leaf(row, "effort")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
                 let valid_effort = raw_effort.as_deref().is_some_and(|effort| {
                     rank(Some(effort)).is_some() || matches!(effort, "highest" | "ultra")
                 });

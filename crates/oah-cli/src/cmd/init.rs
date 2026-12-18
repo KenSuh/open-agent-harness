@@ -312,14 +312,9 @@ fn apply(options: &Options<'_>) -> ExitCode {
 
 #[cfg(any(target_os = "macos", windows))]
 fn unsupported_apply(options: &Options<'_>) -> ExitCode {
-    if let Err(err) = oah_core::init::resolve_answers(
-        &options.given,
-        None,
-        false,
-        false,
-        |_| None,
-        |_| {},
-    ) {
+    if let Err(err) =
+        oah_core::init::resolve_answers(&options.given, None, false, false, |_| None, |_| {})
+    {
         line(&mut io::stderr().lock(), &err.to_string());
         return ExitCode::from(err.exit_code);
     }

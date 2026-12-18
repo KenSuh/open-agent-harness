@@ -22,6 +22,8 @@ mod fsx {
     mod error;
     mod identity;
     mod selfwrite;
+    #[cfg(windows)]
+    mod validation;
 
     pub(crate) use atomic::{RegularOpenError, open_regular};
     pub(crate) use identity::rename_new;
