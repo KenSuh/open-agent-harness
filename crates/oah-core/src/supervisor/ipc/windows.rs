@@ -433,8 +433,14 @@ mod tests {
             sddl.contains("D:P("),
             "pipe SDDL must carry protected DACL marker D:P: {sddl}"
         );
+        let expected_trustee = if sid.ends_with("-500") {
+            "LA"
+        } else {
+            sid.as_str()
+        };
         assert!(
-            sddl.contains(&format!(";;;{sid})")),
+            sddl.contains(&format!(";;;{sid})"))
+                || sddl.contains(&format!(";;;{expected_trustee})")),
             "pipe SDDL ACE must target only current user SID {sid}: {sddl}"
         );
 
