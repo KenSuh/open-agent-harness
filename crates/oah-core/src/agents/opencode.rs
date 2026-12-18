@@ -4,6 +4,7 @@ use super::steps::semver;
 use crate::config::AgentId;
 use serde::de::{DeserializeOwned, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::time::Duration;
 
@@ -92,6 +93,82 @@ fn read_json<T: DeserializeOwned>(
         return None;
     }
     serde_json::from_str(&run.stdout).ok()
+}
+
+/// Provider-level verified connection record for fail-closed router admission.
+/// Retains ONLY the provider identifier and whether at least one connection object carries an
+/// affirmative non-empty `type` (discarding labels, tokens, and all credential values).
+#[derive(Deserialize)]
+struct VerifiedIntegration {
+    #[serde(default, alias = "providerID", alias = "provider_id")]
+    id: Option<String>,
+    connections: Vec<VerifiedConnection>,
+}
+
+struct VerifiedConnection {
+    has_affirmative_type: bool,
+}
+
+impl<'de> Deserialize<'de> for VerifiedConnection {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ConnectionVisitor;
+        impl<'de> Visitor<'de> for ConnectionVisitor {
+            type Value = VerifiedConnection;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON object representing a saved connection")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut has_affirmative_type = false;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "type" {
+                        let val: serde_json::Value = map.next_value()?;
+                        if let Some(kind) = val.as_str()
+                            && matches!(
+                                kind.trim().to_ascii_lowercase().as_str(),
+                                "credential" | "env" | "oauth" | "api" | "token"
+                            )
+                        {
+                            has_affirmative_type = true;
+                        }
+                    } else {
+                        let _: IgnoredAny = map.next_value()?;
+                    }
+                }
+                Ok(VerifiedConnection {
+                    has_affirmative_type,
+                })
+            }
+        }
+        deserializer.deserialize_map(ConnectionVisitor)
+    }
+}
+
+/// Read verified OpenCode provider IDs from `opencode auth list --format json --log-level error`.
+///
+/// Returns `None` if the command fails or returns malformed JSON (unknown / fail-closed).
+/// Returns `Some(providers)` containing ONLY lowercased provider IDs that have at least one
+/// non-empty connection object with an affirmative connection `type` (never counting empty `{}`
+/// objects or unidentified providers).
+pub(crate) fn read_verified_providers(probe: &dyn Probe) -> Option<BTreeSet<String>> {
+    let Resolution::Found(program) = super::resolve_agent_command(probe, "opencode") else {
+        return None;
+    };
+    let integrations = read_json::<Vec<VerifiedIntegration>>(probe, &program, CONNECTIONS)?;
+    let mut providers = BTreeSet::new();
+    for item in integrations {
+        let Some(provider_id) = item.id.as_deref().map(str::trim) else {
+            continue;
+        };
+        if !valid_identifier(provider_id) {
+            continue;
+        }
+        if item.connections.iter().any(|c| c.has_affirmative_type) {
+            providers.insert(provider_id.to_ascii_lowercase());
+        }
+    }
+    Some(providers)
 }
 
 pub(crate) fn read(probe: &dyn Probe, query: OpenCodeQuery) -> OpenCodeDetails {

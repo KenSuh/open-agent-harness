@@ -1,5 +1,5 @@
 use super::{
-    Engine, Profile, SelectionSettings, StoredModels, Tier,
+    Engine, Profile, SelectionSettings, StoredModels, Tier, candidate_for_explicit_model,
     catalog::{self, Entry},
     router_candidates_from_entries,
     settings::EngineSettings,
@@ -17,6 +17,7 @@ use crate::{
         route,
         signals::{RouterEffort, effort_for_tier},
     },
+    worker_admission,
     worker_tier::floor_tier,
 };
 use serde::Serialize;
@@ -198,6 +199,7 @@ pub fn route_model_for_project_with_probe(
     let discovery: AgentDiscoveryReport =
         discover_agents(probe, &configured_commands, only_agent);
     let signed_in = discovery.signed_in_agents();
+    let verified_opencode_providers = discovery.verified_opencode_providers();
 
     // 4. Build live candidates from catalog + validated local benchmark cache (AA -> Epoch -> PACKAGED).
     let mut pool = router_candidates_from_entries(
@@ -208,8 +210,8 @@ pub fn route_model_for_project_with_probe(
     );
     warnings.extend(pool.notices.iter().cloned());
 
-    // 5. Honor explicit project pin / tier_pools / quality_order / review floor admission when set
-    //    on Claude or Codex, while STILL requiring verified sign-in and Stage 2/3 validation.
+    // 5. Honor explicit project pin / tier_pools / quality_order when set on Claude or Codex,
+    //    while STILL requiring verified sign-in, real catalog metadata, and Stage 2/3 validation.
     let router_profile = match settings.profile.unwrap_or(Profile::Balanced) {
         Profile::Balanced => RouterProfile::Auto,
         Profile::Efficient => RouterProfile::Eco,
@@ -224,7 +226,13 @@ pub fn route_model_for_project_with_probe(
     let min_tier_floor = from_worker_tier(effective_tier);
     let requested_effort = if let Some((engine, _)) = &legacy_current {
         let cfg_effort = &settings.engines[*engine as usize].tiers[effective_tier as usize].effort;
-        RouterEffort::cap_requested(cfg_effort).unwrap_or_else(|| effort_for_tier(min_tier_floor))
+        RouterEffort::cap_requested(cfg_effort).ok_or_else(|| {
+            format!(
+                "OAH_CONFIG_INVALID: [engines.{engine}.tiers.{}] effort '{}' is not a valid router effort level; use one of: low, medium, high, xhigh, max",
+                effective_tier.as_str(),
+                cfg_effort
+            )
+        })?
     } else {
         effort_for_tier(min_tier_floor)
     };
@@ -243,87 +251,123 @@ pub fn route_model_for_project_with_probe(
         ));
     }
 
-    let mut explicit_override: Option<ModelPreview> = None;
     if let Some((engine, current)) = &legacy_current {
         let eng_cfg = &settings.engines[*engine as usize];
         let has_explicit_override = !eng_cfg.tiers[effective_tier as usize].pin.is_empty()
             || !eng_cfg.pools.is_empty()
             || !eng_cfg.order.is_empty();
-        let has_review_floor_restriction = req.stage == Some("review") && !eng_cfg.allowed.is_empty();
-        if has_explicit_override || has_review_floor_restriction {
+        if has_explicit_override {
             let prepared = stored_models.prepare_entry(*engine, &current.entry, &settings);
-            let admitted = prepared.admit_preview(req.stage, effective_tier, floor, current.fresh)?;
-            // Restrict candidate pool to the explicitly admitted model so Stage 2 validates
-            // capabilities/limits/effort, or keep the admitted preview for unlisted stale pins.
-            if let Some(pinned_candidate) = pool
+            let admitted =
+                prepared.admit_preview(req.stage, effective_tier, floor, current.fresh)?;
+            let target_agent = only_agent.expect("legacy engine has target agent");
+            // Resolve the explicitly admitted model against real catalog evidence; NEVER skip
+            // Stage 2 literal effort / capability / availability validation or return router=None.
+            let pinned_candidate = pool
                 .candidates
                 .iter()
-                .find(|c| c.agent == only_agent.unwrap() && c.model_id == admitted.model)
+                .find(|c| c.agent == target_agent && c.model_id == admitted.model)
                 .cloned()
-            {
-                let pin_effort = RouterEffort::parse_literal(&admitted.effort)
-                    .unwrap_or(requested_effort);
-                let routed = route(
-                    &RouterInput {
-                        prompt: req.prompt,
-                        full_prompt_bytes: req.full_prompt_bytes,
-                        kind_hint: Some(req.kind),
-                        profile: router_profile,
-                        requires_tools: req.requires_tools,
-                        requires_vision: req.requires_vision,
-                        requires_structured_output: req.requires_structured_output,
-                        min_context_tokens: req.min_context_tokens,
-                        min_max_output_tokens: req.min_max_output_tokens,
-                        only_agent,
-                        min_tier_floor: Some(min_tier_floor),
-                        required_effort_override: Some(pin_effort),
-                        ..RouterInput::default()
-                    },
-                    &[pinned_candidate],
-                    &signed_in,
+                .or_else(|| {
+                    let catalog_row = current.entry.model(&admitted.model).or_else(|| {
+                        (*engine == Engine::Claude)
+                            .then(|| {
+                                admitted
+                                    .family
+                                    .as_deref()
+                                    .and_then(|fam| current.entry.model(fam))
+                            })
+                            .flatten()
+                    })?;
+                    Some(candidate_for_explicit_model(
+                        &models_dir,
+                        target_agent,
+                        &current.entry,
+                        catalog_row,
+                        &admitted.model,
+                        settings.fetch_scores,
+                        Some(&settings),
+                    ))
+                })
+                .ok_or_else(|| {
+                    format!(
+                        "OAH_ROUTER_NO_ELIGIBLE_CANDIDATE: override model '{}' for agent '{}' is not in catalog and has no capability or effort evidence",
+                        admitted.model,
+                        target_agent.as_str()
+                    )
+                })?;
+
+            let pin_effort = RouterEffort::parse_literal(&admitted.effort).ok_or_else(|| {
+                format!(
+                    "OAH_CONFIG_INVALID: admitted effort '{}' is not a valid literal router effort level",
+                    admitted.effort
                 )
-                .map_err(|refusal| format!("{}: {}", refusal.code, refusal.message))?;
-                let mut preview = admitted;
-                preview.warnings.extend(warnings.clone());
-                preview.effort = routed.selected.effort.as_str().to_owned();
-                preview.router = Some(routed);
-                explicit_override = Some(preview);
-            } else {
-                // Explicit unlisted pin admitted on stale catalog (e.g. floor_checked = false)
-                let mut preview = admitted;
-                preview.warnings.extend(warnings.clone());
-                explicit_override = Some(preview);
-            }
+            })?;
+            let routed = route(
+                &RouterInput {
+                    prompt: req.prompt,
+                    full_prompt_bytes: req.full_prompt_bytes,
+                    kind_hint: Some(req.kind),
+                    profile: router_profile,
+                    requires_tools: req.requires_tools,
+                    requires_vision: req.requires_vision,
+                    requires_structured_output: req.requires_structured_output,
+                    min_context_tokens: req.min_context_tokens,
+                    min_max_output_tokens: req.min_max_output_tokens,
+                    only_agent,
+                    min_tier_floor: Some(min_tier_floor),
+                    required_effort_override: Some(pin_effort),
+                    verified_opencode_providers: verified_opencode_providers.clone(),
+                    ..RouterInput::default()
+                },
+                &[pinned_candidate],
+                &signed_in,
+            )
+            .map_err(|refusal| format!("{}: {}", refusal.code, refusal.message))?;
+            let mut preview = admitted;
+            preview.warnings.extend(warnings);
+            preview.effort = routed.selected.effort.as_str().to_owned();
+            preview.router = Some(routed);
+            return Ok(preview);
         }
     }
 
-    if let Some(preview) = explicit_override {
-        return Ok(preview);
-    }
-
     // 6. Standard unified 3-stage routing path (signals -> filter -> ranker).
-    // If a model-specific effort cap is configured on a candidate of the target agent
-    // (e.g. effort_caps = 'low'), Stage 2 enforces it fail-closed; if caller requested `xhigh`/`max`,
-    // `requested_effort` is already capped at `High`.
-    if let Some((engine, current)) = &legacy_current
+    // Apply the exact same review-floor admission decision (`OAH_MODEL_BELOW_FLOOR` / `floor_checked`)
+    // to both normal and explicit-allow paths; never leave below-floor models eligible with
+    // `floor_checked=true`.
+    let legacy_prepared = legacy_current
+        .as_ref()
+        .map(|(engine, current)| (*engine, current, stored_models.prepare_entry(*engine, &current.entry, &settings)));
+
+    if let Some((_, current, prepared)) = &legacy_prepared
         && req.stage == Some("review")
     {
-        // Exclude candidates below the review floor before ranking so review never picks a low-tier model.
-        let prepared = stored_models.prepare_entry(*engine, &current.entry, &settings);
-        let floor_allowed: BTreeSet<String> = prepared
-            .scores
-            .models
+        let target_agent = only_agent.expect("legacy engine has target agent");
+        let mut any_passing: BTreeSet<String> = BTreeSet::new();
+        for c in pool
+            .candidates
             .iter()
-            .filter(|row| {
-                // Check if this model meets the review floor using worker_admission/scoring
-                prepared.admit_model_meets_floor(row.model, floor)
-            })
-            .map(|row| row.model.to_owned())
-            .collect();
-        if !floor_allowed.is_empty() {
-            pool.candidates.retain(|c| {
-                c.agent != only_agent.unwrap() || floor_allowed.contains(&c.model_id)
-            });
+            .filter(|c| c.agent == target_agent && c.config_allowed)
+        {
+            if prepared
+                .admit_selected(
+                    &c.model_id,
+                    "local-router",
+                    requested_effort.as_str(),
+                    req.stage,
+                    effective_tier,
+                    floor,
+                    current.fresh,
+                )
+                .is_ok()
+            {
+                any_passing.insert(c.model_id.clone());
+            }
+        }
+        if !any_passing.is_empty() {
+            pool.candidates
+                .retain(|c| c.agent != target_agent || any_passing.contains(&c.model_id));
         }
     }
 
@@ -341,6 +385,7 @@ pub fn route_model_for_project_with_probe(
             only_agent,
             min_tier_floor: Some(min_tier_floor),
             required_effort_override: Some(requested_effort),
+            verified_opencode_providers,
             ..RouterInput::default()
         },
         &pool.candidates,
@@ -349,11 +394,47 @@ pub fn route_model_for_project_with_probe(
     .map_err(|refusal| format!("{}: {}", refusal.code, refusal.message))?;
 
     let selected = routed.selected.clone();
+    let (floor_checked, family) = if let Some((_, current, prepared)) = &legacy_prepared {
+        let admitted = prepared.admit_selected(
+            &selected.model_id,
+            "local-router",
+            selected.effort.as_str(),
+            req.stage,
+            effective_tier,
+            floor,
+            current.fresh,
+        )?;
+        warnings.extend(prepared.cap_warning(
+            effective_tier,
+            floor,
+            &selected.model_id,
+            selected.effort.as_str(),
+            worker_admission::shown,
+        ));
+        warnings.extend(admitted.warnings);
+        (admitted.floor_checked, admitted.family)
+    } else {
+        if req.stage == Some("review") {
+            warnings.push(format!(
+                "OAH_MODEL_FLOOR_UNCHECKED: {} has no comparable review benchmark scale, so the {} floor of this review was not checked",
+                worker_admission::shown(&selected.model_id),
+                floor.as_str()
+            ));
+        }
+        (false, None)
+    };
+
     let (score_source, score_date, score_credit) = pool
-        .score_meta_by_agent
-        .get(&selected.agent)
-        .map(|(src, date, credit)| (Some(src.clone()), Some(date.clone()), Some(credit.clone())))
-        .unwrap_or((pool.score_source, pool.score_date, pool.score_credit));
+        .score_meta_by_model
+        .get(&(selected.agent, selected.model_id.clone()))
+        .map(|prov| {
+            (
+                Some(prov.source.clone()),
+                Some(prov.date.clone()),
+                Some(prov.credit.clone()),
+            )
+        })
+        .unwrap_or((None, None, None));
     Ok(ModelPreview {
         engine: selected.agent.as_str().to_owned(),
         stage: req.stage.map(str::to_owned),
@@ -361,9 +442,9 @@ pub fn route_model_for_project_with_probe(
         model: selected.model_id,
         effort: selected.effort.as_str().to_owned(),
         source: "local-router",
-        family: None,
+        family,
         floor_tier: floor,
-        floor_checked: true,
+        floor_checked,
         profile: profile_label,
         score_source,
         score_date,

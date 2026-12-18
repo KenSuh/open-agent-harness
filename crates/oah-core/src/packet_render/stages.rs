@@ -235,6 +235,9 @@ fn rank_skills(
             Ok(admission) => admission,
             Err(reason) => break 'rank reason.to_owned(),
         };
+        if selection.skills.is_empty() {
+            break 'rank "no-candidates".to_owned();
+        }
         let key = admission.key(ctx);
         check_cancel()?;
         let key = match key {
@@ -243,9 +246,6 @@ fn rank_skills(
         };
         if let Some(reason) = breaker.refusal() {
             break 'rank reason.to_owned();
-        }
-        if selection.skills.is_empty() {
-            break 'rank "no-candidates".to_owned();
         }
 
         let value = |name| match settings.get(name) {

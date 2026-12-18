@@ -242,8 +242,25 @@ pub(crate) fn admit_rerank(
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    static THREAD_KEY_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_thread_key_lookups() {
+    THREAD_KEY_LOOKUPS.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn thread_key_lookups() -> usize {
+    THREAD_KEY_LOOKUPS.with(|count| count.get())
+}
+
 impl RerankAdmission {
     pub(crate) fn key(&self, ctx: &Ctx<'_>) -> Result<Token, &'static str> {
+        #[cfg(test)]
+        THREAD_KEY_LOOKUPS.with(|count| count.set(count.get() + 1));
         approved_key(ctx, self.automatic, || read_probe_key(ctx.env, ctx.cancel))
     }
 }

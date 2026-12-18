@@ -12,7 +12,6 @@ use crate::project_tools::jev_project::rerank_settings;
 use crate::router::{
     RouterInput, RouterOutput, RouterRefusal,
     discovery::discover_agents,
-    ranker::RouterProfile,
     route,
     signals::{PROMPT_SCAN_CHAR_LIMIT, SignalInput, Stage1Result, bound_scan_window, score_stage1},
     to_worker_tier,
@@ -88,7 +87,19 @@ pub fn judge<'a>(
     _notice: impl FnOnce(&str),
 ) -> Result<Judged<'a>, String> {
     let probe = SystemProbe::new(ctx.env);
-    judge_with_probe(ctx, &probe, request)
+    judge_with_probe_mode(ctx, &probe, request, true)
+}
+
+/// Judge a `design` or `packet` request file for tier/signals only, deferring Stage 2/3 model
+/// routing to a single constrained `route_model_for_project` call (when `--engine` or `--stage`
+/// is provided).
+pub fn judge_tier_only<'a>(
+    ctx: &Ctx<'_>,
+    request: Request<'a, '_>,
+    _notice: impl FnOnce(&str),
+) -> Result<Judged<'a>, String> {
+    let probe = SystemProbe::new(ctx.env);
+    judge_with_probe_mode(ctx, &probe, request, false)
 }
 
 /// Same as [`judge`], accepting an explicit [`Probe`] seam for deterministic offline testing.
@@ -96,6 +107,15 @@ pub fn judge_with_probe<'a>(
     ctx: &Ctx<'_>,
     probe: &dyn Probe,
     request: Request<'a, '_>,
+) -> Result<Judged<'a>, String> {
+    judge_with_probe_mode(ctx, probe, request, true)
+}
+
+fn judge_with_probe_mode<'a>(
+    ctx: &Ctx<'_>,
+    probe: &dyn Probe,
+    request: Request<'a, '_>,
+    run_unconstrained_routing: bool,
 ) -> Result<Judged<'a>, String> {
     let check_cancel = || {
         ctx.cancel
@@ -143,8 +163,12 @@ pub fn judge_with_probe<'a>(
             "OAH_CONFIG_INVALID: .oah/config.toml: rerank.difficulty_min_confidence = {threshold} must be a number from 0 to 1, such as 0.6; change it, or remove it to use the default 0.6"
         )));
     }
-    // Validate circuit-breaker config fields without reserving or reading/mutating quota.
+    // Validate circuit-breaker and model-selection settings strictly fail-closed before routing or writing.
     let _ = breaker::Breaker::new(state, &settings).map_err(config_error)?;
+    let selection_settings = SelectionSettings::from_config(&config).map_err(config_error)?;
+    selection_settings
+        .validate_preview()
+        .map_err(config_error)?;
 
     let work = Work::new(&text, &scope);
     let warning = work.secret.map(|part| {
@@ -193,39 +217,41 @@ pub fn judge_with_probe<'a>(
             ));
         }
 
-        // Run all 3 stages end-to-end against verified local agent probe state & live catalog.
-        let selection_settings = SelectionSettings::from_config(&config).ok();
-        let router_profile = selection_settings
-            .as_ref()
-            .map(|s| s.router_profile())
-            .unwrap_or(RouterProfile::Auto);
-        let fetch_scores = selection_settings
-            .as_ref()
-            .is_none_or(|s| s.fetch_scores_enabled());
-        let configured_commands =
-            configured_agent_commands_from_config(&config, selection_settings.as_ref());
-        let discovery = discover_agents(probe, &configured_commands, None);
-        let signed_in = discovery.signed_in_agents();
-        let candidates =
-            router_candidates_checked(state, fetch_scores, selection_settings.as_ref())?.candidates;
-        let routed = route(
-            &RouterInput {
-                prompt: &work.text,
-                full_prompt_bytes: Some(work.full_bytes),
-                kind_hint: Some(request.kind),
-                profile: router_profile,
-                ..RouterInput::default()
-            },
-            &candidates,
-            &signed_in,
-        );
+        // Run all 3 stages end-to-end against verified local agent probe state & live catalog
+        // unless the caller will immediately perform a single constrained `--engine`/`--stage` route.
+        let routed = if run_unconstrained_routing {
+            let router_profile = selection_settings.router_profile();
+            let fetch_scores = selection_settings.fetch_scores_enabled();
+            let configured_commands =
+                configured_agent_commands_from_config(&config, Some(&selection_settings));
+            let discovery = discover_agents(probe, &configured_commands, None);
+            let signed_in = discovery.signed_in_agents();
+            let verified_opencode_providers = discovery.verified_opencode_providers();
+            let candidates =
+                router_candidates_checked(state, fetch_scores, Some(&selection_settings))?
+                    .candidates;
+            Some(route(
+                &RouterInput {
+                    prompt: &work.text,
+                    full_prompt_bytes: Some(work.full_bytes),
+                    kind_hint: Some(request.kind),
+                    profile: router_profile,
+                    verified_opencode_providers,
+                    ..RouterInput::default()
+                },
+                &candidates,
+                &signed_in,
+            ))
+        } else {
+            None
+        };
 
         (
             effective_tier,
             "local-router",
             true,
             Some(stage1),
-            Some(routed),
+            routed,
             reasons,
         )
     };

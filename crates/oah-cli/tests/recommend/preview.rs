@@ -136,7 +136,8 @@ impl Project {
 
     fn catalog(&self, stamp: &str, version: &str, names: &[&str]) {
         let models: Vec<_> = names.iter().map(|name| json!({
-            "name": name, "listed": true, "efforts": ["low", "medium", "high", "xhigh", "max"]
+            "name": name, "listed": true, "available": true, "marked_dead": false,
+            "efforts": ["low", "medium", "high", "xhigh", "max"]
         })).collect();
         self.write(
             "state/models/catalog.json",
@@ -271,7 +272,38 @@ fn cases(oracle: Option<(&Path, &Path)>) {
             assert!(json.status.success(), "{stdout} {stderr}");
             assert!(text.status.success(), "{text:?}");
             let row: Value = serde_json::from_str(&stdout).unwrap();
+            let text_out = String::from_utf8(text.stdout).unwrap();
             assert_eq!(row["model"]["model"], expected, "{row}");
+            // L1R-C3/C6/C7: single constrained router decision must agree across model, router, and text.
+            assert_eq!(row["router"]["status"], "selected", "{row}");
+            assert_eq!(
+                row["router"]["selected"]["model_id"], row["model"]["model"],
+                "router.selected.model_id must match model.model: {row}"
+            );
+            assert_eq!(
+                row["router"]["selected"]["agent"], row["model"]["engine"],
+                "router.selected.agent must match model.engine: {row}"
+            );
+            assert_eq!(
+                row["router"]["selected"]["effort"], row["model"]["effort"],
+                "router.selected.effort must match model.effort: {row}"
+            );
+            assert_eq!(
+                row["model"]["router"]["selected"], row["router"]["selected"],
+                "model.router.selected must match top-level router.selected: {row}"
+            );
+            let expected_line = format!(
+                "engine={} stage={} tier={} model={} effort={}",
+                row["model"]["engine"].as_str().unwrap(),
+                row["model"]["stage"].as_str().unwrap_or("-"),
+                row["model"]["tier"].as_str().unwrap(),
+                row["model"]["model"].as_str().unwrap(),
+                row["model"]["effort"].as_str().unwrap(),
+            );
+            assert!(
+                text_out.contains(&expected_line),
+                "text output must agree with JSON model/router selection ({expected_line}):\n{text_out}"
+            );
             return row;
         }
         Value::Null
@@ -423,13 +455,13 @@ esac
     project.catalog("2000-01-01T00:00:00Z", "0.163.0", &["gpt-6.1-terra"]);
     project.write("home/.codex/models_cache.json", "not JSON");
     check(AXES, &review, "gpt-6.1-terra");
+    // Unlisted pin without catalog capability/effort evidence must fail closed even on stale catalog.
     project.config("[engines.codex.tiers.medium]\nmodel = 'unlisted-pin'\n");
-    assert_eq!(
-        check(AXES, &review, "unlisted-pin")["model"]["floor_checked"],
-        false
-    );
+    check(AXES, &review, "OAH_ROUTER_NO_ELIGIBLE_CANDIDATE:");
     project.write("state/models/benchmarks-epoch.json", "not JSON");
-    check(AXES, &review, "unlisted-pin");
+    check(AXES, &review, "OAH_ROUTER_NO_ELIGIBLE_CANDIDATE:");
+    project.config("");
+    check(AXES, &review, "gpt-6.1-terra");
     project.write("state/models/catalog.json", "{broken");
     check(AXES, &review, "OAH_STATE_CORRUPT:");
     let catalog = project.temp.path().join("state/models/catalog.json");
@@ -654,6 +686,8 @@ exit 91
                     {
                         "name": "gemini-4-neon-high",
                         "listed": true,
+                        "available": true,
+                        "marked_dead": false,
                         "efforts": ["low", "medium", "high"],
                         "supports_tools": true,
                         "context_window": 1000000,
@@ -679,6 +713,325 @@ exit 91
         assert_eq!(payload["router"]["selected"]["agent"], "antigravity");
         assert_eq!(payload["router"]["selected"]["model_id"], "gemini-4-neon-high");
     }
+}
+
+#[test]
+fn review_floor_refuses_all_below_floor_pool_and_marks_unscored_pool_unchecked() {
+    let project = Project::new();
+    // 1. All-below-floor pool (sole gpt-6-luna, NO allowed_models restriction): MUST refuse with OAH_MODEL_BELOW_FLOOR!
+    project.cache(&[("gpt-6-luna", true)]);
+    project.config("");
+    let (below_json, below_text) = run(&project, AXES, &["--stage", "review"], None);
+    assert_eq!(
+        below_json.status.code(),
+        Some(1),
+        "all-below-floor pool must refuse review: stdout={} stderr={}",
+        String::from_utf8_lossy(&below_json.stdout),
+        String::from_utf8_lossy(&below_json.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&below_json.stderr).starts_with("OAH_MODEL_BELOW_FLOOR:"),
+        "expected OAH_MODEL_BELOW_FLOOR, got: {}",
+        String::from_utf8_lossy(&below_json.stderr)
+    );
+    assert_eq!(below_text.status.code(), Some(1));
+
+    // Same sole model with explicit allowed_models produces the identical refusal.
+    project.config("[engines.codex]\nallowed_models = ['gpt-6-luna']\n");
+    let (explicit_json, _) = run(&project, AXES, &["--stage", "review"], None);
+    assert_eq!(explicit_json.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&explicit_json.stderr).starts_with("OAH_MODEL_BELOW_FLOOR:"),
+        "got: {}",
+        String::from_utf8_lossy(&explicit_json.stderr)
+    );
+
+    // 2. Pool without comparable scores: succeeds ONLY with floor_checked=false and OAH_MODEL_FLOOR_UNCHECKED warning!
+    project.cache(&[("custom-unscored-model", true)]);
+    project.config("");
+    let (unscored_json, unscored_text) = run(&project, AXES, &["--stage", "review"], None);
+    assert!(
+        unscored_json.status.success(),
+        "unscored pool failed: {}",
+        String::from_utf8_lossy(&unscored_json.stderr)
+    );
+    assert!(unscored_text.status.success());
+    let payload: Value = serde_json::from_slice(&unscored_json.stdout).unwrap();
+    assert_eq!(payload["model"]["model"], "custom-unscored-model");
+    assert_eq!(payload["model"]["floor_checked"], false);
+    assert_eq!(payload["model"]["score_source"], Value::Null);
+    assert!(
+        String::from_utf8_lossy(&unscored_json.stderr).contains("OAH_MODEL_FLOOR_UNCHECKED:"),
+        "expected OAH_MODEL_FLOOR_UNCHECKED warning, got: {}",
+        String::from_utf8_lossy(&unscored_json.stderr)
+    );
+}
+
+#[test]
+fn packet_request_with_stage_uses_single_constrained_decision_and_validates_config() {
+    let project = Project::new();
+    project.write("repo/ask.txt", "Review the lock ordering and router invariants.");
+    project.catalog("2000-01-01T00:00:00Z", "0.163.0", &["gpt-6.1-terra"]);
+    project.write("home/.codex/models_cache.json", "not JSON");
+
+    // 1. Stale unlisted pin with packet request + --stage review must refuse (never split model vs router.selected!).
+    project.config("[engines.codex.tiers.medium]\nmodel = 'unlisted-pin'\n[engines.codex.tiers.high]\nmodel = 'unlisted-pin'\n");
+    let invoke = |json_flag: bool| {
+        let mut cmd = project.command(env!("CARGO_BIN_EXE_oah"));
+        cmd.args([
+            "recommend",
+            "--kind",
+            "packet",
+            "--task",
+            "t1",
+            "--request-file",
+            "ask.txt",
+            "--stage",
+            "review",
+        ]);
+        if json_flag {
+            cmd.arg("--json");
+        }
+        cmd.output().unwrap()
+    };
+    let refused = invoke(true);
+    assert_eq!(
+        refused.status.code(),
+        Some(1),
+        "unlisted pin with packet request must fail closed: stdout={} stderr={}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).starts_with("OAH_ROUTER_NO_ELIGIBLE_CANDIDATE:"),
+        "got: {}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+
+    // 2. Malformed effort_caps = 0 and tier effort = 'bogus' refuse cleanly in both packet and engine preview!
+    for bad_cfg in [
+        "[engines.codex.effort_caps]\n'gpt-6.1-terra' = 0\n",
+        "[engines.codex.tiers.medium]\neffort = 'bogus'\n",
+    ] {
+        project.config(bad_cfg);
+        let bad_packet = invoke(true);
+        assert_eq!(bad_packet.status.code(), Some(1), "cfg={bad_cfg}");
+        assert!(
+            String::from_utf8_lossy(&bad_packet.stderr).contains("OAH_CONFIG_INVALID:"),
+            "cfg={bad_cfg} stderr={}",
+            String::from_utf8_lossy(&bad_packet.stderr)
+        );
+    }
+
+    // 3. Valid catalog model produces ONE constrained decision with exact agreement in JSON and text!
+    project.config("");
+    let ok_json = invoke(true);
+    let ok_text = invoke(false);
+    assert!(
+        ok_json.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok_json.stderr)
+    );
+    assert!(ok_text.status.success());
+    let payload: Value = serde_json::from_slice(&ok_json.stdout).unwrap();
+    assert_eq!(payload["model"]["engine"], "codex");
+    assert_eq!(payload["model"]["model"], "gpt-6.1-terra");
+    assert_eq!(payload["router"]["status"], "selected");
+    assert_eq!(payload["router"]["selected"]["agent"], "codex");
+    assert_eq!(payload["router"]["selected"]["model_id"], "gpt-6.1-terra");
+    assert_eq!(payload["router"]["selected"]["effort"], payload["model"]["effort"]);
+    let text_out = String::from_utf8_lossy(&ok_text.stdout);
+    assert!(text_out.contains("OAH_RECOMMEND_MODEL engine=codex stage=review"));
+    assert!(text_out.contains("model=gpt-6.1-terra"));
+}
+
+#[test]
+fn partial_aa_cache_credits_epoch_for_antigravity_fallback_model() {
+    let project = Project::new();
+    project.executable(
+        "bin/agy",
+        r#"#!/bin/sh
+if [ "$1" = login ] && [ "$2" = --help ]; then
+    printf '  --status  show status\n'
+    exit 0
+fi
+if [ "$1" = login ] && [ "$2" = --status ]; then
+    exit 0
+fi
+exit 91
+"#,
+    );
+    // AA cache contains ONLY gpt-6.1-sol; Antigravity catalog lists ONLY gpt-6.1-terra.
+    project.write(
+        "state/models/benchmarks-aa.json",
+        serde_json::to_vec(&json!({
+            "schema": 1,
+            "source": "Artificial Analysis",
+            "date": "2026-12-18",
+            "credit": "Artificial Analysis, https://artificialanalysis.ai/",
+            "url": "https://artificialanalysis.ai/",
+            "source_url": "https://artificialanalysis.ai/api/v2/data/llms/models",
+            "fetched_at": "2026-12-18T00:00:00Z",
+            "min_tasks": 1,
+            "scores": {
+                "gpt-6.1-sol": {"Coding Index": 0.90}
+            }
+        }))
+        .unwrap(),
+    );
+    project.write(
+        "state/models/catalog.json",
+        serde_json::to_vec(&json!({
+            "antigravity": {
+                "models": [
+                    {
+                        "name": "gpt-6.1-terra",
+                        "listed": true,
+                        "available": true,
+                        "marked_dead": false,
+                        "efforts": ["low", "medium", "high"]
+                    }
+                ]
+            }
+        }))
+        .unwrap(),
+    );
+
+    let (ok_json, _) = run(&project, QUICK, &["--engine", "antigravity"], None);
+    assert!(
+        ok_json.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok_json.stderr)
+    );
+    let payload: Value = serde_json::from_slice(&ok_json.stdout).unwrap();
+    assert_eq!(payload["model"]["model"], "gpt-6.1-terra");
+    assert_eq!(payload["model"]["score_source"], "Epoch AI");
+    assert!(
+        payload["model"]["score_credit"]
+            .as_str()
+            .unwrap()
+            .contains("Epoch AI"),
+        "fallback model must credit Epoch AI, not Artificial Analysis: {payload}"
+    );
+}
+
+#[test]
+fn cli_enforces_opencode_provider_isolation_negative_exit0_status_and_strict_efforts_schema() {
+    let project = Project::new();
+    // 1. Codex returning exit 0 with "Not logged in" must fail closed!
+    project.executable(
+        "bin/codex",
+        r#"#!/bin/sh
+case "$1" in
+--version) printf '%s\n' "codex-cli 0.178.0" ;;
+login) printf 'Not logged in\n'; exit 0 ;;
+*) exit 91 ;;
+esac
+"#,
+    );
+    let (codex_out, _) = run(&project, QUICK, &["--engine", "codex"], None);
+    assert_eq!(codex_out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&codex_out.stderr)
+            .starts_with("OAH_ROUTER_NO_ELIGIBLE_CANDIDATE:"),
+        "exit-0 Not logged in must fail closed: {}",
+        String::from_utf8_lossy(&codex_out.stderr)
+    );
+
+    // 2. OpenCode connected ONLY to provider-a must refuse provider-b/model and accept provider-a/model!
+    project.executable(
+        "bin/opencode",
+        r#"#!/bin/sh
+case "$1" in
+--version) printf '%s\n' "opencode 2.6.1" ;;
+auth) printf '%s\n' '[{"id":"provider-a","connections":[{"type":"credential"}]}]' ;;
+*) exit 91 ;;
+esac
+"#,
+    );
+    project.write(
+        "state/models/catalog.json",
+        serde_json::to_vec(&json!({
+            "opencode": {
+                "models": [
+                    {
+                        "name": "provider-b/model",
+                        "listed": true,
+                        "available": true,
+                        "marked_dead": false,
+                        "efforts": ["low", "medium", "high"]
+                    }
+                ]
+            }
+        }))
+        .unwrap(),
+    );
+    let (oc_refused, _) = run(&project, QUICK, &["--engine", "opencode"], None);
+    assert_eq!(oc_refused.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&oc_refused.stderr)
+            .starts_with("OAH_ROUTER_NO_ELIGIBLE_CANDIDATE:")
+    );
+
+    project.write(
+        "state/models/catalog.json",
+        serde_json::to_vec(&json!({
+            "opencode": {
+                "models": [
+                    {
+                        "name": "provider-b/model",
+                        "listed": true,
+                        "available": true,
+                        "marked_dead": false,
+                        "efforts": ["low", "medium", "high"]
+                    },
+                    {
+                        "name": "provider-a/model",
+                        "listed": true,
+                        "available": true,
+                        "marked_dead": false,
+                        "efforts": ["low", "medium", "high"]
+                    }
+                ]
+            }
+        }))
+        .unwrap(),
+    );
+    let (oc_ok, _) = run(&project, QUICK, &["--engine", "opencode"], None);
+    assert!(
+        oc_ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&oc_ok.stderr)
+    );
+    let payload: Value = serde_json::from_slice(&oc_ok.stdout).unwrap();
+    assert_eq!(payload["model"]["model"], "provider-a/model");
+    assert_eq!(payload["router"]["selected"]["model_id"], "provider-a/model");
+
+    // 3. Malformed efforts schema `{"medium": false}` in catalog.json must fail closed with OAH_STATE_CORRUPT!
+    project.write(
+        "state/models/catalog.json",
+        serde_json::to_vec(&json!({
+            "opencode": {
+                "models": [
+                    {
+                        "name": "provider-a/model",
+                        "listed": true,
+                        "available": true,
+                        "marked_dead": false,
+                        "efforts": {"medium": false}
+                    }
+                ]
+            }
+        }))
+        .unwrap(),
+    );
+    let (bad_efforts, _) = run(&project, QUICK, &["--engine", "opencode"], None);
+    assert_eq!(bad_efforts.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&bad_efforts.stderr).starts_with("OAH_STATE_CORRUPT:"),
+        "malformed efforts object must fail with OAH_STATE_CORRUPT: {}",
+        String::from_utf8_lossy(&bad_efforts.stderr)
+    );
 }
 
 #[test]

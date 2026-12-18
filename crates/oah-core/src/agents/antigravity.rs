@@ -131,8 +131,13 @@ impl AgentAdapter for Antigravity {
         }
         match probe.run(&program, LOGIN_STATUS_ARGS, DEADLINE) {
             Ok(output) => match output.exit {
-                Some(0) => Ok(SignIn::SignedIn),
-                Some(1) => Ok(SignIn::SignedOut {
+                Some(0)
+                    if !super::steps::is_negative_sign_in_text(&output.stdout)
+                        && !super::steps::is_negative_sign_in_text(&output.stderr) =>
+                {
+                    Ok(SignIn::SignedIn)
+                }
+                Some(0) | Some(1) => Ok(SignIn::SignedOut {
                     login: profile(self.id()).login,
                 }),
                 exit => Err(failed(LOGIN_STATUS_ARGS, Failure::Exit(exit))),

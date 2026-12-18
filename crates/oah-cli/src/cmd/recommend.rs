@@ -459,22 +459,24 @@ fn report<'a>(options: &Options<'a>) -> Result<Report<'a>, String> {
         } else {
             None
         };
+    let has_model_constraint = options.engine.is_some() || options.stage.is_some();
     let (mut report, warning, request_prompt) = if let Some(file) = options.request_file {
         let session = Session::new(env.as_ref().expect("request needs environment").clone());
         let task = options.task.expect("validated request task");
-        let judged = request::judge(
-            &session.ctx(&CancelToken::new(), &NoProgress),
-            request::Request {
-                file: Path::new(file),
-                kind: options.kind.expect("validated request kind"),
-                task,
-                scope: &options.scope,
-                intensity: options.intensity,
-                reasoning: options.reasoning,
-                risk: options.risk,
-            },
-            stderr,
-        )?;
+        let req = request::Request {
+            file: Path::new(file),
+            kind: options.kind.expect("validated request kind"),
+            task,
+            scope: &options.scope,
+            intensity: options.intensity,
+            reasoning: options.reasoning,
+            risk: options.risk,
+        };
+        let judged = if has_model_constraint {
+            request::judge_tier_only(&session.ctx(&CancelToken::new(), &NoProgress), req, stderr)?
+        } else {
+            request::judge(&session.ctx(&CancelToken::new(), &NoProgress), req, stderr)?
+        };
         let router_summary = judged.routing.map(|res| match res {
             Ok(output) => RouterSummary::Selected {
                 output: Box::new(output),
@@ -507,7 +509,7 @@ fn report<'a>(options: &Options<'a>) -> Result<Report<'a>, String> {
         let rule = recommend(axes).map_err(|error| error.to_string())?;
         (Report::from_rules(axes, rule), None, None)
     };
-    if options.engine.is_some() || options.stage.is_some() {
+    if has_model_constraint {
         let engine = options
             .engine
             .map(|name| AgentFamily::parse(name).expect("engine is validated by the parser"));
@@ -527,11 +529,16 @@ fn report<'a>(options: &Options<'a>) -> Result<Report<'a>, String> {
                 ..ProjectRouteRequest::default()
             },
         )?;
-        if let Some(routed) = &preview.router {
-            report.router = Some(RouterSummary::Selected {
-                output: Box::new(routed.clone()),
-            });
-        }
+        let routed = preview
+            .router
+            .clone()
+            .ok_or_else(|| {
+                "OAH_ROUTER_NO_ELIGIBLE_CANDIDATE: model preview lacked a validated router decision"
+                    .to_owned()
+            })?;
+        report.router = Some(RouterSummary::Selected {
+            output: Box::new(routed),
+        });
         report.model = Some(preview);
     }
     if let Some(warning) = warning {

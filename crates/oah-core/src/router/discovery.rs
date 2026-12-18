@@ -6,13 +6,15 @@
 
 use super::filter::AgentFamily;
 use crate::agents::{
-    Configured, OpenCodeQuery, Probe, Resolution, SignIn, SignInCheck, Status, check_sign_in,
-    copilot, detect, opencode, profile,
+    Configured, Probe, Resolution, SignIn, SignInCheck, Status, check_sign_in, copilot, detect,
+    is_affirmative_sign_in_text, is_negative_sign_in_text, opencode, profile,
 };
 use crate::config::AgentId;
 use crate::error::Coded;
 use serde::Serialize;
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 /// Verified sign-in state for one agent family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -35,6 +37,9 @@ pub struct AgentRuntimeState {
     pub version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Verified provider identifiers for multi-provider agents (e.g., OpenCode).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub verified_providers: BTreeSet<String>,
 }
 
 /// Snapshot of verified local agent probe states across inspected families.
@@ -57,6 +62,14 @@ impl AgentDiscoveryReport {
 
     pub fn state_for(&self, agent: AgentFamily) -> Option<&AgentRuntimeState> {
         self.states.iter().find(|state| state.agent == agent)
+    }
+
+    /// Return verified OpenCode provider IDs confirmed signed in (fail-closed empty set otherwise).
+    pub fn verified_opencode_providers(&self) -> BTreeSet<String> {
+        self.state_for(AgentFamily::OpenCode)
+            .filter(|state| state.sign_in == AgentSignInState::SignedIn)
+            .map(|state| state.verified_providers.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -99,6 +112,7 @@ fn probe_family(
                 sign_in: AgentSignInState::NotInstalled,
                 version: None,
                 detail: Some("not installed".to_owned()),
+                verified_providers: BTreeSet::new(),
             };
         }
         Status::UnsupportedShim | Status::Error => {
@@ -108,6 +122,7 @@ fn probe_family(
                 sign_in: AgentSignInState::ProbeFailed,
                 version: detection.version,
                 detail: detection.problem.map(|p| p.message()),
+                verified_providers: BTreeSet::new(),
             };
         }
         Status::TooOld => {
@@ -117,6 +132,7 @@ fn probe_family(
                 sign_in: AgentSignInState::ProbeFailed,
                 version: detection.version,
                 detail: Some("agent CLI is too old".to_owned()),
+                verified_providers: BTreeSet::new(),
             };
         }
         Status::Ok | Status::NotSignedIn | Status::SignInUnknown => {}
@@ -129,23 +145,33 @@ fn probe_family(
         }
         AgentId::Opencode => {
             if opencode::supports(&detection) {
-                let details = with_configured_probe(agent_id, probe, command, |p| {
-                    opencode::read(p, OpenCodeQuery::Connections)
+                let providers = with_configured_probe(agent_id, probe, command, |p| {
+                    opencode::read_verified_providers(p)
                 });
-                let sign_in = match details.saved_connections {
-                    Some(n) if n > 0 => AgentSignInState::SignedIn,
-                    Some(0) => AgentSignInState::SignedOut,
-                    _ => AgentSignInState::Unknown,
-                };
-                AgentRuntimeState {
-                    agent: family,
-                    installed: true,
-                    sign_in,
-                    version: detection.version,
-                    detail: match sign_in {
-                        AgentSignInState::SignedOut => Some("no saved opencode connections".into()),
-                        AgentSignInState::Unknown => Some("opencode connection state unknown".into()),
-                        _ => None,
+                match providers {
+                    Some(providers) if !providers.is_empty() => AgentRuntimeState {
+                        agent: family,
+                        installed: true,
+                        sign_in: AgentSignInState::SignedIn,
+                        version: detection.version,
+                        detail: None,
+                        verified_providers: providers,
+                    },
+                    Some(_) => AgentRuntimeState {
+                        agent: family,
+                        installed: true,
+                        sign_in: AgentSignInState::SignedOut,
+                        version: detection.version,
+                        detail: Some("no verified opencode provider connections".into()),
+                        verified_providers: BTreeSet::new(),
+                    },
+                    None => AgentRuntimeState {
+                        agent: family,
+                        installed: true,
+                        sign_in: AgentSignInState::Unknown,
+                        version: detection.version,
+                        detail: Some("opencode connection state unknown".into()),
+                        verified_providers: BTreeSet::new(),
                     },
                 }
             } else {
@@ -155,10 +181,13 @@ fn probe_family(
                     sign_in: AgentSignInState::Unknown,
                     version: detection.version,
                     detail: Some("opencode sign-in status unknown".into()),
+                    verified_providers: BTreeSet::new(),
                 }
             }
         }
-        AgentId::Claude | AgentId::Codex | AgentId::Antigravity => {
+        AgentId::Claude => probe_claude_strict(probe, command, detection.version),
+        AgentId::Codex => probe_codex_strict(probe, command, detection.version),
+        AgentId::Antigravity => {
             let check = check_sign_in(agent_id, probe, command, &detection);
             map_sign_in_check(family, detection.version, check)
         }
@@ -167,6 +196,197 @@ fn probe_family(
             map_sign_in_check(family, detection.version, check)
         }
     }
+}
+
+const STRICT_STATUS_DEADLINE: Duration = Duration::from_secs(10);
+
+fn probe_claude_strict(
+    probe: &dyn Probe,
+    command: Option<&[String]>,
+    version: Option<String>,
+) -> AgentRuntimeState {
+    with_configured_probe(AgentId::Claude, probe, command, |p| {
+        let Resolution::Found(program) = crate::agents::resolve_agent_command(p, "claude") else {
+            return AgentRuntimeState {
+                agent: AgentFamily::Claude,
+                installed: true,
+                sign_in: AgentSignInState::Unknown,
+                version: version.clone(),
+                detail: Some("claude command unavailable for status probe".into()),
+                verified_providers: BTreeSet::new(),
+            };
+        };
+        let output = match p.run(&program, &["auth", "status"], STRICT_STATUS_DEADLINE) {
+            Ok(out) => out,
+            Err(err) => {
+                return AgentRuntimeState {
+                    agent: AgentFamily::Claude,
+                    installed: true,
+                    sign_in: AgentSignInState::ProbeFailed,
+                    version: version.clone(),
+                    detail: Some(format!("claude auth status probe failed: {err:?}")),
+                    verified_providers: BTreeSet::new(),
+                };
+            }
+        };
+        if output.exit != Some(0) {
+            return AgentRuntimeState {
+                agent: AgentFamily::Claude,
+                installed: true,
+                sign_in: AgentSignInState::SignedOut,
+                version: version.clone(),
+                detail: Some("signed out (claude auth login)".into()),
+                verified_providers: BTreeSet::new(),
+            };
+        }
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&output.stdout) {
+            return match map.get("loggedIn") {
+                Some(Value::Bool(true)) => AgentRuntimeState {
+                    agent: AgentFamily::Claude,
+                    installed: true,
+                    sign_in: AgentSignInState::SignedIn,
+                    version,
+                    detail: None,
+                    verified_providers: BTreeSet::new(),
+                },
+                Some(Value::Bool(false)) => AgentRuntimeState {
+                    agent: AgentFamily::Claude,
+                    installed: true,
+                    sign_in: AgentSignInState::SignedOut,
+                    version,
+                    detail: Some("signed out (claude auth login)".into()),
+                    verified_providers: BTreeSet::new(),
+                },
+                _ => AgentRuntimeState {
+                    agent: AgentFamily::Claude,
+                    installed: true,
+                    sign_in: AgentSignInState::Unknown,
+                    version,
+                    detail: Some("claude auth status lacked affirmative loggedIn=true".into()),
+                    verified_providers: BTreeSet::new(),
+                },
+            };
+        }
+        if is_negative_sign_in_text(&output.stdout) || is_negative_sign_in_text(&output.stderr) {
+            return AgentRuntimeState {
+                agent: AgentFamily::Claude,
+                installed: true,
+                sign_in: AgentSignInState::SignedOut,
+                version,
+                detail: Some("signed out (claude auth login)".into()),
+                verified_providers: BTreeSet::new(),
+            };
+        }
+        AgentRuntimeState {
+            agent: AgentFamily::Claude,
+            installed: true,
+            sign_in: AgentSignInState::Unknown,
+            version,
+            detail: Some("claude auth status output was ambiguous (fail-closed)".into()),
+            verified_providers: BTreeSet::new(),
+        }
+    })
+}
+
+fn probe_codex_strict(
+    probe: &dyn Probe,
+    command: Option<&[String]>,
+    version: Option<String>,
+) -> AgentRuntimeState {
+    with_configured_probe(AgentId::Codex, probe, command, |p| {
+        let Resolution::Found(program) = crate::agents::resolve_agent_command(p, "codex") else {
+            return AgentRuntimeState {
+                agent: AgentFamily::Codex,
+                installed: true,
+                sign_in: AgentSignInState::Unknown,
+                version: version.clone(),
+                detail: Some("codex command unavailable for status probe".into()),
+                verified_providers: BTreeSet::new(),
+            };
+        };
+        let output = match p.run(&program, &["login", "status"], STRICT_STATUS_DEADLINE) {
+            Ok(out) => out,
+            Err(err) => {
+                return AgentRuntimeState {
+                    agent: AgentFamily::Codex,
+                    installed: true,
+                    sign_in: AgentSignInState::ProbeFailed,
+                    version: version.clone(),
+                    detail: Some(format!("codex login status probe failed: {err:?}")),
+                    verified_providers: BTreeSet::new(),
+                };
+            }
+        };
+        if output.exit != Some(0) {
+            return AgentRuntimeState {
+                agent: AgentFamily::Codex,
+                installed: true,
+                sign_in: AgentSignInState::SignedOut,
+                version,
+                detail: Some("signed out (codex login)".into()),
+                verified_providers: BTreeSet::new(),
+            };
+        }
+        if is_negative_sign_in_text(&output.stdout) || is_negative_sign_in_text(&output.stderr) {
+            return AgentRuntimeState {
+                agent: AgentFamily::Codex,
+                installed: true,
+                sign_in: AgentSignInState::SignedOut,
+                version,
+                detail: Some("signed out (codex login)".into()),
+                verified_providers: BTreeSet::new(),
+            };
+        }
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&output.stdout) {
+            let affirmative = ["loggedIn", "logged_in", "authenticated", "isAuthenticated"]
+                .iter()
+                .find_map(|key| map.get(*key));
+            return match affirmative {
+                Some(Value::Bool(true)) => AgentRuntimeState {
+                    agent: AgentFamily::Codex,
+                    installed: true,
+                    sign_in: AgentSignInState::SignedIn,
+                    version,
+                    detail: None,
+                    verified_providers: BTreeSet::new(),
+                },
+                Some(Value::Bool(false)) => AgentRuntimeState {
+                    agent: AgentFamily::Codex,
+                    installed: true,
+                    sign_in: AgentSignInState::SignedOut,
+                    version,
+                    detail: Some("signed out (codex login)".into()),
+                    verified_providers: BTreeSet::new(),
+                },
+                _ => AgentRuntimeState {
+                    agent: AgentFamily::Codex,
+                    installed: true,
+                    sign_in: AgentSignInState::Unknown,
+                    version,
+                    detail: Some("codex login status JSON lacked affirmative sign-in flag".into()),
+                    verified_providers: BTreeSet::new(),
+                },
+            };
+        }
+        if is_affirmative_sign_in_text(&output.stdout) {
+            return AgentRuntimeState {
+                agent: AgentFamily::Codex,
+                installed: true,
+                sign_in: AgentSignInState::SignedIn,
+                version,
+                detail: None,
+                verified_providers: BTreeSet::new(),
+            };
+        }
+        AgentRuntimeState {
+            agent: AgentFamily::Codex,
+            installed: true,
+            sign_in: AgentSignInState::Unknown,
+            version,
+            detail: Some("codex login status output was ambiguous (fail-closed)".into()),
+            verified_providers: BTreeSet::new(),
+        }
+    })
 }
 
 fn probe_grok(probe: &dyn Probe, command: Option<&[String]>) -> AgentRuntimeState {
@@ -188,6 +408,7 @@ fn probe_grok(probe: &dyn Probe, command: Option<&[String]>) -> AgentRuntimeStat
             sign_in: AgentSignInState::NotInstalled,
             version: None,
             detail: Some("grok executable not found".into()),
+            verified_providers: BTreeSet::new(),
         },
         Resolution::UnsupportedShim { reason, .. } => AgentRuntimeState {
             agent: AgentFamily::Grok,
@@ -195,6 +416,7 @@ fn probe_grok(probe: &dyn Probe, command: Option<&[String]>) -> AgentRuntimeStat
             sign_in: AgentSignInState::ProbeFailed,
             version: None,
             detail: Some(reason),
+            verified_providers: BTreeSet::new(),
         },
         Resolution::Found(_) => AgentRuntimeState {
             agent: AgentFamily::Grok,
@@ -203,6 +425,7 @@ fn probe_grok(probe: &dyn Probe, command: Option<&[String]>) -> AgentRuntimeStat
             sign_in: AgentSignInState::Unknown,
             version: None,
             detail: Some("grok sign-in status is unverified (fail-closed)".into()),
+            verified_providers: BTreeSet::new(),
         },
     }
 }
@@ -235,6 +458,7 @@ fn map_sign_in_check(
             sign_in: AgentSignInState::SignedIn,
             version,
             detail: None,
+            verified_providers: BTreeSet::new(),
         },
         SignInCheck::Checked(SignIn::SignedOut { login }) => AgentRuntimeState {
             agent: family,
@@ -242,6 +466,7 @@ fn map_sign_in_check(
             sign_in: AgentSignInState::SignedOut,
             version,
             detail: Some(format!("signed out ({})", login.text)),
+            verified_providers: BTreeSet::new(),
         },
         SignInCheck::Checked(SignIn::Unknown) | SignInCheck::NotChecked => AgentRuntimeState {
             agent: family,
@@ -249,6 +474,7 @@ fn map_sign_in_check(
             sign_in: AgentSignInState::Unknown,
             version,
             detail: Some("sign-in state unknown (fail-closed)".into()),
+            verified_providers: BTreeSet::new(),
         },
         SignInCheck::Failed(err) => AgentRuntimeState {
             agent: family,
@@ -256,6 +482,7 @@ fn map_sign_in_check(
             sign_in: AgentSignInState::ProbeFailed,
             version,
             detail: Some(err.message()),
+            verified_providers: BTreeSet::new(),
         },
     }
 }
@@ -413,14 +640,14 @@ mod tests {
         );
         probe.add_rpc_output("copilot", 0, &copilot_frame);
 
-        // 6. OpenCode: signed in via saved connections
+        // 6. OpenCode: signed in via verified provider connection
         probe.add_bin("opencode");
         probe.add_output("opencode", &["--version"], 0, "opencode 2.6.1\n");
         probe.add_output(
             "opencode",
             &["auth", "list", "--format", "json", "--log-level", "error"],
             0,
-            r#"[{"connections":[{"type":"credential"}]}]"#,
+            r#"[{"id":"openai","connections":[{"type":"credential"}]}]"#,
         );
 
         // 7. Gemini: installed, sign-in unknown -> must fail closed!
@@ -458,6 +685,163 @@ mod tests {
         assert_eq!(
             report.state_for(AgentFamily::Grok).unwrap().sign_in,
             AgentSignInState::Unknown
+        );
+        assert!(report.verified_opencode_providers().contains("openai"));
+    }
+
+    #[test]
+    fn rejects_negative_or_ambiguous_exit_zero_status_and_isolates_opencode_providers() {
+        use crate::agents::signed_in;
+        use crate::router::{RouterInput, filter::CandidateModel, route};
+
+        // Generic status parser must never accept exit-0 negative replies as signed in.
+        assert!(!signed_in(Some(0), "Not logged in\n"));
+        assert!(!signed_in(Some(0), "Logged out\n"));
+        assert!(!signed_in(Some(0), "Not authenticated\n"));
+        assert!(signed_in(Some(0), "Logged in using ChatGPT\n"));
+        assert!(signed_in(Some(0), r#"{"loggedIn":true}"#));
+        assert!(!signed_in(Some(0), r#"{"loggedIn":false}"#));
+
+        // Codex exit-0 "Not logged in" -> SignedOut; ambiguous empty/unknown -> Unknown (fail-closed)
+        for (stdout, expected) in [
+            ("Not logged in\n", AgentSignInState::SignedOut),
+            ("", AgentSignInState::Unknown),
+            ("status: pending", AgentSignInState::Unknown),
+            ("{}", AgentSignInState::Unknown),
+        ] {
+            let mut probe = FakeProbe::new();
+            probe.add_bin("codex");
+            probe.add_output("codex", &["--version"], 0, "codex-cli 0.178.0\n");
+            probe.add_output("codex", &["login", "status"], 0, stdout);
+            let report = discover_agents(&probe, &BTreeMap::new(), Some(AgentFamily::Codex));
+            assert_eq!(
+                report.state_for(AgentFamily::Codex).unwrap().sign_in,
+                expected,
+                "codex stdout={stdout:?}"
+            );
+            assert!(
+                !report.signed_in_agents().contains(&AgentFamily::Codex),
+                "codex stdout={stdout:?} must never be treated as signed in"
+            );
+        }
+
+        // Claude exit-0 empty object `{}` or negative text -> fail-closed
+        for (stdout, expected) in [
+            ("{}", AgentSignInState::Unknown),
+            ("Not logged in\n", AgentSignInState::SignedOut),
+            ("", AgentSignInState::Unknown),
+        ] {
+            let mut probe = FakeProbe::new();
+            probe.add_bin("claude");
+            probe.add_output("claude", &["--version"], 0, "2.1.329 (Claude Code)\n");
+            probe.add_output("claude", &["auth", "status"], 0, stdout);
+            let report = discover_agents(&probe, &BTreeMap::new(), Some(AgentFamily::Claude));
+            assert_eq!(
+                report.state_for(AgentFamily::Claude).unwrap().sign_in,
+                expected,
+                "claude stdout={stdout:?}"
+            );
+            assert!(!report.signed_in_agents().contains(&AgentFamily::Claude));
+        }
+
+        // OpenCode: empty connection objects `{}` or missing provider id must NOT count as signed in.
+        for payload in [
+            r#"[{"connections":[{}]}]"#,
+            r#"[{"id":"provider-a","connections":[{}]}]"#,
+            r#"[{"connections":[{"type":"credential"}]}]"#,
+        ] {
+            let mut probe = FakeProbe::new();
+            probe.add_bin("opencode");
+            probe.add_output("opencode", &["--version"], 0, "opencode 2.6.1\n");
+            probe.add_output(
+                "opencode",
+                &["auth", "list", "--format", "json", "--log-level", "error"],
+                0,
+                payload,
+            );
+            let report = discover_agents(&probe, &BTreeMap::new(), Some(AgentFamily::OpenCode));
+            assert!(!report.signed_in_agents().contains(&AgentFamily::OpenCode));
+            assert!(report.verified_opencode_providers().is_empty());
+        }
+
+        // OpenCode cross-provider isolation: connection for provider-a must NEVER admit provider-b/model!
+        let mut probe = FakeProbe::new();
+        probe.add_bin("opencode");
+        probe.add_output("opencode", &["--version"], 0, "opencode 2.6.1\n");
+        probe.add_output(
+            "opencode",
+            &["auth", "list", "--format", "json", "--log-level", "error"],
+            0,
+            r#"[{"id":"provider-a","connections":[{"type":"credential"}]}]"#,
+        );
+        let report = discover_agents(&probe, &BTreeMap::new(), Some(AgentFamily::OpenCode));
+        let signed_in_set = report.signed_in_agents();
+        let verified_providers = report.verified_opencode_providers();
+        assert!(signed_in_set.contains(&AgentFamily::OpenCode));
+        assert_eq!(verified_providers, BTreeSet::from(["provider-a".to_owned()]));
+
+        let make_oc = |model_id: &str| CandidateModel {
+            agent: AgentFamily::OpenCode,
+            model_id: model_id.to_owned(),
+            supported_efforts: vec!["low".into(), "medium".into(), "high".into()],
+            max_allowed_effort: None,
+            config_allowed: true,
+            supports_tools: Some(true),
+            supports_vision: Some(false),
+            supports_structured_output: Some(true),
+            context_window: Some(128_000),
+            max_output_tokens: Some(16_384),
+            shared_context_window: true,
+            available: Some(true),
+            marked_dead: Some(false),
+            task_quality: 0.85,
+            capability: 0.85,
+            estimated_cost: 0.4,
+            speed: 0.7,
+            reliability: 0.9,
+            curated_order: 0.8,
+        };
+
+        // Only provider-b/model in catalog -> MUST fail closed!
+        let err = route(
+            &RouterInput {
+                prompt: "Hello",
+                verified_opencode_providers: verified_providers.clone(),
+                ..RouterInput::default()
+            },
+            &[make_oc("provider-b/model"), make_oc("unqualified-model")],
+            &signed_in_set,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "OAH_ROUTER_NO_ELIGIBLE_CANDIDATE");
+
+        // Adding provider-a/model selects ONLY provider-a/model and rejects provider-b/model.
+        let routed = route(
+            &RouterInput {
+                prompt: "Hello",
+                verified_opencode_providers: verified_providers,
+                ..RouterInput::default()
+            },
+            &[
+                make_oc("provider-b/model"),
+                make_oc("unqualified-model"),
+                make_oc("provider-a/model"),
+            ],
+            &signed_in_set,
+        )
+        .expect("connected provider-a/model must route");
+        assert_eq!(routed.selected.model_id, "provider-a/model");
+        assert!(
+            routed
+                .rejected
+                .iter()
+                .any(|r| r.model_id == "provider-b/model" && r.reason == "opencode_provider_not_signed_in")
+        );
+        assert!(
+            routed
+                .rejected
+                .iter()
+                .any(|r| r.model_id == "unqualified-model" && r.reason == "opencode_provider_unqualified")
         );
     }
 }

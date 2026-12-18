@@ -366,15 +366,20 @@ pub(crate) fn shown(name: &str) -> &str {
     }
 }
 
+/// Benchmark provenance for a specific scored `(agent, model_id)` candidate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScoreProvenance {
+    pub source: String,
+    pub date: String,
+    pub credit: String,
+}
+
 /// Pool of router candidates built from live catalog entries and validated benchmark scores,
-/// along with benchmark provenance metadata.
+/// along with exact per-model benchmark provenance metadata.
 #[derive(Clone, Debug, Default)]
 pub struct RouterCandidatePool {
     pub candidates: Vec<crate::router::filter::CandidateModel>,
-    pub score_source: Option<String>,
-    pub score_date: Option<String>,
-    pub score_credit: Option<String>,
-    pub score_meta_by_agent: BTreeMap<crate::router::filter::AgentFamily, (String, String, String)>,
+    pub score_meta_by_model: BTreeMap<(crate::router::filter::AgentFamily, String), ScoreProvenance>,
     pub notices: Vec<String>,
 }
 
@@ -400,6 +405,11 @@ pub fn router_candidates_checked(
     fetch_scores: bool,
     settings: Option<&SelectionSettings>,
 ) -> Result<RouterCandidatePool, String> {
+    if let Some(settings) = settings {
+        settings
+            .validate_preview()
+            .map_err(|error| error.to_string())?;
+    }
     let models_dir = state_dir.join("models");
     let entries = catalog::read_all_agent_catalogs(&models_dir)?;
     Ok(router_candidates_from_entries(
@@ -416,7 +426,7 @@ fn router_candidates_from_entries(
     fetch_scores: bool,
     settings: Option<&SelectionSettings>,
 ) -> RouterCandidatePool {
-    use crate::router::{filter::AgentFamily, filter::CandidateModel, signals::RouterEffort};
+    use crate::router::filter::AgentFamily;
 
     let stored = fetch_scores.then(|| StoredBenchmarks::read(models_dir));
     let notices = stored
@@ -424,10 +434,7 @@ fn router_candidates_from_entries(
         .map_or_else(Vec::new, |benchmarks| benchmarks.notices.clone());
 
     let mut out = Vec::new();
-    let mut score_source: Option<String> = None;
-    let mut score_date: Option<String> = None;
-    let mut score_credit: Option<String> = None;
-    let mut score_meta_by_agent: BTreeMap<AgentFamily, (String, String, String)> = BTreeMap::new();
+    let mut score_meta_by_model: BTreeMap<(AgentFamily, String), ScoreProvenance> = BTreeMap::new();
 
     for (&agent, entry) in entries {
         let legacy_engine = match agent {
@@ -450,22 +457,6 @@ fn router_candidates_from_entries(
                 .unwrap_or(&PACKAGED),
             (_, None) => &PACKAGED,
         };
-
-        if !active_benchmark.source.is_empty() {
-            score_meta_by_agent.insert(
-                agent,
-                (
-                    active_benchmark.source.clone(),
-                    active_benchmark.date.clone(),
-                    active_benchmark.credit.clone(),
-                ),
-            );
-            if score_source.is_none() {
-                score_source = Some(active_benchmark.source.clone());
-                score_date = Some(active_benchmark.date.clone());
-                score_credit = Some(active_benchmark.credit.clone());
-            }
-        }
 
         let engine_settings =
             settings.and_then(|s| legacy_engine.map(|e| &s.engines[e as usize]));
@@ -491,99 +482,204 @@ fn router_candidates_from_entries(
             if !model.listed {
                 continue;
             }
-
-            // L1R-C6: Never clamp or invent advertised effort levels!
-            let supported_efforts = model.efforts.clone();
-
-            let mut config_allowed = engine_settings
-                .is_none_or(|cfg| cfg.allowed.is_empty() || cfg.allowed.contains(&model.name));
-
-            let max_allowed_effort = engine_settings.and_then(|cfg| {
-                cfg.caps
-                    .iter()
-                    .find(|(name, _)| name == &model.name)
-                    .and_then(|(_, cap)| cap.as_deref())
-                    .and_then(|raw_cap| match RouterEffort::cap_requested(raw_cap) {
-                        Some(capped) => Some(capped),
-                        None => {
-                            // Unknown configured effort cap fails closed.
-                            config_allowed = false;
-                            None
-                        }
-                    })
-            });
-
-            // L1R-C5: Resolve live benchmark scores via validated cache, common-task normalization,
-            // and source precedence.
-            let tasks = lookup_benchmark_tasks(
+            let (candidate, provenance) = build_candidate_from_model(
                 agent,
                 legacy_engine,
+                model,
                 &model.name,
+                idx,
+                total,
+                engine_settings,
                 active_benchmark,
                 stored.as_ref(),
+                prepared_scores.as_ref(),
+                false,
             );
-            let normalized_score = prepared_scores
-                .as_ref()
-                .and_then(|map| map.get(&model.name).copied());
-            let (task_quality, capability) =
-                derive_quality_and_capability(model, tasks, normalized_score);
-
-            // Real pricing from catalog or packaged `families.json`; never name-based guessing.
-            let total_price = model
-                .input_cost_per_mtok
-                .zip(model.output_cost_per_mtok)
-                .map(|(i, o)| (i + o).max(0.0))
-                .or_else(|| legacy_engine.and_then(|e| families::price_for(e, &model.name)));
-
-            let estimated_cost = total_price
-                .map(|price| ((1.0 + price).ln() / (1.0 + 60.0_f64).ln()).clamp(0.0, 1.0))
-                .unwrap_or(0.50);
-
-            let speed = model.speed.unwrap_or_else(|| {
-                total_price
-                    .map(|_| (1.0 - estimated_cost * 0.75).clamp(0.15, 0.95))
-                    .unwrap_or(0.50)
-            });
-
-            let reliability = model.reliability.unwrap_or(0.90);
-            let curated_order = (1.0 - (idx as f64 / total) * 0.5).clamp(0.0, 1.0);
-
-            // L1R-C7: Source real capability metadata only; metadata-free models stay `None`.
-            let available = model.listed && model.available.unwrap_or(true);
-            let marked_dead = model.marked_dead.unwrap_or(false);
-
-            out.push(CandidateModel {
-                agent,
-                model_id: model.name.clone(),
-                supported_efforts,
-                max_allowed_effort,
-                config_allowed,
-                supports_tools: model.supports_tools,
-                supports_vision: model.supports_vision,
-                supports_structured_output: model.supports_structured_output,
-                context_window: model.context_window,
-                max_output_tokens: model.max_output_tokens,
-                shared_context_window: model.shared_context_window.unwrap_or(true),
-                available,
-                marked_dead,
-                task_quality,
-                capability,
-                estimated_cost,
-                speed,
-                reliability,
-                curated_order,
-            });
+            if let Some(prov) = provenance {
+                score_meta_by_model.insert((agent, candidate.model_id.clone()), prov);
+            }
+            out.push(candidate);
         }
     }
 
     RouterCandidatePool {
         candidates: out,
-        score_source,
-        score_date,
-        score_credit,
-        score_meta_by_agent,
+        score_meta_by_model,
         notices,
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_candidate_from_model(
+    agent: crate::router::filter::AgentFamily,
+    legacy_engine: Option<Engine>,
+    model: &catalog::Model,
+    model_id: &str,
+    idx: usize,
+    total: f64,
+    engine_settings: Option<&settings::EngineSettings>,
+    active_benchmark: &benchmarks::Benchmark,
+    stored: Option<&StoredBenchmarks>,
+    prepared_scores: Option<&BTreeMap<String, f64>>,
+    explicit_override: bool,
+) -> (crate::router::filter::CandidateModel, Option<ScoreProvenance>) {
+    use crate::router::{filter::CandidateModel, signals::RouterEffort};
+
+    // L1R-C6: Never clamp or invent advertised effort levels!
+    let supported_efforts = model.efforts.clone();
+
+    let mut config_allowed = explicit_override
+        || engine_settings
+            .is_none_or(|cfg| cfg.allowed.is_empty() || cfg.allowed.contains(&model_id.to_owned()));
+
+    let mut max_allowed_effort = None;
+    if let Some(cfg) = engine_settings
+        && let Some((_, cap)) = cfg.caps.iter().find(|(name, _)| name == model_id)
+    {
+        match cap.as_deref().and_then(RouterEffort::cap_requested) {
+            Some(capped) => max_allowed_effort = Some(capped),
+            None => {
+                // Non-string (`None`) or unknown configured effort cap fails closed.
+                config_allowed = false;
+            }
+        }
+    }
+
+    // L1R-C5: Resolve live benchmark scores via validated cache, common-task normalization,
+    // and per-model source attribution (never attributing an agent-wide cache to a fallback model).
+    let task_hit = lookup_benchmark_tasks(
+        agent,
+        legacy_engine,
+        model_id,
+        active_benchmark,
+        stored,
+    );
+    let normalized_score = prepared_scores.and_then(|map| map.get(model_id).copied());
+    let (task_quality, capability, used_source) = derive_quality_and_capability(
+        model,
+        task_hit,
+        normalized_score,
+        active_benchmark,
+    );
+    let provenance = used_source
+        .filter(|bench| !bench.source.is_empty())
+        .map(|bench| ScoreProvenance {
+            source: bench.source.clone(),
+            date: bench.date.clone(),
+            credit: bench.credit.clone(),
+        });
+
+    // Real pricing from catalog or packaged `families.json`; never name-based guessing.
+    let total_price = model
+        .input_cost_per_mtok
+        .zip(model.output_cost_per_mtok)
+        .map(|(i, o)| (i + o).max(0.0))
+        .or_else(|| legacy_engine.and_then(|e| families::price_for(e, model_id)));
+
+    let estimated_cost = total_price
+        .map(|price| ((1.0 + price).ln() / (1.0 + 60.0_f64).ln()).clamp(0.0, 1.0))
+        .unwrap_or(0.50);
+
+    let speed = model.speed.unwrap_or_else(|| {
+        total_price
+            .map(|_| (1.0 - estimated_cost * 0.75).clamp(0.15, 0.95))
+            .unwrap_or(0.50)
+    });
+
+    let reliability = model.reliability.unwrap_or(0.90);
+    let curated_order = (1.0 - (idx as f64 / total) * 0.5).clamp(0.0, 1.0);
+
+    // L1R-C7: Source real availability/liveness metadata only; never default absent fields
+    // to available/alive.
+    let available = model.available;
+    let marked_dead = model.marked_dead;
+
+    (
+        CandidateModel {
+            agent,
+            model_id: model_id.to_owned(),
+            supported_efforts,
+            max_allowed_effort,
+            config_allowed,
+            supports_tools: model.supports_tools,
+            supports_vision: model.supports_vision,
+            supports_structured_output: model.supports_structured_output,
+            context_window: model.context_window,
+            max_output_tokens: model.max_output_tokens,
+            shared_context_window: model.shared_context_window.unwrap_or(true),
+            available,
+            marked_dead,
+            task_quality,
+            capability,
+            estimated_cost,
+            speed,
+            reliability,
+            curated_order,
+        },
+        provenance,
+    )
+}
+
+/// Build a single validated [`CandidateModel`] from an explicit catalog row (e.g., an explicitly
+/// pinned hidden model or a Claude full model ID resolved to its listed family row), preserving
+/// exact literal efforts, capabilities, and availability without inventing metadata.
+fn candidate_for_explicit_model(
+    models_dir: &Path,
+    agent: crate::router::filter::AgentFamily,
+    entry: &catalog::Entry,
+    model_row: &catalog::Model,
+    model_id: &str,
+    fetch_scores: bool,
+    settings: Option<&SelectionSettings>,
+) -> crate::router::filter::CandidateModel {
+    let legacy_engine = match agent {
+        crate::router::filter::AgentFamily::Claude => Some(Engine::Claude),
+        crate::router::filter::AgentFamily::Codex => Some(Engine::Codex),
+        _ => None,
+    };
+    let stored = fetch_scores.then(|| StoredBenchmarks::read(models_dir));
+    let active_benchmark = match (legacy_engine, &stored) {
+        (Some(engine), Some(benchmarks)) => benchmarks
+            .aa
+            .as_ref()
+            .filter(|data| families::covers(engine, entry, data))
+            .or(benchmarks.epoch.as_ref())
+            .unwrap_or(&PACKAGED),
+        (None, Some(benchmarks)) => benchmarks
+            .aa
+            .as_ref()
+            .or(benchmarks.epoch.as_ref())
+            .unwrap_or(&PACKAGED),
+        (_, None) => &PACKAGED,
+    };
+    let engine_settings = settings.and_then(|s| legacy_engine.map(|e| &s.engines[e as usize]));
+    let prepared_scores = legacy_engine.map(|engine| {
+        let prep = scores::prepare((engine, entry), active_benchmark, &[]);
+        let mut by_model: BTreeMap<String, f64> = BTreeMap::new();
+        for row in prep.models {
+            by_model.insert(row.model.to_owned(), (row.score / 100.0).clamp(0.0, 1.0));
+        }
+        for row in prep.retired {
+            by_model
+                .entry(row.model.to_owned())
+                .or_insert_with(|| (row.score / 100.0).clamp(0.0, 1.0));
+        }
+        by_model
+    });
+    build_candidate_from_model(
+        agent,
+        legacy_engine,
+        model_row,
+        model_id,
+        0,
+        1.0,
+        engine_settings,
+        active_benchmark,
+        stored.as_ref(),
+        prepared_scores.as_ref(),
+        true,
+    )
+    .0
 }
 
 fn lookup_benchmark_tasks<'a>(
@@ -592,7 +688,7 @@ fn lookup_benchmark_tasks<'a>(
     model_name: &'a str,
     active: &'a benchmarks::Benchmark,
     stored: Option<&'a StoredBenchmarks>,
-) -> Option<&'a benchmarks::Tasks> {
+) -> Option<(&'a benchmarks::Tasks, &'a benchmarks::Benchmark)> {
     let lookup_in = |data: &'a benchmarks::Benchmark| -> Option<&'a benchmarks::Tasks> {
         if let Some(tasks) = data.scores.get(model_name) {
             return Some(tasks);
@@ -604,7 +700,7 @@ fn lookup_benchmark_tasks<'a>(
     };
 
     if let Some(tasks) = lookup_in(active) {
-        return Some(tasks);
+        return Some((tasks, active));
     }
     if legacy_engine.is_none()
         && let Some(benchmarks) = stored
@@ -612,24 +708,25 @@ fn lookup_benchmark_tasks<'a>(
         if let Some(aa) = &benchmarks.aa
             && let Some(tasks) = lookup_in(aa)
         {
-            return Some(tasks);
+            return Some((tasks, aa));
         }
         if let Some(epoch) = &benchmarks.epoch
             && let Some(tasks) = lookup_in(epoch)
         {
-            return Some(tasks);
+            return Some((tasks, epoch));
         }
     }
-    lookup_in(&PACKAGED)
+    lookup_in(&PACKAGED).map(|tasks| (tasks, &*PACKAGED))
 }
 
-fn derive_quality_and_capability(
+fn derive_quality_and_capability<'a>(
     model: &catalog::Model,
-    tasks: Option<&benchmarks::Tasks>,
+    task_hit: Option<(&'a benchmarks::Tasks, &'a benchmarks::Benchmark)>,
     normalized_score: Option<f64>,
-) -> (f64, f64) {
+    active_benchmark: &'a benchmarks::Benchmark,
+) -> (f64, f64, Option<&'a benchmarks::Benchmark>) {
     if let (Some(q), Some(cap)) = (model.task_quality, model.capability) {
-        return (q, cap);
+        return (q, cap, None);
     }
     if let Some(norm) = normalized_score.filter(|v| v.is_finite()) {
         // `scores::prepare` min-max normalizes relative rank within a family to `[0.0, 1.0]`;
@@ -640,13 +737,15 @@ fn derive_quality_and_capability(
         return (
             model.task_quality.unwrap_or(q),
             model.capability.unwrap_or(cap),
+            Some(active_benchmark),
         );
     }
-    let Some(tasks) = tasks.filter(|t| !t.is_empty()) else {
+    let Some((tasks, source_bench)) = task_hit.filter(|(t, _)| !t.is_empty()) else {
         // Conservative unscored prior so unscored IDs never silently outrank benchmarked models.
         return (
             model.task_quality.unwrap_or(0.25),
             model.capability.unwrap_or(0.20),
+            None,
         );
     };
 
@@ -663,6 +762,7 @@ fn derive_quality_and_capability(
         return (
             model.task_quality.unwrap_or(q),
             model.capability.unwrap_or(cap),
+            Some(source_bench),
         );
     }
 
@@ -671,6 +771,7 @@ fn derive_quality_and_capability(
         return (
             model.task_quality.unwrap_or(0.25),
             model.capability.unwrap_or(0.20),
+            None,
         );
     }
     let mean = (values.iter().sum::<f64>() / values.len() as f64).clamp(0.0, 1.0);
@@ -684,6 +785,7 @@ fn derive_quality_and_capability(
     (
         model.task_quality.unwrap_or(mean),
         model.capability.unwrap_or(cap),
+        Some(source_bench),
     )
 }
 
@@ -761,6 +863,8 @@ mod router_candidate_tests {
                         {
                             "name": "gpt-6.1-terra",
                             "listed": true,
+                            "available": true,
+                            "marked_dead": false,
                             "efforts": ["low", "medium", "high"],
                             "supports_tools": true,
                             "context_window": 200000,
@@ -769,6 +873,8 @@ mod router_candidate_tests {
                         {
                             "name": "gpt-6.1-sol",
                             "listed": true,
+                            "available": true,
+                            "marked_dead": false,
                             "efforts": ["low", "medium", "high"],
                             "supports_tools": true,
                             "context_window": 200000,
@@ -861,6 +967,9 @@ mod router_candidate_tests {
         assert_eq!(grok.supports_vision, None);
         assert_eq!(grok.supports_tools, None);
         assert_eq!(grok.context_window, None);
+        // L1R-C7: absent availability/dead metadata stays None (never assumed available/alive)!
+        assert_eq!(grok.available, None);
+        assert_eq!(grok.marked_dead, None);
 
         // L1R-C6: empty efforts must remain empty (never invent low/medium/high)
         let agy = candidates
@@ -872,6 +981,7 @@ mod router_candidate_tests {
         let mut signed_in = BTreeSet::new();
         signed_in.insert(AgentFamily::Grok);
         signed_in.insert(AgentFamily::Antigravity);
+        signed_in.insert(AgentFamily::Gemini);
         let err = route(
             &RouterInput {
                 prompt: "Hello",
@@ -883,5 +993,155 @@ mod router_candidate_tests {
         )
         .unwrap_err();
         assert_eq!(err.code, "OAH_ROUTER_NO_ELIGIBLE_CANDIDATE");
+    }
+
+    #[test]
+    fn rejects_malformed_advertised_efforts_and_non_string_effort_caps() {
+        let dir = tempfile::tempdir().unwrap();
+        let models_dir = dir.path().join("models");
+        fs::create_dir_all(&models_dir).unwrap();
+
+        // L1R-C6: `{"medium": false}` must NEVER turn into advertised `medium` support!
+        for bad_efforts in [json!({"medium": false}), json!("high"), json!([123])] {
+            fs::write(
+                models_dir.join("catalog.json"),
+                serde_json::to_vec(&json!({
+                    "antigravity": {
+                        "models": [{
+                            "name": "gemini-4-neon-high",
+                            "listed": true,
+                            "available": true,
+                            "marked_dead": false,
+                            "efforts": bad_efforts
+                        }]
+                    }
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let err = router_candidates_checked(dir.path(), false, None).unwrap_err();
+            assert!(
+                err.starts_with("OAH_STATE_CORRUPT:"),
+                "malformed efforts={bad_efforts} expected OAH_STATE_CORRUPT, got: {err}"
+            );
+        }
+
+        // Valid catalog + malformed non-string effort cap `'gpt-6.1-terra' = 0` must fail closed!
+        fs::write(
+            models_dir.join("catalog.json"),
+            serde_json::to_vec(&json!({
+                "codex": {
+                    "models": [{
+                        "name": "gpt-6.1-terra",
+                        "listed": true,
+                        "available": true,
+                        "marked_dead": false,
+                        "efforts": ["low", "medium", "high"]
+                    }]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let config = crate::config::SourceConfig::parse(
+            b"[engines.codex.effort_caps]\n'gpt-6.1-terra' = 0\n".to_vec(),
+            None,
+            None,
+        )
+        .unwrap();
+        let settings = SelectionSettings::from_config(&config).unwrap();
+        let err = router_candidates_checked(dir.path(), false, Some(&settings)).unwrap_err();
+        assert!(
+            err.starts_with("OAH_CONFIG_INVALID:"),
+            "non-string effort_cap expected OAH_CONFIG_INVALID, got: {err}"
+        );
+
+        // Even if internal entry builder is called directly, non-string cap marks config_allowed=false.
+        let entries = catalog::read_all_agent_catalogs(&models_dir).unwrap();
+        let pool = router_candidates_from_entries(&models_dir, &entries, false, Some(&settings));
+        assert_eq!(pool.candidates.len(), 1);
+        assert!(!pool.candidates[0].config_allowed);
+    }
+
+    #[test]
+    fn partial_aa_cache_attributes_epoch_to_fallback_model_per_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let models_dir = dir.path().join("models");
+        fs::create_dir_all(&models_dir).unwrap();
+
+        // AA cache contains ONLY gpt-6.1-sol; gpt-6.1-terra must fall back to packaged Epoch AI
+        // and carry per-model Epoch AI attribution (never Artificial Analysis!).
+        let aa_payload = json!({
+            "schema": 1,
+            "source": "Artificial Analysis",
+            "date": "2026-12-18",
+            "credit": "Artificial Analysis, https://artificialanalysis.ai/",
+            "url": "https://artificialanalysis.ai/",
+            "source_url": "https://artificialanalysis.ai/api/v2/data/llms/models",
+            "fetched_at": "2026-12-18T00:00:00Z",
+            "min_tasks": 1,
+            "scores": {
+                "gpt-6.1-sol": {"Coding Index": 0.91}
+            }
+        });
+        fs::write(
+            models_dir.join("benchmarks-aa.json"),
+            serde_json::to_vec(&aa_payload).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            models_dir.join("catalog.json"),
+            serde_json::to_vec(&json!({
+                "antigravity": {
+                    "models": [
+                        {
+                            "name": "gpt-6.1-terra",
+                            "listed": true,
+                            "available": true,
+                            "marked_dead": false,
+                            "efforts": ["low", "medium", "high"]
+                        },
+                        {
+                            "name": "gpt-6.1-sol",
+                            "listed": true,
+                            "available": true,
+                            "marked_dead": false,
+                            "efforts": ["low", "medium", "high"]
+                        },
+                        {
+                            "name": "custom-unscored-id",
+                            "listed": true,
+                            "available": true,
+                            "marked_dead": false,
+                            "efforts": ["low", "medium", "high"]
+                        }
+                    ]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let pool = router_candidates_checked(dir.path(), true, None).unwrap();
+        let terra_meta = pool
+            .score_meta_by_model
+            .get(&(AgentFamily::Antigravity, "gpt-6.1-terra".to_owned()))
+            .expect("terra should have packaged Epoch provenance");
+        assert_eq!(terra_meta.source, "Epoch AI");
+        assert!(terra_meta.credit.contains("Epoch AI"));
+
+        let sol_meta = pool
+            .score_meta_by_model
+            .get(&(AgentFamily::Antigravity, "gpt-6.1-sol".to_owned()))
+            .expect("sol should have AA cache provenance");
+        assert_eq!(sol_meta.source, "Artificial Analysis");
+        assert!(sol_meta.credit.contains("Artificial Analysis"));
+
+        assert!(
+            !pool
+                .score_meta_by_model
+                .contains_key(&(AgentFamily::Antigravity, "custom-unscored-id".to_owned())),
+            "unscored model must not falsely inherit any benchmark attribution"
+        );
     }
 }

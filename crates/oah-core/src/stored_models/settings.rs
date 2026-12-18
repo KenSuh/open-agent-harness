@@ -58,6 +58,7 @@ pub(super) struct EngineSettings {
 pub(super) struct TierSettings {
     pub pin: String,
     pub effort: String,
+    valid_effort: bool,
     positive_timeout: bool,
 }
 
@@ -133,7 +134,7 @@ impl SelectionSettings {
         })
     }
 
-    pub(super) fn validate_preview(&self) -> Result<(), SettingsError> {
+    pub(crate) fn validate_preview(&self) -> Result<(), SettingsError> {
         if let Err(error) = &self.stages {
             return Err(SettingsError::Config(error.clone()));
         }
@@ -302,9 +303,14 @@ impl EngineSettings {
                 .collect(),
             tiers: TIERS.map(|tier| {
                 let row = table(table(config, "tiers"), tier.as_str());
+                let raw_effort = leaf(row, "effort").and_then(Value::as_str).map(str::to_owned);
+                let valid_effort = raw_effort.as_deref().is_some_and(|effort| {
+                    rank(Some(effort)).is_some() || matches!(effort, "highest" | "ultra")
+                });
                 TierSettings {
                     pin: string(row, "model"),
-                    effort: string(row, "effort"),
+                    effort: raw_effort.unwrap_or_default(),
+                    valid_effort,
                     positive_timeout: positive(row, "timeout_min"),
                 }
             }),
@@ -347,14 +353,26 @@ impl EngineSettings {
                 ));
             }
         }
-        self.tiers.iter().zip(TIERS).find_map(|(values, tier)| {
-            (!values.positive_timeout).then(|| {
-                format!(
+        for (values, tier) in self.tiers.iter().zip(TIERS) {
+            if !values.valid_effort {
+                let shown = if values.effort.is_empty() {
+                    "None".to_owned()
+                } else {
+                    python_repr(&values.effort)
+                };
+                return Some(format!(
+                    "engines.{engine}.tiers.{}.effort = {shown} is not an effort level; use one of: none, minimal, low, medium, high, xhigh, max, or highest",
+                    tier.as_str()
+                ));
+            }
+            if !values.positive_timeout {
+                return Some(format!(
                     "engines.{engine}.tiers.{}.timeout_min must be a positive number of minutes",
                     tier.as_str()
-                )
-            })
-        })
+                ));
+            }
+        }
+        None
     }
 }
 

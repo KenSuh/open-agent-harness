@@ -18,17 +18,65 @@ pub fn first_line(text: &str) -> Option<String> {
         .map(|line| line.chars().take(120).collect())
 }
 
-/// Whether a sign-in status run means signed in: exit code 0, and a JSON object's `loggedIn` is `true` when it
-/// has one; any other output counts as signed in (v0.4:src/oah/setup/guide.py:247-257).
+/// Whether status output text explicitly reports a signed-out / unauthenticated state.
+pub(crate) fn is_negative_sign_in_text(text: &str) -> bool {
+    let plain = strip_ansi(text).to_ascii_lowercase();
+    let collapsed: String = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    [
+        "not logged in",
+        "not signed in",
+        "not authenticated",
+        "logged out",
+        "signed out",
+        "unauthenticated",
+        "no account",
+        "login required",
+        "please log in",
+        "please sign in",
+        "expired session",
+        "session expired",
+    ]
+    .iter()
+    .any(|phrase| collapsed.contains(phrase))
+}
+
+/// Whether plain-text status output contains affirmative sign-in evidence (and no negative phrase).
+pub(crate) fn is_affirmative_sign_in_text(text: &str) -> bool {
+    if is_negative_sign_in_text(text) {
+        return false;
+    }
+    let plain = strip_ansi(text).to_ascii_lowercase();
+    let collapsed: String = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    ["logged in", "signed in", "authenticated"]
+        .iter()
+        .any(|phrase| collapsed.contains(phrase))
+}
+
+/// Whether a sign-in status run means signed in: exit code 0, no negative auth JSON flag or
+/// negative sign-in phrase (e.g. `Not logged in`), and `loggedIn == true` when present.
 pub fn signed_in(exit: Option<i32>, stdout: &str) -> bool {
     if exit != Some(0) {
         return false;
     }
     match serde_json::from_str::<Value>(stdout) {
-        Ok(Value::Object(map)) => map
-            .get("loggedIn")
-            .is_none_or(|flag| *flag == Value::Bool(true)),
-        _ => true,
+        Ok(Value::Object(map)) => {
+            for key in [
+                "loggedIn",
+                "logged_in",
+                "authenticated",
+                "isAuthenticated",
+                "signedIn",
+                "signed_in",
+            ] {
+                if let Some(flag) = map.get(key)
+                    && *flag != Value::Bool(true)
+                {
+                    return false;
+                }
+            }
+            true
+        }
+        _ => !is_negative_sign_in_text(stdout),
     }
 }
 
@@ -237,7 +285,12 @@ pub(crate) fn run_sign_in(
     match probe.run(program, args, deadline) {
         Err(RunError::Launch(reason)) => SignInRun::Launch(reason),
         Err(RunError::TimedOut) => SignInRun::TimedOut,
-        Ok(output) if signed_in(output.exit, &output.stdout) => SignInRun::SignedIn,
+        Ok(output)
+            if signed_in(output.exit, &output.stdout)
+                && !is_negative_sign_in_text(&output.stderr) =>
+        {
+            SignInRun::SignedIn
+        }
         Ok(_) => SignInRun::SignedOut,
     }
 }

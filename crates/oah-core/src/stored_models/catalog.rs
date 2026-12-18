@@ -164,14 +164,24 @@ fn decode_entry(value: &Value) -> Result<Option<Entry>, ()> {
         };
         let efforts = match row.get("efforts") {
             None => Vec::new(),
-            Some(Value::Array(items)) => items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect(),
-            Some(Value::Object(items)) => items.keys().cloned().collect(),
-            Some(Value::String(text)) => text.chars().map(|unit| unit.to_string()).collect(),
+            Some(Value::Array(items)) => {
+                let mut parsed = Vec::with_capacity(items.len());
+                for item in items {
+                    let Some(label) = item.as_str().filter(|s| !s.is_empty()) else {
+                        return Err(());
+                    };
+                    parsed.push(label.to_owned());
+                }
+                parsed
+            }
             Some(_) => return Err(()),
+        };
+        let opt_bool = |key: &str| -> Result<Option<bool>, ()> {
+            match row.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::Bool(flag)) => Ok(Some(*flag)),
+                Some(_) => Err(()),
+            }
         };
         let usize_field = |key: &str| {
             row.get(key)
@@ -184,17 +194,15 @@ fn decode_entry(value: &Value) -> Result<Option<Entry>, ()> {
             default: row["default"].as_bool() == Some(true),
             listed,
             efforts,
-            supports_tools: row.get("supports_tools").and_then(Value::as_bool),
-            supports_vision: row.get("supports_vision").and_then(Value::as_bool),
-            supports_structured_output: row
-                .get("supports_structured_output")
-                .and_then(Value::as_bool),
+            supports_tools: opt_bool("supports_tools")?,
+            supports_vision: opt_bool("supports_vision")?,
+            supports_structured_output: opt_bool("supports_structured_output")?,
             context_window: usize_field("context_window")
                 .or_else(|| usize_field("max_context_tokens")),
             max_output_tokens: usize_field("max_output_tokens"),
-            shared_context_window: row.get("shared_context_window").and_then(Value::as_bool),
-            available: row.get("available").and_then(Value::as_bool),
-            marked_dead: row.get("marked_dead").and_then(Value::as_bool),
+            shared_context_window: opt_bool("shared_context_window")?,
+            available: opt_bool("available")?,
+            marked_dead: opt_bool("marked_dead")?,
             input_cost_per_mtok: f64_field("input_cost_per_mtok"),
             output_cost_per_mtok: f64_field("output_cost_per_mtok"),
             speed: f64_field("speed"),

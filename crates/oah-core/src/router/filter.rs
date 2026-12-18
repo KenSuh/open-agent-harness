@@ -115,8 +115,10 @@ pub struct CandidateModel {
     pub max_output_tokens: Option<usize>,
     /// Whether input + output tokens share `context_window` (true for standard LLM windows).
     pub shared_context_window: bool,
-    pub available: bool,
-    pub marked_dead: bool,
+    /// Verified availability metadata (`None` = unknown -> fail-closed).
+    pub available: Option<bool>,
+    /// Verified liveness metadata (`None` = unknown -> fail-closed).
+    pub marked_dead: Option<bool>,
     /// Normalized quality/capability/cost/speed/reliability/curated metrics in `[0.0, 1.0]`.
     pub task_quality: f64,
     pub capability: f64,
@@ -142,6 +144,8 @@ pub struct RequestRequirements {
     pub required_effort: RouterEffort,
     /// Optional explicit agent filter (e.g. `--engine codex`).
     pub only_agent: Option<AgentFamily>,
+    /// Verified OpenCode provider IDs confirmed signed in (fail-closed for OpenCode candidates).
+    pub verified_opencode_providers: BTreeSet<String>,
 }
 
 /// Reason a candidate was rejected by Stage 2.
@@ -188,9 +192,45 @@ pub fn filter_candidates(
             reject("agent_not_signed_in");
             continue;
         }
-        if !c.available || c.marked_dead {
-            reject("model_unavailable_or_dead");
-            continue;
+        if c.agent == AgentFamily::OpenCode {
+            match c.model_id.split_once('/') {
+                Some((provider, model))
+                    if !provider.trim().is_empty()
+                        && !model.trim().is_empty()
+                        && req
+                            .verified_opencode_providers
+                            .contains(&provider.trim().to_ascii_lowercase()) => {}
+                Some(_) => {
+                    reject("opencode_provider_not_signed_in");
+                    continue;
+                }
+                None => {
+                    reject("opencode_provider_unqualified");
+                    continue;
+                }
+            }
+        }
+        match c.available {
+            Some(true) => {}
+            Some(false) => {
+                reject("model_unavailable");
+                continue;
+            }
+            None => {
+                reject("model_availability_unknown");
+                continue;
+            }
+        }
+        match c.marked_dead {
+            Some(false) => {}
+            Some(true) => {
+                reject("model_marked_dead");
+                continue;
+            }
+            None => {
+                reject("model_liveness_unknown");
+                continue;
+            }
         }
         if !c.config_allowed {
             reject("model_excluded_by_config");
@@ -258,7 +298,9 @@ pub fn filter_candidates(
             }
         }
         let required_input = req.min_context_tokens.max(req.estimated_input_tokens);
-        if req.min_context_tokens > 0 {
+        let requires_known_context = req.min_context_tokens > 0
+            || req.estimated_input_tokens >= super::signals::LONG_CONTEXT_TOKEN_THRESHOLD;
+        if requires_known_context {
             match c.context_window {
                 None => {
                     reject("context_window_unknown");
@@ -289,8 +331,7 @@ pub fn filter_candidates(
                 Some(_) => {}
             }
         }
-        if c.shared_context_window && (req.min_context_tokens > 0 || req.min_max_output_tokens > 0)
-        {
+        if c.shared_context_window && (requires_known_context || req.min_max_output_tokens > 0) {
             match c.context_window {
                 None => {
                     reject("context_window_unknown");
@@ -328,8 +369,8 @@ mod tests {
             context_window: Some(128_000),
             max_output_tokens: Some(16_384),
             shared_context_window: true,
-            available: true,
-            marked_dead: false,
+            available: Some(true),
+            marked_dead: Some(false),
             task_quality: 0.8,
             capability: 0.85,
             estimated_cost: 0.5,

@@ -310,8 +310,8 @@ fn codex_models(env: &Env) -> Vec<Model> {
                 context_window,
                 max_output_tokens,
                 shared_context_window: row["shared_context_window"].as_bool(),
-                available: row["available"].as_bool(),
-                marked_dead: row["marked_dead"].as_bool(),
+                available: row["available"].as_bool().or(Some(true)),
+                marked_dead: row["marked_dead"].as_bool().or(Some(false)),
                 ..Model::default()
             })
         })
@@ -352,8 +352,11 @@ fn claude_models(text: &str) -> Vec<Model> {
         .captures_iter(&block("--model"))
         .filter_map(|row| {
             let name = row.get(1)?.as_str();
-            seen.insert(name.to_owned())
-                .then(|| Model::basic(name.to_owned(), efforts.clone(), false, true))
+            seen.insert(name.to_owned()).then(|| Model {
+                available: Some(true),
+                marked_dead: Some(false),
+                ..Model::basic(name.to_owned(), efforts.clone(), false, true)
+            })
         })
         .collect()
 }
@@ -378,11 +381,11 @@ fn current_claude_models(env: &Env, base: &[OsString], bare: bool) -> (Vec<Model
         "claude --help + alias check"
     };
     if let Some(efforts) = models.first().map(|row| row.efforts.clone()) {
-        models.extend(
-            confirmed
-                .into_iter()
-                .map(|name| Model::basic(name.to_owned(), efforts.clone(), false, true)),
-        );
+        models.extend(confirmed.into_iter().map(|name| Model {
+            available: Some(true),
+            marked_dead: Some(false),
+            ..Model::basic(name.to_owned(), efforts.clone(), false, true)
+        }));
     }
     (models, source)
 }

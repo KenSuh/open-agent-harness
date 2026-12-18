@@ -18,6 +18,16 @@ use crate::worker_scoring::ScoreSet;
 use crate::{Coded, worker_admission};
 use std::collections::BTreeMap;
 
+pub(super) struct AdmittedSelection {
+    pub(super) family: Option<String>,
+    pub(super) floor_checked: bool,
+    pub(super) profile: &'static str,
+    pub(super) score_source: Option<String>,
+    pub(super) score_date: Option<String>,
+    pub(super) score_credit: Option<String>,
+    pub(super) warnings: Vec<String>,
+}
+
 pub(super) struct Prepared<'a> {
     pub(super) engine: Engine,
     pub(super) entry: &'a Entry,
@@ -202,35 +212,19 @@ impl<'a> Prepared<'a> {
         Ok((model, source, effort))
     }
 
-    pub(super) fn admit_model_meets_floor(&self, model: &str, floor: Tier) -> bool {
-        let Some(bounds) = self.scores.scale else {
-            return true;
-        };
-        let threshold = crate::worker_scoring::required_score(bounds, floor as u8);
-        self.scores
-            .models
-            .iter()
-            .find(|row| row.model == model)
-            .is_some_and(|row| row.score + 1e-9 >= threshold)
-    }
-
-    pub(super) fn admit_preview(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn admit_selected(
         &self,
+        model: &str,
+        source: &'static str,
+        effort: &str,
         stage: Option<&str>,
         tier: Tier,
         floor: Tier,
         fresh: bool,
-    ) -> Result<super::ModelPreview, String> {
-        let warnings =
-            super::preview::config_warnings(self.engine, self.config, self.entry, fresh)?;
-        let (model, source, effort) = self.resolve(
-            tier,
-            floor,
-            stage == Some("review"),
-            worker_admission::shown,
-        )?;
+    ) -> Result<AdmittedSelection, String> {
         let floor_effort = cap_auto_effort(&self.config.tiers[floor as usize].effort);
-        let metadata = self.entry.model(&model);
+        let metadata = self.entry.model(model);
         let levels: Vec<_> = metadata
             .into_iter()
             .flat_map(|row| row.efforts.iter().map(String::as_str))
@@ -249,7 +243,7 @@ impl<'a> Prepared<'a> {
             active: &active,
             retired: &self.scores.retired,
             scale: self.scores.scale,
-            selected_superseded: self.scores.left_out.get(model.as_str()) == Some(&"superseded"),
+            selected_superseded: self.scores.left_out.get(model) == Some(&"superseded"),
             source: &self.data.source,
             date: &self.data.date,
             credit: &self.data.credit,
@@ -257,14 +251,14 @@ impl<'a> Prepared<'a> {
         };
         let admitted = check_admission(AdmissionInput {
             engine: self.engine.as_str(),
-            model: &model,
+            model,
             model_source: source,
-            launch_effort: &effort,
+            launch_effort: effort,
             stage,
             tier,
             floor_tier: floor,
             floor_effort,
-            effort_cap: Some(self.effective_cap(&model)),
+            effort_cap: Some(self.effective_cap(model)),
             catalog_fresh: fresh,
             model_metadata: match metadata {
                 None => ModelMetadata::Absent,
@@ -284,6 +278,33 @@ impl<'a> Prepared<'a> {
             },
         })
         .map_err(|error| error.to_string())?;
+        Ok(AdmittedSelection {
+            family: admitted.family.map(str::to_owned),
+            floor_checked: admitted.floor_checked,
+            profile: admitted.profile,
+            score_source: admitted.score_source.map(str::to_owned),
+            score_date: admitted.score_date.map(str::to_owned),
+            score_credit: admitted.score_credit.map(str::to_owned),
+            warnings: admitted.warnings,
+        })
+    }
+
+    pub(super) fn admit_preview(
+        &self,
+        stage: Option<&str>,
+        tier: Tier,
+        floor: Tier,
+        fresh: bool,
+    ) -> Result<super::ModelPreview, String> {
+        let warnings =
+            super::preview::config_warnings(self.engine, self.config, self.entry, fresh)?;
+        let (model, source, effort) = self.resolve(
+            tier,
+            floor,
+            stage == Some("review"),
+            worker_admission::shown,
+        )?;
+        let admitted = self.admit_selected(&model, source, &effort, stage, tier, floor, fresh)?;
         let mut warnings = warnings;
         warnings.extend(self.cap_warning(tier, floor, &model, &effort, worker_admission::shown));
         warnings.extend(admitted.warnings);
@@ -295,11 +316,11 @@ impl<'a> Prepared<'a> {
             source,
             floor_tier: floor,
             floor_checked: admitted.floor_checked,
-            family: admitted.family.map(str::to_owned),
+            family: admitted.family,
             profile: admitted.profile,
-            score_source: admitted.score_source.map(str::to_owned),
-            score_date: admitted.score_date.map(str::to_owned),
-            score_credit: admitted.score_credit.map(str::to_owned),
+            score_source: admitted.score_source,
+            score_date: admitted.score_date,
+            score_credit: admitted.score_credit,
             effort,
             router: None,
             warnings,

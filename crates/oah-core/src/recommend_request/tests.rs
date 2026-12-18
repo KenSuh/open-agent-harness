@@ -211,7 +211,13 @@ fn local_router_runs_offline_with_zero_key_transport_quota_or_notice_in_clean_an
     // 1. Clean home: rerank disabled, no key, no consent
     let clean = Fixture::new();
     let probe = FakeAgentProbe::empty(clean.ctx().env);
+    jev_project::reset_thread_key_lookups();
     let report = judge_with_probe(&clean.ctx(), &probe, clean.req("design", &[])).unwrap();
+    assert_eq!(
+        jev_project::thread_key_lookups(),
+        0,
+        "clean local routing must perform zero Jev key lookups"
+    );
     assert_eq!(report.tier_source, "local-router");
     assert!(report.used);
     assert_eq!(report.tier, Tier::High); // design policy floor = high (not legacy max fallback!)
@@ -237,6 +243,7 @@ fn local_router_runs_offline_with_zero_key_transport_quota_or_notice_in_clean_an
     let session = Session::with_transport(env, keyed.transport.clone());
     let ctx = session.ctx(&keyed.cancel, &NoProgress);
 
+    jev_project::reset_thread_key_lookups();
     for _ in 0..3 {
         let judged = judge(&ctx, keyed.req("packet", &[]), |notice| {
             panic!("local routing must never emit remote notice: {notice}");
@@ -247,6 +254,11 @@ fn local_router_runs_offline_with_zero_key_transport_quota_or_notice_in_clean_an
         assert_eq!(judged.jev.tier, None);
         assert_eq!(judged.jev.confidence, None);
     }
+    assert_eq!(
+        jev_project::thread_key_lookups(),
+        0,
+        "keyed local routing must perform zero Jev key lookups"
+    );
     assert!(keyed.transport.requests().is_empty());
     assert!(
         !keyed.state.join("rerank-circuit.json").exists(),
@@ -340,6 +352,8 @@ fn judge_wires_all_three_stages_and_selects_signed_in_catalog_candidate() {
                     {
                         "name": "gpt-6.1-sol",
                         "listed": true,
+                        "available": true,
+                        "marked_dead": false,
                         "efforts": ["low", "medium", "high"],
                         "context_window": 200000,
                         "max_output_tokens": 32768
@@ -374,8 +388,33 @@ fn judge_wires_all_three_stages_and_selects_signed_in_catalog_candidate() {
 
 #[test]
 fn packet_stage_plans_use_local_router_with_zero_remote_difficulty_calls_or_notices() {
+    use crate::net::Response;
     use crate::packet_render::{StagePlanOptions, stage_plans};
 
+    // 1. Clean configuration (no key, no consent, empty skills): zero key lookups!
+    let clean = Fixture::new();
+    clean.config("[skills]\ntelemetry = false\n");
+    let scope = ["src/code.rs", "README.md"];
+    jev_project::reset_thread_key_lookups();
+    let clean_plans = stage_plans(
+        &clean.ctx(),
+        &clean.repo,
+        &clean.state,
+        &scope,
+        StagePlanOptions::default(),
+        |notice| panic!("clean packet render must never emit remote notice: {notice}"),
+    )
+    .unwrap();
+    assert_eq!(
+        jev_project::thread_key_lookups(),
+        0,
+        "clean empty-skill packet render must perform zero key lookups"
+    );
+    assert!(clean_plans.stages.iter().all(|plan| {
+        plan.advice.starts_with("local-router tier=") && plan.rerank == "unused(not-enabled)"
+    }));
+
+    // 2. Approved, keyed, empty-skill configuration: zero key lookups (returns unused(no-candidates) BEFORE lookup)!
     let f = Fixture::new();
     f.config(&format!(
         "{ENABLED}max_requests_per_day = 1\n[skills]\ntelemetry = false\n"
@@ -388,8 +427,8 @@ fn packet_stage_plans_use_local_router_with_zero_remote_difficulty_calls_or_noti
         .with("TYPESAFE_API_KEY", "synthetic-transport-sentinel");
     let session = Session::with_transport(env, f.transport.clone());
     let ctx = session.ctx(&f.cancel, &NoProgress);
-    let scope = ["src/code.rs", "README.md"];
     let mut notices = Vec::new();
+    jev_project::reset_thread_key_lookups();
     let plans = stage_plans(
         &ctx,
         &f.repo,
@@ -402,7 +441,12 @@ fn packet_stage_plans_use_local_router_with_zero_remote_difficulty_calls_or_noti
     )
     .unwrap();
 
-    // Zero false remote transmission notices, zero remote difficulty requests, zero quota spent!
+    // Zero key lookups, zero false remote notices, zero remote requests, zero quota spent!
+    assert_eq!(
+        jev_project::thread_key_lookups(),
+        0,
+        "keyed empty-skill packet render must return unused(no-candidates) before any key lookup"
+    );
     assert!(notices.is_empty(), "unexpected notices: {notices:?}");
     assert_eq!(plans.stages.len(), 3);
     assert!(plans.stages.iter().all(|plan| {
@@ -419,6 +463,54 @@ fn packet_stage_plans_use_local_router_with_zero_remote_difficulty_calls_or_noti
             .exists()
     );
 
+    // 3. Real skill candidate with keyed + approved Skills scope keeps real skill reranking enabled!
+    let skill_dir = f.repo.join(".agents/skills/demo-rust");
+    fs::create_dir_all(&skill_dir).unwrap();
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: demo-rust\ndescription: Rust verification skill for src/code.rs\n---\nCheck Rust invariants.\n",
+    )
+    .unwrap();
+    f.config(&format!(
+        "{ENABLED}max_requests_per_day = 10\n[skills]\ntelemetry = false\nrules = [{{ skill = \"demo-rust\", reason = \"rust check\" }}]\n"
+    ));
+    f.transport.answer(
+        jev_probe::URL,
+        Response::new(
+            200,
+            serde_json::to_vec(&json!({
+                "answers": {
+                    "c0": {"type": "noul", "noul": 0.92}
+                }
+            }))
+            .unwrap(),
+        ),
+    );
+    jev_project::reset_thread_key_lookups();
+    let with_skill = stage_plans(
+        &ctx,
+        &f.repo,
+        &f.state,
+        &scope,
+        StagePlanOptions::default(),
+        |_| {},
+    )
+    .unwrap();
+    assert!(
+        jev_project::thread_key_lookups() > 0,
+        "non-empty skill candidates must still resolve the Jev key for real skill reranking"
+    );
+    assert!(
+        with_skill.stages.iter().any(|plan| plan.rerank == "used"),
+        "real skill reranking must remain enabled when skill candidates exist: {:?}",
+        with_skill
+            .stages
+            .iter()
+            .map(|p| (&p.stage, &p.rerank))
+            .collect::<Vec<_>>()
+    );
+    assert!(!f.transport.requests().is_empty());
+
     let options = StagePlanOptions {
         no_rerank: true,
         ..StagePlanOptions::default()
@@ -430,7 +522,31 @@ fn packet_stage_plans_use_local_router_with_zero_remote_difficulty_calls_or_noti
     assert!(disabled.stages.iter().all(|plan| {
         plan.advice == "unused(disabled-by-brief)" && plan.rerank == "unused(disabled-by-brief)"
     }));
-    assert!(f.transport.requests().is_empty());
+}
+
+#[test]
+fn judge_refuses_malformed_effort_caps_and_tier_efforts_fail_closed() {
+    for bad_cfg in [
+        "[engines.codex.effort_caps]\n'gpt-6.1-terra' = 0\n",
+        "[engines.codex.tiers.medium]\neffort = 'bogus'\n",
+    ] {
+        let f = Fixture::new();
+        f.config(bad_cfg);
+        let probe = FakeAgentProbe::with_signed_in_codex(f.ctx().env);
+        let err = judge_with_probe(&f.ctx(), &probe, f.req("packet", &[]))
+            .err()
+            .expect("malformed config must fail closed");
+        assert!(
+            err.contains("OAH_CONFIG_INVALID:"),
+            "bad_cfg={bad_cfg:?} expected OAH_CONFIG_INVALID, got: {err}"
+        );
+        assert!(
+            !judgement_path(&f.state, "trial", "packet")
+                .unwrap()
+                .exists(),
+            "malformed config must fail before writing a judgement record"
+        );
+    }
 }
 
 #[test]

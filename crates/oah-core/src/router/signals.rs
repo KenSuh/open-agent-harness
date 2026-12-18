@@ -13,6 +13,10 @@ use serde::{Deserialize, Serialize};
 /// scanning strictly `<1ms`.
 pub const PROMPT_SCAN_CHAR_LIMIT: usize = 8_192;
 
+/// Input token threshold above which context window verification is required regardless of
+/// display task shape (e.g., `Vision` + large prompt still requires a verified context window).
+pub const LONG_CONTEXT_TOKEN_THRESHOLD: usize = 16_000;
+
 /// Complexity tier produced by Stage 1 scoring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -498,7 +502,7 @@ pub fn score_stage1(input: &SignalInput<'_>) -> Stage1Result {
     let weighted_score = ((raw_sum + 0.14) / 1.14).clamp(0.0, 1.0);
 
     let shape = classify_shape(&lower, input, estimated_tokens, &signals);
-    let raw_tier = classify_prompt_tier(weighted_score, shape, &signals);
+    let raw_tier = classify_prompt_tier(weighted_score, shape, estimated_tokens, &signals);
     let floor_tier = policy_floor(input.kind_hint);
     let tier = floor_tier.map_or(raw_tier, |floor| raw_tier.max(floor));
     let effort = effort_for_tier(tier);
@@ -579,7 +583,7 @@ fn classify_shape(
     if input.has_vision {
         return TaskShape::Vision;
     }
-    if estimated_tokens >= 16_000 {
+    if estimated_tokens >= LONG_CONTEXT_TOKEN_THRESHOLD {
         return TaskShape::LongContext;
     }
     if input.structured_output && signals.code_presence < 0.3 {
@@ -611,12 +615,14 @@ fn classify_shape(
 fn classify_prompt_tier(
     weighted_score: f64,
     shape: TaskShape,
+    estimated_tokens: usize,
     signals: &SignalDimensions,
 ) -> RouterTier {
     if signals.reasoning_markers >= 0.65 || shape == TaskShape::Reasoning {
         return RouterTier::Reasoning;
     }
     if weighted_score >= 0.52
+        || estimated_tokens >= LONG_CONTEXT_TOKEN_THRESHOLD
         || matches!(
             shape,
             TaskShape::CodeAgent | TaskShape::Debug | TaskShape::LongContext

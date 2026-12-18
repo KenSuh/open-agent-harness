@@ -31,6 +31,6 @@ pub use opencode::OpenCodeDetails;
 pub(crate) use opencode::OpenCodeQuery;
 pub use probe::{Probe, Resolution, Resolved, RunError, RunOutput};
 pub use problem::{AgentError, Failure};
-pub(crate) use steps::resolve_agent_command;
+pub(crate) use steps::{is_affirmative_sign_in_text, is_negative_sign_in_text, resolve_agent_command};
 pub use steps::{first_line, signed_in};
 pub use system::{Configured, SystemProbe};
