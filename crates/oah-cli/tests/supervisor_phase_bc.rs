@@ -391,19 +391,32 @@ fn cli_oah_finish_inside_managed_worker_does_not_trigger_premature_drop_kill() {
         ],
     );
     #[cfg(windows)]
-    let (program, args) = (
-        std::env::var_os("SystemRoot")
+    let (program, args) = {
+        let system_root = std::env::var_os("SystemRoot")
             .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
-            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
-            .to_string_lossy()
-            .into_owned(),
-        vec![
-            "-NoProfile".to_string(),
-            "-Command".to_string(),
-            "& $env:OAH_BIN finish --task MGD-FIN-1 --agent codex --summary 'managed finish ok' --allow-structural; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; Start-Sleep -Milliseconds 150; Write-Output POST_FINISH_ALIVE".to_string(),
-        ],
-    );
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+        env_overrides.insert("SystemRoot".into(), system_root.display().to_string());
+        // Write a tiny `.cmd` helper outside `repo` so `git status` stays clean (`changed=0`)
+        // while avoiding PowerShell 5.1 CLR/stdin/module hangs under stripped daemon environments
+        // and `CreateProcessW` quote-escaping mismatches with inline `cmd.exe /C` strings.
+        let script = dir.path().join("managed_finish.cmd");
+        fs::write(
+            &script,
+            "@echo off\r\n\"%OAH_BIN%\" finish --task MGD-FIN-1 --agent codex --summary \"managed finish ok\" --allow-structural || exit /B %ERRORLEVEL%\r\n\"%SystemRoot%\\System32\\PING.EXE\" -n 2 127.0.0.1 >NUL\r\necho POST_FINISH_ALIVE\r\n",
+        )
+        .unwrap();
+        (
+            system_root
+                .join(r"System32\cmd.exe")
+                .to_string_lossy()
+                .into_owned(),
+            vec![
+                "/D".to_string(),
+                "/C".to_string(),
+                script.to_string_lossy().into_owned(),
+            ],
+        )
+    };
 
     let sup_opts = oah_core::supervisor::ClientOptions {
         project_root: Some(repo.clone()),

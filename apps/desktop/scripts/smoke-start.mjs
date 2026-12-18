@@ -67,6 +67,9 @@ function startApp(app, oahHome, isolation) {
     // Keep native-release stdout available for the JSON report.
     stdio: ["ignore", "inherit", "inherit"],
     env: { ...process.env, OAH_HOME: oahHome },
+    // On Unix, isolate Desktop and its WebKitGTK helper children in their own process group so
+    // stopApp can reap the entire tree and nothing holds Xvfb or stderr pipes open after exit.
+    ...(process.platform !== "win32" ? { detached: true } : {}),
     ...isolation,
     shell: false,
   });
@@ -76,13 +79,38 @@ function startApp(app, oahHome, isolation) {
   return { child, state };
 }
 
+function signalProcessTree(child, signal) {
+  if (process.platform !== "win32" && typeof child.pid === "number" && child.pid > 0) {
+    try {
+      process.kill(-child.pid, signal);
+      return;
+    } catch (error) {
+      if (error?.code === "ESRCH") return;
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch (error) {
+    if (error?.code !== "ESRCH") throw error;
+  }
+}
+
 async function stopApp({ child, state }) {
-  if (state.exited) return;
-  child.kill();
-  if (await waitFor(() => state.exited, 5000, { state })) return;
-  child.kill("SIGKILL");
-  if (!await waitFor(() => state.exited, 5000, { state })) {
-    throw new Error(`the smoke app (pid ${child.pid}) did not stop`);
+  if (!state.exited) {
+    signalProcessTree(child, "SIGTERM");
+    if (!await waitFor(() => state.exited, 5000, { state })) {
+      signalProcessTree(child, "SIGKILL");
+      if (!await waitFor(() => state.exited, 5000, { state })) {
+        throw new Error(`the smoke app (pid ${child.pid}) did not stop`);
+      }
+    }
+  }
+  if (process.platform !== "win32" && typeof child.pid === "number" && child.pid > 0) {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch {
+      // ESRCH once the process group is empty.
+    }
   }
 }
 
@@ -96,23 +124,91 @@ async function waitFor(predicate, timeoutMs, running) {
   return predicate();
 }
 
-async function stopSupervisorDaemon(cli, env, oahHome, cwd) {
-  if (!cli || !existsSync(cli)) return;
+function readSupervisorPid(daemonJson) {
   try {
-    spawnSync(cli, ["supervisor", "stop", "--force"], {
-      ...(cwd ? { cwd } : {}),
-      env: { ...env, OAH_HOME: oahHome },
-      encoding: "utf8",
-      timeout: 10_000,
-      shell: false,
-    });
+    const parsed = JSON.parse(readFileSync(daemonJson, "utf8"));
+    const pid = Number(parsed?.pid);
+    if (Number.isInteger(pid) && pid > 1 && pid !== process.pid) {
+      return pid;
+    }
   } catch {
-    // Best-effort cleanup: ignore if the daemon was not running or the CLI cannot execute.
+    // Missing or unreadable daemon.json means no recorded daemon PID.
   }
-  const lockFile = join(oahHome, "supervisor", "daemon.lock");
-  const deadline = Date.now() + 3_000;
-  while (existsSync(lockFile) && Date.now() < deadline) {
+  return null;
+}
+
+function isPidAlive(pid) {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+
+async function terminatePid(pid) {
+  if (!isPidAlive(pid)) return;
+  try {
+    process.kill(pid, "SIGTERM");
+  } catch (error) {
+    if (error?.code === "ESRCH") return;
+  }
+  const termDeadline = Date.now() + 1_500;
+  while (isPidAlive(pid) && Date.now() < termDeadline) {
     await sleep(50);
+  }
+  if (isPidAlive(pid)) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // Ignore ESRCH if the process exited between check and signal.
+    }
+    const killDeadline = Date.now() + 500;
+    while (isPidAlive(pid) && Date.now() < killDeadline) {
+      await sleep(50);
+    }
+  }
+}
+
+export async function stopSupervisorDaemon(cli, env, oahHome, cwd, { stopTimeoutMs = 5_000 } = {}) {
+  if (!oahHome || !existsSync(oahHome)) return;
+  const supervisorDir = join(oahHome, "supervisor");
+  const daemonJson = join(supervisorDir, "daemon.json");
+  const lockFile = join(supervisorDir, "daemon.lock");
+  let daemonPid = readSupervisorPid(daemonJson);
+  let stoppedCleanly = false;
+  if (cli && existsSync(cli)) {
+    try {
+      const result = spawnSync(cli, ["supervisor", "stop", "--force"], {
+        ...(cwd ? { cwd } : {}),
+        env: { ...env, OAH_HOME: oahHome },
+        stdio: ["ignore", "pipe", "pipe"],
+        encoding: "utf8",
+        timeout: stopTimeoutMs,
+        shell: false,
+      });
+      stoppedCleanly = result.status === 0 && !result.error && !result.signal;
+    } catch {
+      // Best-effort cleanup: fall back to daemon.json PID termination below.
+    }
+  }
+  if (stoppedCleanly) {
+    const deadline = Date.now() + 3_000;
+    while ((existsSync(lockFile) || existsSync(daemonJson) || isPidAlive(daemonPid)) && Date.now() < deadline) {
+      daemonPid = readSupervisorPid(daemonJson) ?? daemonPid;
+      await sleep(50);
+    }
+  }
+  daemonPid = readSupervisorPid(daemonJson) ?? daemonPid;
+  if (daemonPid && isPidAlive(daemonPid)) {
+    await terminatePid(daemonPid);
+  }
+  if (existsSync(lockFile)) {
+    const deadline = Date.now() + 1_000;
+    while (existsSync(lockFile) && Date.now() < deadline) {
+      await sleep(50);
+    }
   }
 }
 
