@@ -407,11 +407,13 @@ pub fn publish_new(path: &Path, bytes: &[u8]) -> Result<WriteReceipt, FsxError> 
 /// Writes a new private file (`0600` without extended ACLs on Unix; protected user-only DACL on
 /// Windows) that must not exist yet, never replacing one that does.
 #[cfg(test)]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub(crate) fn publish_new_private(path: &Path, bytes: &[u8]) -> Result<WriteReceipt, FsxError> {
     publish_new_private_checked(path, bytes, || Ok(()))
 }
 
 #[cfg(any(not(unix), test))]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub(crate) fn publish_new_private_checked(
     path: &Path,
     bytes: &[u8],
@@ -484,6 +486,7 @@ pub(crate) fn publish_new_private_checked(
 }
 
 #[cfg(any(not(unix), test))]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 fn read_regular_private(path: &Path, expected_len: usize) -> io::Result<Vec<u8>> {
     let limit = u64::try_from(expected_len)
         .map_err(io::Error::other)?

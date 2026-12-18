@@ -228,10 +228,8 @@ fn list_models(probe: &dyn Probe, id: AgentId) -> Result<Vec<AgentModelDto>, ()>
                     let trimmed = line.trim();
                     let (recommended, rest) = if let Some(rest) = trimmed.strip_prefix("* ") {
                         (true, rest)
-                    } else if let Some(rest) = trimmed.strip_prefix("- ") {
-                        (false, rest)
                     } else {
-                        return None;
+                        (false, trimmed.strip_prefix("- ")?)
                     };
                     let id = rest.split_whitespace().next()?;
                     (!id.is_empty()).then_some((id.to_owned(), recommended))

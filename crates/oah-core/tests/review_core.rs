@@ -16,6 +16,7 @@
 use oah_core::{config, error, paths};
 
 #[expect(dead_code, reason = "the store only uses the regular-file opener here")]
+#[allow(unused_imports)]
 #[path = "../src/fsx"]
 mod fsx {
     mod atomic;
@@ -24,8 +25,12 @@ mod fsx {
     mod selfwrite;
     #[cfg(windows)]
     mod validation;
+    #[cfg(windows)]
+    mod windows_handle;
 
     pub(crate) use atomic::{RegularOpenError, open_regular};
+    #[cfg(windows)]
+    pub(crate) use error::FsxErrorKind;
     pub(crate) use identity::rename_new;
     pub(crate) use selfwrite::{SelfWriteMatch, SelfWrites};
 
