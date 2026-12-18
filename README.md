@@ -98,7 +98,7 @@ Read this project's OAH rules and AGENTS.md. Run `oah init` if the project is no
 
 - **[Impact Map](docs/concepts.md#the-impact-map) & [Project Wiki](docs/concepts.md#the-project-wiki)** — Trace affected code, SQL objects, gates, and decision rationale locally in Pure Rust.
 - **[Leases](docs/concepts.md#leases) & [Evidence Gates](docs/concepts.md#gates)** — Reserve paths per task, refuse overlaps, and turn "done" into recorded passing evidence.
-- **[Build, Review & Fix](docs/concepts.md#the-review-loop-and-corrections) + Optional [TypeSafe Jev](docs/how-it-works.md#jev-the-optional-judge)** — Pause for repeated issues or design choices; Jev optionally ranks chosen skills and judges difficulty (auto effort capped at `high`).
+- **[Build, Review & Fix](docs/concepts.md#the-review-loop-and-corrections) + Pure Rust Local Router & Optional [TypeSafe Jev](docs/how-it-works.md#jev-the-optional-judge)** — Pause for repeated issues or design choices; the built-in `<1ms` 15-dim Pure Rust router selects models & effort across signed-in agents (fail-closed, auto effort capped at `high`), while optional Jev is reserved for skill routing and ImpactMap re-ranking.
 
 ---
 

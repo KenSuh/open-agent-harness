@@ -54,6 +54,8 @@ oah는 함께 지킬 규칙을 준다. 아래 두 구조 그림은 모든 부분
 
 ## 선택형 판정기 Jev
 
+> **v1.9.1 변경 사항:** v1.9.1에서 Jev 기반 모델·추론 난이도 판정(`jev-tier`)은 은퇴했습니다. 모델·추론 강도 선택은 내장 Pure Rust 로컬 라우터(`<1ms` 15차원 스코어러 + 로그인 에이전트·지원 모델·`effort <= high` Fail-closed 필터 + `benchmark_refresh` 자동 갱신 직결)가 담당하며, 선택형 TypeSafe Jev는 `skill-route` 스킬 선택과 영향 지도 재순위에만 유지됩니다.
+
 TypeSafe Jev는 권장 선택형 판정기다. `oah init`이 쓸지 한 번 묻고, 나중에 설정에서도 켤 수 있다.
 자기 TypeSafe 계정과 키가 필요하다. 없으면 정해진 규칙으로 판단한다. `oah doctor`는 Jev 상태를 검사하지 않는다.
 순서 판정 결과에 `rerank=used`나 `rerank=unused(<reason>)`이 표시된다.

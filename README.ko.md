@@ -98,7 +98,7 @@
 
 - **[영향 지도](docs/ko/concepts.md#영향-지도) & [프로젝트 위키](docs/ko/concepts.md#프로젝트-위키)** — 변경이 닿는 코드·SQL 객체·게이트와 설계 결정 이유를 Pure Rust로 로컬에서 추적합니다.
 - **[리스](docs/ko/concepts.md#리스) & [증거 게이트](docs/ko/concepts.md#게이트)** — 작업 경로를 예약해 충돌을 막고, “완료”를 기록된 통과 증거로 검증합니다.
-- **[구현·리뷰·수정](docs/ko/concepts.md#리뷰-루프와-수정) + 선택형 [TypeSafe Jev](docs/ko/how-it-works.md#선택형-판정기-jev)** — 반복 문제나 설계 선택이 나오면 멈추고 묻습니다. Jev는 선택적으로 스킬 순위와 난이도를 판정합니다(자동 추론 강도 상한 `high`).
+- **[구현·리뷰·수정](docs/ko/concepts.md#리뷰-루프와-수정) + Pure Rust 로컬 라우터 & 선택형 [TypeSafe Jev](docs/ko/how-it-works.md#선택형-판정기-jev)** — 반복 문제나 설계 선택이 나오면 멈추고 묻습니다. 내장 `<1ms` 15차원 Pure Rust 로컬 라우터가 로그인된 에이전트·지원 모델·추론 강도(상한 `high`)를 Fail-closed로 선택하며, 선택형 Jev는 스킬 선택(`skill-route`)과 영향 지도 재순위에만 사용됩니다.
 
 ---
 

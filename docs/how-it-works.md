@@ -57,6 +57,8 @@ to connect preparation with review and landing. Dashed arrows mark optional conn
 
 ## Jev, the optional judge
 
+> **v1.9.1 update:** Jev-based model/effort tier routing (`jev-tier`) is retired in v1.9.1. Model and effort selection now runs locally in Pure Rust (`<1ms` 15-dimensional scorer + fail-closed capability, signed-in agent, and `effort <= high` filters wired to `benchmark_refresh`). Optional TypeSafe Jev is retained strictly for `skill-route` skill selection and ImpactMap re-ranking.
+
 TypeSafe Jev is the recommended, optional judge. `oah init` asks once whether to enable it; you can also enable
 it later in the config. It needs your own TypeSafe account and key. Without it, fixed rules decide.
 `oah doctor` does not check Jev's state; ranking results say `rerank=used` or `rerank=unused(<reason>)`.

@@ -27,6 +27,7 @@ struct Fixture {
     _dir: tempfile::TempDir,
     project: PathBuf,
     home: PathBuf,
+    #[allow(dead_code)]
     profile: PathBuf,
     tools: PathBuf,
     oah_home: PathBuf,
