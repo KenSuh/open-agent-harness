@@ -10,11 +10,11 @@ use super::ipc::{
 };
 use super::process::{ManagedProcess, ProcessSpawnSpec, build_worker_env};
 use super::protocol::{
-    AckAlertParams, CheckinParams, DaemonInfo, DaemonMetadata, EventKind, EventSeverity,
-    EventsBatch, EventsParams, InspectParams, IpcRequest, IpcResponse, KillParams, MAX_TAIL_LINES,
-    PROTOCOL_VERSION, RequestOp, ResponsePayload, SpawnParams, StatusParams, StatusSnapshot,
-    StopParams, StopResult, StreamItem, SubscribeParams, SupervisorEvent, WorkerHealth,
-    WorkerOrigin, WorkerState,
+    AckAlertParams, CheckinParams, CompleteWorkerParams, DaemonInfo, DaemonMetadata, EventKind,
+    EventSeverity, EventsBatch, EventsParams, InspectParams, IpcRequest, IpcResponse, KillParams,
+    MAX_TAIL_LINES, PROTOCOL_VERSION, RecordEventParams, RequestOp, ResponsePayload, SpawnParams,
+    StatusParams, StatusSnapshot, StopParams, StopResult, StreamItem, SubscribeParams,
+    SupervisorEvent, WorkerHealth, WorkerOrigin, WorkerState,
 };
 use super::state::{
     StatePaths, StateStore, WorkerRecord, now_rfc3339, read_daemon_metadata, redact_secrets,
@@ -501,10 +501,19 @@ struct DaemonRuntime {
 
 impl DaemonRuntime {
     fn watchdog_ctx(&self) -> Arc<WatchdogContext> {
+        let wakeup = self
+            .cfg
+            .project
+            .wakeup
+            .enabled
+            .then(|| self.cfg.project.wakeup.clone());
         Arc::new(WatchdogContext {
             state: Arc::clone(&self.state),
             events_tx: self.events_tx.clone(),
             activity_notify: Arc::clone(&self.activity_notify),
+            wakeup,
+            wakeup_env: Some(self.env.clone()),
+            wakeup_cwd: self.cfg.project_root.clone(),
         })
     }
 
@@ -1026,6 +1035,10 @@ async fn dispatch_request(
         RequestOp::Kill(params) => handle_kill(request_id, params, runtime).await,
         RequestOp::Stop(params) => handle_stop(request_id, params, runtime).await,
         RequestOp::AckAlert(params) => handle_ack_alert(request_id, params, runtime),
+        RequestOp::RecordEvent(params) => handle_record_event(request_id, params, runtime),
+        RequestOp::CompleteWorker(params) => {
+            handle_complete_worker(request_id, params, runtime).await
+        }
         RequestOp::Subscribe(_) => IpcResponse::err(
             request_id,
             codes::SUP_INVALID_REQUEST,
@@ -1268,7 +1281,7 @@ fn handle_checkin(
         lease_expires_at: params.lease_expires_at.clone(),
         bundle_digest: params.bundle_digest.clone(),
         effort: capped.clone(),
-        effort_clamped_from: clamped_from,
+        effort_clamped_from: clamped_from.clone(),
         started_at: now.clone(),
         last_activity_at: now,
         finished_at: None,
@@ -1304,6 +1317,22 @@ fn handle_checkin(
             "origin": "external",
         }),
     );
+
+    if let Some(ref original) = clamped_from {
+        ctx.emit(
+            params.project_id.clone(),
+            Some(worker_id.clone()),
+            Some(params.task.clone()),
+            EventSeverity::Warn,
+            EventKind::EffortClamped,
+            None,
+            format!(
+                "Clamped external worker {worker_id} automatic effort from '{original}' to '{capped}'."
+            ),
+            None,
+            json!({ "requested": original, "effective": capped }),
+        );
+    }
 
     let stall_timeout_secs = params
         .stall_timeout_secs
@@ -1758,6 +1787,113 @@ fn handle_ack_alert(
             acked,
         },
     )
+}
+
+fn handle_record_event(
+    request_id: u64,
+    params: RecordEventParams,
+    runtime: &Arc<DaemonRuntime>,
+) -> IpcResponse {
+    if params.severity >= EventSeverity::Error
+        && let Some(ref wid) = params.worker_id
+    {
+        let mut guard = runtime.state.lock().expect("state lock");
+        if let Some(worker) = guard.worker_mut(wid)
+            && worker.state.is_active()
+        {
+            worker.health = WorkerHealth::Alert;
+        }
+    }
+    let event = runtime.watchdog_ctx().emit(
+        params.project_id,
+        params.worker_id,
+        params.task,
+        params.severity,
+        params.kind,
+        params.code.as_deref(),
+        params.summary,
+        params.recommended_action,
+        params.details,
+    );
+    IpcResponse::ok(request_id, ResponsePayload::EventRecorded(event))
+}
+
+async fn handle_complete_worker(
+    request_id: u64,
+    params: CompleteWorkerParams,
+    runtime: &Arc<DaemonRuntime>,
+) -> IpcResponse {
+    let target_id = if let Some(wid) = params.worker_id {
+        Some(wid)
+    } else if let Some(ref task) = params.task {
+        let guard = runtime.state.lock().expect("state lock");
+        guard
+            .list_summaries(params.project_id.as_deref(), 0)
+            .into_iter()
+            .find(|w| w.state.is_active() && w.task == *task)
+            .map(|w| w.worker_id)
+    } else {
+        None
+    };
+
+    let Some(worker_id) = target_id else {
+        return IpcResponse::err(
+            request_id,
+            codes::SUP_WORKER_NOT_FOUND,
+            "no matching active worker found to complete",
+            crate::error::hint_for(codes::SUP_WORKER_NOT_FOUND).map(ToOwned::to_owned),
+        );
+    };
+
+    let tx = {
+        runtime
+            .workers
+            .lock()
+            .expect("workers map lock")
+            .get(&worker_id)
+            .cloned()
+    };
+    let Some(tx) = tx else {
+        return IpcResponse::err(
+            request_id,
+            codes::SUP_WORKER_NOT_FOUND,
+            format!("no active worker with id {worker_id}"),
+            crate::error::hint_for(codes::SUP_WORKER_NOT_FOUND).map(ToOwned::to_owned),
+        );
+    };
+
+    let (reply_tx, reply_rx) = oneshot::channel();
+    if tx
+        .send(WatchdogCommand::Complete {
+            summary: params.summary,
+            reply: reply_tx,
+        })
+        .await
+        .is_err()
+    {
+        return IpcResponse::err(
+            request_id,
+            codes::SUP_WORKER_NOT_FOUND,
+            format!("worker {worker_id} channel closed"),
+            crate::error::hint_for(codes::SUP_WORKER_NOT_FOUND).map(ToOwned::to_owned),
+        );
+    }
+
+    match time::timeout(runtime.kill_timeout, reply_rx).await {
+        Ok(Ok(Ok(summary))) => IpcResponse::ok(request_id, ResponsePayload::Completed(summary)),
+        Ok(Ok(Err(err))) => IpcResponse::err(
+            request_id,
+            err.code(),
+            err.message(),
+            crate::error::hint_for(err.code()).map(ToOwned::to_owned),
+        ),
+        _ => IpcResponse::err(
+            request_id,
+            codes::SUP_IO,
+            format!("timed out completing worker {worker_id}"),
+            crate::error::hint_for(codes::SUP_IO).map(ToOwned::to_owned),
+        ),
+    }
 }
 
 fn event_matches(

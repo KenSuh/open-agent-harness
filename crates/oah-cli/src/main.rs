@@ -29,6 +29,7 @@ fn cli(root_help: bool) -> Command {
         )
         .arg_required_else_help(true)
         .subcommand(cmd::check::command())
+        .subcommand(cmd::checkin::command())
         .subcommand(cmd::ci::command())
         .subcommand(cmd::design::command())
         .subcommand(cmd::doctor::command())
@@ -36,6 +37,7 @@ fn cli(root_help: bool) -> Command {
         .subcommand(cmd::impact::command())
         .subcommand(cmd::intent::command())
         .subcommand(cmd::log::command())
+        .subcommand(cmd::mcp_serve::command())
         .subcommand(cmd::models::command())
         .subcommand(cmd::packet::command())
         .subcommand(cmd::preflight::command())
@@ -136,7 +138,12 @@ fn main() -> ExitCode {
         return status;
     }
     if args.get(1).is_some_and(|arg| arg == "finish") {
-        return cmd::finish::run(&args[2..]);
+        return cmd::finish::run(&args[2..], false);
+    }
+    if args.get(1).is_some_and(|arg| arg == "--no-supervisor")
+        && args.get(2).is_some_and(|arg| arg == "finish")
+    {
+        return cmd::finish::run(&args[3..], true);
     }
     if let Some(status) = cmd::fix::dispatch(&args[1..]) {
         return status;
@@ -204,9 +211,11 @@ fn main() -> ExitCode {
     };
     match matches.subcommand() {
         Some(("check", matches)) => cmd::check::run(matches),
+        Some(("checkin", sub)) => cmd::checkin::run(sub, matches.get_flag("no_supervisor")),
         Some(("doctor", matches)) => cmd::doctor::run(matches),
         Some(("intent", matches)) => cmd::intent::run(matches),
         Some(("log", matches)) => cmd::log::run(matches),
+        Some(("mcp", sub)) => cmd::mcp_serve::run(sub, matches.get_flag("no_supervisor")),
         Some(("packet", matches)) => cmd::packet::run(matches),
         Some(("preflight", matches)) => cmd::preflight::run(matches),
         Some(("renew", matches)) => cmd::renew::run(matches),
@@ -217,7 +226,7 @@ fn main() -> ExitCode {
         Some(("bridge", matches)) => cmd::bridge::run(matches),
         Some(("context-mode", matches)) => cmd::context_mode::run(matches),
         Some(("skills", matches)) => cmd::skills::run(matches),
-        Some(("start", matches)) => cmd::start::run(matches),
+        Some(("start", sub)) => cmd::start::run(sub, matches.get_flag("no_supervisor")),
         Some(("status", matches)) => cmd::status::run(matches),
         Some(("supervisor", sub)) => cmd::supervisor::run(sub, matches.get_flag("no_supervisor")),
         Some(("wait", matches)) => wait::run(matches, entered),

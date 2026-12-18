@@ -2,9 +2,14 @@
 //! Built-in Auto-Starting Supervisor Daemon, cross-platform authenticated IPC,
 //! managed process-tree execution, and event-driven Watchdog (OAH v1.9.0 Phase A).
 
+pub mod adapters;
+pub mod checkin;
 pub mod config;
 pub mod daemon;
+pub mod evidence;
+pub mod inject;
 pub mod ipc;
+pub mod mcp;
 pub mod process;
 pub mod protocol;
 pub mod state;
@@ -17,10 +22,11 @@ use config::EffectiveSupervisorConfig;
 use daemon::{ServeOptions, connect_authenticated, ensure_started_async, ping_once, request_once};
 use ipc::{IO_TIMEOUT, read_reply, write_request};
 use protocol::{
-    AckAlertParams, CheckinParams, DaemonInfo, EventsBatch, EventsParams, HeartbeatParams,
-    InspectParams, IpcError, IpcRequest, IpcResponse, KillParams, PROTOCOL_VERSION, RequestOp,
-    ResponsePayload, SpawnParams, StatusParams, StatusSnapshot, StopParams, StopResult, StreamItem,
-    SubscribeParams, WorkerDetail, WorkerSummary,
+    AckAlertParams, CheckinParams, CompleteWorkerParams, DaemonInfo, EventsBatch, EventsParams,
+    HeartbeatParams, InspectParams, IpcError, IpcRequest, IpcResponse, KillParams,
+    PROTOCOL_VERSION, RecordEventParams, RequestOp, ResponsePayload, SpawnParams, StatusParams,
+    StatusSnapshot, StopParams, StopResult, StreamItem, SubscribeParams, SupervisorEvent,
+    WorkerDetail, WorkerSummary,
 };
 use std::fmt;
 use std::io;
@@ -591,6 +597,73 @@ pub fn ack_alert(env: &Env, seq: u64, options: &ClientOptions) -> Result<bool, S
             _ => Err(SupervisorError::io(io::Error::other(
                 "unexpected ack reply",
             ))),
+        }
+    })
+}
+
+/// Records a governance event (e.g. `ScopeViolation`, `EvidenceFailed`) on the running Supervisor daemon.
+/// Returns `Ok(None)` cleanly if the Supervisor daemon is not running.
+pub fn record_event_if_running(
+    env: &Env,
+    params: RecordEventParams,
+    options: &ClientOptions,
+) -> Result<Option<SupervisorEvent>, SupervisorError> {
+    let cfg = EffectiveSupervisorConfig::resolve(
+        env,
+        options.project_root.as_deref(),
+        options.no_supervisor,
+        options.isolated,
+    )?;
+    build_runtime()?.block_on(async {
+        match request_once(
+            &cfg.instance_key,
+            env,
+            RequestOp::RecordEvent(params),
+            Duration::from_millis(500),
+        )
+        .await
+        {
+            Ok(ResponsePayload::EventRecorded(ev)) => Ok(Some(ev)),
+            Ok(ResponsePayload::Error(err)) => Err(SupervisorError::from_ipc(err)),
+            Ok(_) => Err(SupervisorError::io(io::Error::other(
+                "unexpected record_event reply",
+            ))),
+            Err(err) if err.code() == codes::SUP_IO => Ok(None),
+            Err(err) => Err(err),
+        }
+    })
+}
+
+/// Marks a bound active worker completed on the running Supervisor daemon (used by `oah finish`).
+/// Returns `Ok(None)` cleanly if the daemon is stopped or no active worker matches.
+pub fn complete_worker_if_running(
+    env: &Env,
+    params: CompleteWorkerParams,
+    options: &ClientOptions,
+) -> Result<Option<WorkerSummary>, SupervisorError> {
+    let cfg = EffectiveSupervisorConfig::resolve(
+        env,
+        options.project_root.as_deref(),
+        options.no_supervisor,
+        options.isolated,
+    )?;
+    build_runtime()?.block_on(async {
+        match request_once(
+            &cfg.instance_key,
+            env,
+            RequestOp::CompleteWorker(params),
+            Duration::from_millis(1000),
+        )
+        .await
+        {
+            Ok(ResponsePayload::Completed(summary)) => Ok(Some(summary)),
+            Ok(ResponsePayload::Error(err)) if err.code == codes::SUP_WORKER_NOT_FOUND => Ok(None),
+            Ok(ResponsePayload::Error(err)) => Err(SupervisorError::from_ipc(err)),
+            Ok(_) => Err(SupervisorError::io(io::Error::other(
+                "unexpected complete_worker reply",
+            ))),
+            Err(err) if err.code() == codes::SUP_IO => Ok(None),
+            Err(err) => Err(err),
         }
     })
 }

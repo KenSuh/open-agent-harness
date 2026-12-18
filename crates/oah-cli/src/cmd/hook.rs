@@ -144,17 +144,58 @@ fn run_pre_push(remote: &str) -> ExitCode {
 }
 
 fn run_pre_commit() -> ExitCode {
-    let verdict = match Env::from_process() {
-        Ok(env) => match oah_core::wiki::pre_commit::check(&env) {
-            Ok(verdict) => verdict,
-            Err(error) => {
-                emit(io::stderr(), format_args!("{error}\n"));
-                return ExitCode::from(error.exit_code());
-            }
-        },
+    let env = match Env::from_process() {
+        Ok(env) => env,
         Err(error) => {
             emit(io::stderr(), format_args!("{error}\n"));
             return ExitCode::from(super::ENVIRONMENT);
+        }
+    };
+
+    // Supervisor deterministic pre-commit staged-scope guard (§6.3):
+    // only active when the current worktree holds an active non-stale lease.
+    if let Ok(project) = oah_core::paths::locate_project(&env, env.cwd())
+        && let Ok(check) = oah_core::supervisor::evidence::check_staged_scope(&env, &project.root)
+        && !check.out_of_scope_files.is_empty()
+    {
+        let files = check.out_of_scope_files.join(", ");
+        let task_label = check.task.as_deref().unwrap_or("active-lease");
+        emit(
+            io::stderr(),
+            format_args!(
+                "{}: staged files outside active lease scope ({task_label}): {files}\n",
+                oah_core::error::codes::SUP_SCOPE_VIOLATION
+            ),
+        );
+        let sup_opts = oah_core::supervisor::ClientOptions {
+            project_root: Some(project.root.clone()),
+            ..Default::default()
+        };
+        let _ = oah_core::supervisor::record_event_if_running(
+            &env,
+            oah_core::supervisor::protocol::RecordEventParams {
+                project_id: Some(oah_core::paths::folder_id(&project.root)),
+                worker_id: None,
+                task: check.task,
+                severity: oah_core::supervisor::protocol::EventSeverity::Error,
+                kind: oah_core::supervisor::protocol::EventKind::ScopeViolation,
+                code: Some(oah_core::error::codes::SUP_SCOPE_VIOLATION.to_string()),
+                summary: format!("Pre-commit blocked out-of-scope staged files: {files}"),
+                recommended_action: Some(String::from(
+                    "Unstage out-of-scope files or expand the active lease scope with `oah renew`.",
+                )),
+                details: serde_json::json!({ "out_of_scope_files": check.out_of_scope_files }),
+            },
+            &sup_opts,
+        );
+        return ExitCode::FAILURE;
+    }
+
+    let verdict = match oah_core::wiki::pre_commit::check(&env) {
+        Ok(verdict) => verdict,
+        Err(error) => {
+            emit(io::stderr(), format_args!("{error}\n"));
+            return ExitCode::from(error.exit_code());
         }
     };
     let mut stderr = io::stderr().lock();
@@ -181,7 +222,17 @@ fn run_session_start() -> ExitCode {
         let Ok(cwd) = payload_cwd().transpose() else {
             return ExitCode::SUCCESS;
         };
-        let lines = oah_core::init::session_start(&env, cwd.as_deref().unwrap_or(env.cwd()));
+        let target_cwd = cwd.as_deref().unwrap_or(env.cwd());
+        let sup_opts = oah_core::supervisor::ClientOptions {
+            project_root: Some(target_cwd.to_path_buf()),
+            ..Default::default()
+        };
+        let _ = oah_core::supervisor::ensure_started_with(
+            &env,
+            oah_core::supervisor::StartReason::AutoCli,
+            &sup_opts,
+        );
+        let lines = oah_core::init::session_start(&env, target_cwd);
         let mut stdout = io::stdout().lock();
         for line in lines {
             emit(&mut stdout, format_args!("{line}\n"));

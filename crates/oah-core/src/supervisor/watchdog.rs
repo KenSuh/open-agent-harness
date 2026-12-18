@@ -3,6 +3,7 @@
 //! Event-driven Tokio Watchdog (zero busy-wait polling, §8).
 
 use super::SupervisorError;
+use super::config::WakeupConfig;
 use super::ipc;
 use super::process::{CapturedLine, DEFAULT_KILL_GRACE, ManagedProcess};
 use super::protocol::{
@@ -11,13 +12,34 @@ use super::protocol::{
 };
 use super::state::{StateStore, now_rfc3339, redact_secrets};
 use crate::error::codes;
+use crate::paths::Env;
 use chrono::{DateTime, Utc};
 use serde_json::json;
+use std::path::PathBuf;
 use std::pin::Pin;
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::{self, Instant, Sleep};
+
+/// Bounded timeout for optional `[supervisor.wakeup]` command hook execution (§8.3).
+const WAKEUP_HOOK_TIMEOUT: Duration = Duration::from_secs(3);
+/// Sanitized env allowlist inherited by `[supervisor.wakeup]` command hooks.
+const WAKEUP_ENV_ALLOWLIST: &[&str] = &[
+    "PATH",
+    "PATHEXT",
+    "HOME",
+    "USERPROFILE",
+    "LOCALAPPDATA",
+    "APPDATA",
+    "SystemRoot",
+    "WINDIR",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "OAH_HOME",
+];
 
 /// Optional pinned sleep timer used by the event-driven watchdog.
 type OptSleep = Option<Pin<Box<Sleep>>>;
@@ -39,6 +61,10 @@ pub enum WatchdogCommand {
     Kill {
         force: bool,
         reason: Option<String>,
+        reply: KillReplyTx,
+    },
+    Complete {
+        summary: Option<String>,
         reply: KillReplyTx,
     },
     DetachOnShutdown,
@@ -118,6 +144,9 @@ pub struct WatchdogContext {
     pub state: Arc<Mutex<StateStore>>,
     pub events_tx: broadcast::Sender<SupervisorEvent>,
     pub activity_notify: Arc<tokio::sync::Notify>,
+    pub wakeup: Option<WakeupConfig>,
+    pub wakeup_env: Option<Env>,
+    pub wakeup_cwd: Option<PathBuf>,
 }
 
 impl WatchdogContext {
@@ -152,6 +181,7 @@ impl WatchdogContext {
         };
         let _ = self.events_tx.send(event.clone());
         self.activity_notify.notify_one();
+        self.maybe_fire_wakeup(&event);
         event
     }
 
@@ -194,10 +224,113 @@ impl WatchdogContext {
         let Some((event, worker_summary)) = committed else {
             return Ok(None);
         };
-        let _ = self.events_tx.send(event);
+        let _ = self.events_tx.send(event.clone());
         self.activity_notify.notify_one();
+        self.maybe_fire_wakeup(&event);
         Ok(Some(worker_summary))
     }
+
+    fn maybe_fire_wakeup(&self, event: &SupervisorEvent) {
+        let Some(ref wakeup) = self.wakeup else {
+            return;
+        };
+        if !wakeup.enabled || wakeup.command.is_empty() {
+            return;
+        }
+        let min_sev = EventSeverity::parse(&wakeup.min_severity).unwrap_or(EventSeverity::Error);
+        if event.severity < min_sev {
+            return;
+        }
+        let command = wakeup.command.clone();
+        let event_clone = event.clone();
+        let env_clone = self.wakeup_env.clone();
+        let cwd_clone = self.wakeup_cwd.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let _ = run_wakeup_command(
+                    &command,
+                    &event_clone,
+                    env_clone.as_ref(),
+                    cwd_clone.as_deref(),
+                )
+                .await;
+            });
+        }
+    }
+}
+
+/// Executes an optional `[supervisor.wakeup]` command hook without a shell, with sanitized env
+/// and a strict 3-second timeout (§8.3).
+pub async fn run_wakeup_command(
+    command: &[String],
+    event: &SupervisorEvent,
+    env: Option<&Env>,
+    cwd: Option<&std::path::Path>,
+) -> std::io::Result<()> {
+    let Some((program, args)) = command.split_first() else {
+        return Ok(());
+    };
+    if program.trim().is_empty() || program.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Ok(());
+    }
+    if args.iter().any(|a| a.contains('\0')) {
+        return Ok(());
+    }
+
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .env_clear();
+
+    if let Some(env) = env {
+        for name in WAKEUP_ENV_ALLOWLIST {
+            if let Some(val) = env.var(name) {
+                cmd.env(name, val);
+            }
+        }
+    } else {
+        for name in WAKEUP_ENV_ALLOWLIST {
+            if let Some(val) = std::env::var_os(name) {
+                cmd.env(name, val);
+            }
+        }
+    }
+    if let Some(dir) = cwd.filter(|d| d.is_dir()) {
+        cmd.current_dir(dir);
+    }
+
+    cmd.env("OAH_WAKEUP_SEQ", event.seq.to_string());
+    cmd.env("OAH_WAKEUP_SEVERITY", event.severity.as_str());
+    cmd.env(
+        "OAH_WAKEUP_KIND",
+        serde_json::to_string(&event.kind)
+            .unwrap_or_default()
+            .trim_matches('"'),
+    );
+    if let Some(ref code) = event.code {
+        cmd.env("OAH_WAKEUP_CODE", code);
+    }
+    if let Some(ref worker_id) = event.worker_id {
+        cmd.env("OAH_WAKEUP_WORKER_ID", worker_id);
+    }
+    if let Some(ref task) = event.task {
+        cmd.env("OAH_WAKEUP_TASK", task);
+    }
+    cmd.env("OAH_WAKEUP_SUMMARY", &event.summary);
+    if let Ok(payload) = serde_json::to_string(event) {
+        cmd.env("OAH_WAKEUP_EVENT_JSON", payload);
+    }
+
+    let mut child = cmd.spawn()?;
+    if time::timeout(WAKEUP_HOOK_TIMEOUT, child.wait())
+        .await
+        .is_err()
+    {
+        let _ = child.kill().await;
+    }
+    Ok(())
 }
 
 /// Event-driven watchdog loop for an OAH-managed worker process tree.
@@ -468,6 +601,43 @@ pub async fn run_managed_worker_watchdog(
                                     &mut lease_warn_sleep,
                                     &mut lease_expiry_sleep,
                                 );
+                                let _ = reply.send(Err(err));
+                                continue;
+                            }
+                        }
+                    }
+                    Some(WatchdogCommand::Complete { summary, reply }) => {
+                        let summary_text = summary.unwrap_or_else(|| {
+                            format!("Worker {worker_id} ({engine}) completed.")
+                        });
+                        match ctx.finish_worker_and_emit(
+                            project_id.clone(),
+                            &worker_id,
+                            Some(task.clone()),
+                            WorkerState::Succeeded,
+                            now_rfc3339(),
+                            Some(0),
+                            EventSeverity::Info,
+                            EventKind::WorkerExited,
+                            None,
+                            summary_text,
+                            None,
+                            json!({ "pid": pid, "origin": "managed", "state": WorkerState::Succeeded }),
+                        ) {
+                            Ok(Some(ws)) => {
+                                on_finish(&worker_id);
+                                let _ = reply.send(Ok(ws));
+                                return;
+                            }
+                            Ok(None) => {
+                                on_finish(&worker_id);
+                                let _ = reply.send(Err(SupervisorError::new(
+                                    codes::SUP_WORKER_NOT_FOUND,
+                                    format!("worker {worker_id} missing from state store"),
+                                )));
+                                return;
+                            }
+                            Err(err) => {
                                 let _ = reply.send(Err(err));
                                 continue;
                             }
@@ -865,6 +1035,43 @@ pub async fn run_external_worker_watchdog(
                             Err(err) => {
                                 // Flush failed: in-memory state was rolled back to non-terminal
                                 // and the watchdog entry stays registered so retry fails honestly.
+                                let _ = reply.send(Err(err));
+                                continue;
+                            }
+                        }
+                    }
+                    Some(WatchdogCommand::Complete { summary, reply }) => {
+                        let summary_text = summary.unwrap_or_else(|| {
+                            format!("External worker {worker_id} ({engine}) completed cleanly.")
+                        });
+                        match ctx.finish_worker_and_emit(
+                            project_id.clone(),
+                            &worker_id,
+                            Some(task.clone()),
+                            WorkerState::Succeeded,
+                            now_rfc3339(),
+                            Some(0),
+                            EventSeverity::Info,
+                            EventKind::WorkerExited,
+                            None,
+                            summary_text,
+                            None,
+                            json!({ "pid": pid, "origin": "external", "state": WorkerState::Succeeded }),
+                        ) {
+                            Ok(Some(ws)) => {
+                                on_finish(&worker_id);
+                                let _ = reply.send(Ok(ws));
+                                return;
+                            }
+                            Ok(None) => {
+                                on_finish(&worker_id);
+                                let _ = reply.send(Err(SupervisorError::new(
+                                    codes::SUP_WORKER_NOT_FOUND,
+                                    format!("worker {worker_id} missing from state store"),
+                                )));
+                                return;
+                            }
+                            Err(err) => {
                                 let _ = reply.send(Err(err));
                                 continue;
                             }

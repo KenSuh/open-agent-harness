@@ -83,7 +83,7 @@ pub fn command() -> Command {
 }
 
 pub fn normalize_args(args: &mut Vec<OsString>) {
-    normalize_value_args(args, "start", &OPTIONS, &["--json"]);
+    normalize_value_args(args, "start", &OPTIONS, &["--json", "--no-supervisor"]);
 }
 
 fn parse_draft_revision(raw: &str) -> Result<i64, &'static str> {
@@ -105,7 +105,7 @@ fn parse_draft_revision(raw: &str) -> Result<i64, &'static str> {
         }))
 }
 
-pub fn run(matches: &ArgMatches) -> ExitCode {
+pub fn run(matches: &ArgMatches, no_supervisor: bool) -> ExitCode {
     let env = match Env::from_process() {
         Ok(env) => env,
         Err(error) => {
@@ -113,6 +113,7 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
             return ExitCode::from(super::ENVIRONMENT);
         }
     };
+    let no_sup = no_supervisor || matches.get_flag("no_supervisor");
     let value = |key| matches.get_one::<String>(key).map(String::as_str);
     let paths = |key| {
         matches
@@ -137,6 +138,17 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
     };
     match start_lease(&env, request) {
         Ok(result) => {
+            if !no_sup {
+                let opts = oah_core::supervisor::ClientOptions {
+                    no_supervisor: false,
+                    ..Default::default()
+                };
+                let _ = oah_core::supervisor::ensure_started_with(
+                    &env,
+                    oah_core::supervisor::StartReason::AutoCli,
+                    &opts,
+                );
+            }
             for warning in result.warnings {
                 diagnostic(&format!("warning {warning}"));
             }

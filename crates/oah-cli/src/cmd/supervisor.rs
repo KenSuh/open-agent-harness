@@ -59,6 +59,83 @@ pub fn command() -> Command {
             Command::new("status").about("Show Supervisor daemon health and active workers"),
         )
         .subcommand(
+            Command::new("spawn")
+                .about("Spawn a governed background worker with automatic rule/skill/effort injection")
+                .arg(
+                    Arg::new("task")
+                        .long("task")
+                        .required(true)
+                        .value_name("TASK_ID")
+                        .help("Lease task identifier"),
+                )
+                .arg(
+                    Arg::new("engine")
+                        .long("engine")
+                        .value_name("ENGINE")
+                        .help("Target engine (claude, codex, antigravity/agy, gemini, opencode, copilot, cursor, grok, custom:<name>, or auto)"),
+                )
+                .arg(
+                    Arg::new("brief")
+                        .long("brief")
+                        .required(true)
+                        .value_name("TEXT|@FILE")
+                        .help("Self-contained worker assignment text (or @path to read from file)"),
+                )
+                .arg(
+                    Arg::new("role")
+                        .long("role")
+                        .default_value("implementation")
+                        .value_name("ROLE")
+                        .help("Worker role (implementation|review|correction|research|custom)"),
+                )
+                .arg(
+                    Arg::new("effort")
+                        .long("effort")
+                        .value_name("LEVEL")
+                        .help("Requested reasoning effort (clamped to <= high)"),
+                )
+                .arg(
+                    Arg::new("model")
+                        .long("model")
+                        .value_name("MODEL")
+                        .help("Optional model identifier"),
+                )
+                .arg(
+                    Arg::new("scope")
+                        .long("scope")
+                        .action(ArgAction::Append)
+                        .value_name("PATH")
+                        .help("Path scope bound to the worker"),
+                )
+                .arg(
+                    Arg::new("skills")
+                        .long("skills")
+                        .action(ArgAction::Append)
+                        .value_name("SKILL_ID")
+                        .help("Explicit skill ID to include in the injection bundle"),
+                )
+                .arg(
+                    Arg::new("timeout")
+                        .long("timeout")
+                        .value_name("SECS")
+                        .value_parser(value_parser!(u64))
+                        .help("Hard worker timeout in seconds (max 14400)"),
+                )
+                .arg(
+                    Arg::new("stall_timeout")
+                        .long("stall-timeout")
+                        .value_name("SECS")
+                        .value_parser(value_parser!(u64))
+                        .help("Watchdog stall silence threshold in seconds"),
+                )
+                .arg(
+                    Arg::new("no_lease")
+                        .long("no-lease")
+                        .action(ArgAction::SetTrue)
+                        .help("Allow spawning without an active lease"),
+                ),
+        )
+        .subcommand(
             Command::new("events")
                 .about("Read or wait for Watchdog and lifecycle events")
                 .arg(
@@ -328,6 +405,92 @@ pub fn run(matches: &ArgMatches, no_supervisor: bool) -> ExitCode {
                         println!("Supervisor is stopped ({}).", source.description());
                     } else {
                         println!("Supervisor is stopped.");
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(error) => super::refuse(&env, &error.into(), json_output),
+            }
+        }
+        "spawn" => {
+            let project_root = options
+                .project_root
+                .clone()
+                .unwrap_or_else(|| env.cwd().to_path_buf());
+            let task = args
+                .get_one::<String>("task")
+                .expect("required task")
+                .clone();
+            let raw_brief = args
+                .get_one::<String>("brief")
+                .expect("required brief")
+                .as_str();
+            let brief = if let Some(path) = raw_brief.strip_prefix('@') {
+                match std::fs::read_to_string(path) {
+                    Ok(content) => content,
+                    Err(err) => {
+                        let sup_err = supervisor::SupervisorError::io(err);
+                        return super::refuse(&env, &sup_err.into(), json_output);
+                    }
+                }
+            } else {
+                raw_brief.to_string()
+            };
+            let role = args
+                .get_one::<String>("role")
+                .cloned()
+                .unwrap_or_else(|| String::from("implementation"));
+            let scope: Vec<String> = args
+                .get_many::<String>("scope")
+                .into_iter()
+                .flatten()
+                .cloned()
+                .collect();
+            let skills: Vec<String> = args
+                .get_many::<String>("skills")
+                .into_iter()
+                .flatten()
+                .cloned()
+                .collect();
+            match supervisor::checkin::spawn_governed_worker(
+                &env,
+                &project_root,
+                args.get_one::<String>("engine").map(String::as_str),
+                task,
+                brief,
+                role,
+                args.get_one::<String>("effort").cloned(),
+                args.get_one::<String>("model").cloned(),
+                None,
+                scope,
+                skills,
+                args.get_one::<u64>("timeout")
+                    .copied()
+                    .map(|v| v.min(14_400)),
+                None,
+                args.get_one::<u64>("stall_timeout").copied(),
+                None,
+                !args.get_flag("no_lease"),
+                &options,
+            ) {
+                Ok(outcome) => {
+                    if json_output {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&outcome).unwrap_or_default()
+                        );
+                    } else {
+                        println!(
+                            "Spawned worker {} (engine={}, task={}, pid={}, effort={}, bundle={}).",
+                            outcome.worker.worker_id,
+                            outcome.worker.engine,
+                            outcome.worker.task,
+                            outcome
+                                .worker
+                                .pid
+                                .map_or_else(|| String::from("-"), |p| p.to_string()),
+                            outcome.worker.effort,
+                            outcome.bundle.bundle_digest
+                        );
                     }
                     ExitCode::SUCCESS
                 }

@@ -54,6 +54,8 @@ pub enum RequestOp {
     Kill(KillParams),
     Stop(StopParams),
     AckAlert(AckAlertParams),
+    RecordEvent(RecordEventParams),
+    CompleteWorker(CompleteWorkerParams),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,6 +220,39 @@ pub struct AckAlertParams {
     pub seq: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordEventParams {
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub worker_id: Option<String>,
+    #[serde(default)]
+    pub task: Option<String>,
+    pub severity: EventSeverity,
+    pub kind: EventKind,
+    #[serde(default)]
+    pub code: Option<String>,
+    pub summary: String,
+    #[serde(default)]
+    pub recommended_action: Option<String>,
+    #[serde(default)]
+    pub details: JsonValue,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompleteWorkerParams {
+    #[serde(default)]
+    pub worker_id: Option<String>,
+    #[serde(default)]
+    pub task: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+}
+
 fn default_engine() -> String {
     String::from("custom")
 }
@@ -291,6 +326,8 @@ pub enum ResponsePayload {
         seq: u64,
         acked: bool,
     },
+    EventRecorded(SupervisorEvent),
+    Completed(WorkerSummary),
     Error(IpcError),
 }
 

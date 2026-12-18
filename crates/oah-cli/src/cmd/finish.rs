@@ -173,7 +173,7 @@ fn parse<'a>(args: &[&'a str]) -> Result<Option<FinishCommand<'a>>, String> {
     }))
 }
 
-pub fn run(args: &[OsString]) -> ExitCode {
+pub fn run(args: &[OsString], no_supervisor_global: bool) -> ExitCode {
     let args = args
         .iter()
         .map(|arg| arg.to_str())
@@ -181,7 +181,20 @@ pub fn run(args: &[OsString]) -> ExitCode {
     let Some(args) = args else {
         return diagnostic(&usage_error("arguments must be valid UTF-8"), super::USAGE);
     };
-    let options = match parse(&args) {
+    let mut no_supervisor = no_supervisor_global;
+    let mut filtered = Vec::with_capacity(args.len());
+    let mut past_sep = false;
+    for arg in args {
+        if arg == "--" {
+            past_sep = true;
+            filtered.push(arg);
+        } else if !past_sep && arg == "--no-supervisor" {
+            no_supervisor = true;
+        } else {
+            filtered.push(arg);
+        }
+    }
+    let options = match parse(&filtered) {
         Ok(Some(options)) => options,
         Ok(None) => {
             print!("{}", help().replace('\n', EOL));
@@ -203,6 +216,34 @@ pub fn run(args: &[OsString]) -> ExitCode {
     };
     let lease = result.lease;
     let gates = result.gates;
+
+    // Best-effort Supervisor auto-start (unless opted out) and mark bound worker completed (§3.2, §6.3).
+    if !no_supervisor {
+        let sup_opts = oah_core::supervisor::ClientOptions {
+            project_root: Some(result.root.clone()),
+            no_supervisor: false,
+            ..Default::default()
+        };
+        let _ = oah_core::supervisor::ensure_started_with(
+            &env,
+            oah_core::supervisor::StartReason::AutoCli,
+            &sup_opts,
+        );
+        let project_id = Some(oah_core::paths::folder_id(&result.root));
+        let _ = oah_core::supervisor::complete_worker_if_running(
+            &env,
+            oah_core::supervisor::protocol::CompleteWorkerParams {
+                worker_id: None,
+                task: Some(lease.task.clone()),
+                project_id,
+                summary: Some(format!(
+                    "Lease '{}' finished cleanly by '{}'.",
+                    lease.task, lease.agent
+                )),
+            },
+            &sup_opts,
+        );
+    }
     let mut extra = String::new();
     if !lease.out_of_scope.is_empty() {
         extra.push_str(&format!(" out_of_scope={}", lease.out_of_scope.join(",")));
