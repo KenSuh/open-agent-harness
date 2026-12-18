@@ -227,7 +227,7 @@ pub(crate) fn resolve_verified_cursor_agent(probe: &dyn Probe) -> Option<Resolve
 
 fn strip_leading_bullet(line: &str) -> &str {
     line.trim()
-        .trim_start_matches(['✓', '✔', '✕', '✖', '✗', '•', '-', '*', ' '])
+        .trim_start_matches(['✓', '✔', '•', '-', '*', ' '])
         .trim()
 }
 
@@ -403,13 +403,17 @@ fn value_is_explicit_negative(raw_value: &str) -> bool {
 
 fn is_affirmative_identity(raw: &str) -> bool {
     let v = unquote_trimmed(raw).trim_end_matches(['.', '!']).trim();
-    if v.is_empty() || v.contains('?') || value_is_explicit_negative(v) || is_uncertain_token(v) {
+    if v.is_empty()
+        || v.contains('?')
+        || v.contains('(')
+        || v.contains(')')
+        || v.contains(char::is_whitespace)
+        || value_is_explicit_negative(v)
+        || is_uncertain_token(v)
+    {
         return false;
     }
-    let first = v.split_ascii_whitespace().next().unwrap_or("");
-    !is_uncertain_token(first)
-        && first.bytes().any(|b| b.is_ascii_alphanumeric())
-        && !value_is_explicit_negative(first)
+    v.bytes().any(|b| b.is_ascii_alphanumeric())
 }
 
 /// Parses the value part of an auth field (`Authenticated: <value>`, `Logged in: <value>`, etc.).
@@ -430,38 +434,12 @@ fn parse_auth_field_value(raw_value: &str) -> Option<bool> {
     if matches!(v, "true" | "true." | "true!" | "yes" | "yes." | "yes!") {
         return Some(true);
     }
-    if let Some(rest) = v.strip_prefix("true ").or_else(|| v.strip_prefix("yes ")) {
-        let rest = rest.trim();
-        if let Some(inner) = rest.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
-            let inner = inner.trim();
-            if !inner.is_empty() && !is_uncertain_token(inner) {
-                return Some(true);
-            }
-            return None;
-        }
-        if let Some(identity) = rest.strip_prefix("as ")
-            && is_affirmative_identity(identity)
-        {
-            return Some(true);
-        }
-        return None;
-    }
     if let Some(identity) = v.strip_prefix("as ") {
         return is_affirmative_identity(identity).then_some(true);
     }
-    let mut parts = v.splitn(2, char::is_whitespace);
-    let first = parts.next().unwrap_or("").trim_end_matches(['.', '!']);
-    let rest = parts.next().map(str::trim).unwrap_or("");
+    let first = v.trim_end_matches(['.', '!']);
     if is_email_token(first) {
-        if rest.is_empty() {
-            return Some(true);
-        }
-        if let Some(inner) = rest.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
-            let inner = inner.trim();
-            if !inner.is_empty() && !is_uncertain_token(inner) {
-                return Some(true);
-            }
-        }
+        return Some(true);
     }
     None
 }
@@ -478,6 +456,8 @@ fn line_has_standalone_negative_phrase(body: &str) -> bool {
         "signed out",
         "login required",
         "authentication required",
+        "token expired",
+        "session expired",
         "please log in",
         "please sign in",
         "run cursor-agent login",
@@ -532,9 +512,6 @@ fn classify_affirmative_phrase_line(body: &str) -> Option<bool> {
             let inner = inner.trim();
             if value_is_explicit_negative(inner) {
                 return Some(false);
-            }
-            if !inner.is_empty() && !inner.contains('?') && !is_uncertain_token(inner) {
-                return Some(true);
             }
             return None;
         }
@@ -805,13 +782,11 @@ mod tests {
             "Logged in: true\n",
             "Signed in: yes\n",
             "Status: Authenticated: true\n",
-            "Authenticated: yes (user@example.com)\n",
             "Logged in: user@example.com\n",
             "Logged in: no-reply@example.com\n",
             "Logged in: as user@example.com\n",
             "Logged in as user@example.com\n",
             "✓ Authenticated as synthetic@example.test\n",
-            "Authenticated (user@example.com)\n",
             "Status: Authenticated\n",
         ] {
             assert_eq!(
@@ -823,6 +798,47 @@ mod tests {
                 parse_status_output(Some(1), positive, ""),
                 None,
                 "non-zero exit must never return SignedIn for {positive:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn closed_affirmative_grammar_rejects_failure_glyphs_and_qualifiers_l2_c6() {
+        let non_positive = [
+            "✗ Authenticated\n",
+            "✕ Signed in\n",
+            "✖ Logged in as user@example.com\n",
+            "✗ Authenticated: true\n",
+            "Authenticated: true (invalid token)\n",
+            "Authenticated: yes (revoked)\n",
+            "Authenticated (invalid)\n",
+            "Logged in (failed)\n",
+            "Logged in as user@example.com (session invalid)\n",
+            "Logged in as user@example.com (not verified)\n",
+            "Authenticated: true\nError: token expired\n",
+        ];
+        for case in non_positive {
+            assert_ne!(
+                parse_status_output(Some(0), case, ""),
+                Some(true),
+                "failure glyph or qualifier must never return SignedIn: {case:?}"
+            );
+        }
+
+        let positive = [
+            "Authenticated\n",
+            "Signed in\n",
+            "Logged in\n",
+            "Authenticated: true\n",
+            "Authenticated: yes\n",
+            "Logged in as user@example.com\n",
+            "✓ Authenticated\n",
+        ];
+        for case in positive {
+            assert_eq!(
+                parse_status_output(Some(0), case, ""),
+                Some(true),
+                "closed affirmative form must return SignedIn: {case:?}"
             );
         }
     }
