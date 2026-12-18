@@ -20,7 +20,7 @@ NATIVE_SCRATCH = REPO / "crates" / "oah-core" / "src" / "fsx" / "scratch.rs"
 PAGES = ("concepts", "troubleshooting", "upgrade", "keys", "how-it-works", "commands")
 EXAMPLE = REPO / "examples" / "hello-oah"
 CODE = re.compile(r"\bOAH_[A-Z0-9]+(?:_[A-Z0-9]+)*\b")
-INSTALLER_FILENAME = re.compile(r"\bOAH_[0-9]+\.[0-9]+\.[0-9]+_(?:aarch64\.dmg|x64-setup\.exe)\b")
+INSTALLER_FILENAME = re.compile(r"\bOAH_[0-9]+\.[0-9]+\.[0-9]+_(?:aarch64\.dmg|x64-setup\.exe|amd64\.AppImage)\b")
 # Environment variables and code prefixes that docs may name; they are not diagnostics.
 NOT_DIAGNOSTICS = {"OAH_STATE_DIR", "OAH_WORKER", "OAH_RUN_ID", "OAH_TASK", "OAH_UNLAZY_DIR", "OAH_NODE"}
 STALE_EFFORT_CLAIM = re.compile(
@@ -449,11 +449,12 @@ class ReadmeLanguageTest(unittest.TestCase):
         expected = [
             (f"{downloads}/OAH_{__version__}_aarch64.dmg", "macos"),
             (f"{downloads}/OAH_{__version__}_x64-setup.exe", "windows"),
+            (f"{downloads}/OAH_{__version__}_amd64.AppImage", "linux"),
         ]
         for name in READMES:
             with self.subTest(page=name):
                 links = re.findall(
-                    r'<a\s+href="([^"]+)">\s*<img\s+src="docs/assets/badge-download-(macos|windows)\.png"',
+                    r'<a\s+href="([^"]+)">\s*<img\s+src="docs/assets/badge-download-(macos|windows|linux)\.png"',
                     read(REPO / name),
                 )
                 self.assertCountEqual(links, expected)
