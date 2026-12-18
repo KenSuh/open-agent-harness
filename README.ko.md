@@ -26,7 +26,7 @@
   <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.1/OAH_1.9.1_amd64.AppImage"><img src="docs/assets/badge-download-linux.png" width="208" alt="Linux x86_64 AppImage용 OAH 다운로드"></a>
 </p>
 
-[빠른 설치](#데스크톱-앱) · [원샷 설정 프롬프트](#데스크톱-앱-경로-팀-구성하기) · [자동 Supervisor](#자동-supervisor-동작-원리) · [토큰 80% 절감](#oah가-토큰과-시간을-최대-80-줄이는-방법) · [작업 흐름](#어떻게-동작하는가) · [문서](#문서) · [릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.1) · [SHA256SUMS](https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.1/SHA256SUMS)
+[빠른 설치](#데스크톱-앱) · [원샷 설정 프롬프트](#데스크톱-앱-경로-팀-구성하기) · [자동 Supervisor](#자동-supervisor-동작-원리) · [토큰 80% 절감](#oah가-토큰과-시간을-최대-80-줄이는-방법) · [작업 흐름](#어떻게-동작하는가) · [문서](#문서) · [릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.1) · [SHA256SUMS](https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.1/SHA256SUMS) · [♡ GitHub Sponsors 후원](https://github.com/sponsors/KenSuh)
 
 ---
 

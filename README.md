@@ -26,7 +26,7 @@
   <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.1/OAH_1.9.1_amd64.AppImage"><img src="docs/assets/badge-download-linux.png" width="208" alt="Download OAH for Linux x86_64 AppImage"></a>
 </p>
 
-[Quick Install](#desktop-app) · [1-Shot Setup Prompt](#desktop-app-path-set-up-your-team) · [Auto-Supervisor](#how-auto-supervisor-works) · [Save 80% Tokens](#how-oah-saves-up-to-80-tokens--time) · [Workflow Swimlane](#how-it-works) · [Docs](#documentation) · [Release Notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.1) · [SHA256SUMS](https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.1/SHA256SUMS)
+[Quick Install](#desktop-app) · [1-Shot Setup Prompt](#desktop-app-path-set-up-your-team) · [Auto-Supervisor](#how-auto-supervisor-works) · [Save 80% Tokens](#how-oah-saves-up-to-80-tokens--time) · [Workflow Swimlane](#how-it-works) · [Docs](#documentation) · [Release Notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.1) · [SHA256SUMS](https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.1/SHA256SUMS) · [♡ Sponsor](https://github.com/sponsors/KenSuh)
 
 ---
 
