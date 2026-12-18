@@ -4,7 +4,8 @@ import type { ActivityReader } from "./activity-reader";
 import { AGENT_LABELS, isAgentId } from "./agentIdentity";
 import type { ErrorDto } from "./contract";
 import { CoreText, rich, useT, type MessageId } from "./i18n";
-import { ActivityRefreshing, summary, useActivitySnapshot } from "./project-activity";
+import { useActivityText } from "./i18n/activity";
+import { ActivityRefreshing, attentionOf, summary, useActivitySnapshot } from "./project-activity";
 import {
   isAlertSeverity,
   isWorkerActive,
@@ -123,6 +124,7 @@ function SupervisorActivitySummary({
   readonly onOpen?: (target: SupervisorTarget) => void;
 }) {
   const t = useT();
+  const at = useActivityText();
   const [activity, again] = useActivitySnapshot(activityReader);
   const lastTick = useRef(refreshTick);
   useEffect(() => {
@@ -136,6 +138,7 @@ function SupervisorActivitySummary({
   const active = snapshot?.sessions.filter((session) => session.state === "active").length ?? 0;
   const expired = snapshot?.sessions.filter((session) => session.state === "expired").length ?? 0;
   const counts = snapshot ? summary(snapshot.gates) : null;
+  const attention = counts ? attentionOf(counts) : 0;
 
   const leaseText =
     activity.phase === "loading"
@@ -151,7 +154,13 @@ function SupervisorActivitySummary({
         ? t("No gate ledger can be read for this project.")
         : snapshot!.gates.length === 0
           ? t("No evidence gate is recorded in this project yet.")
-          : t("{passed} passed, {failed} failed, {running} running, {pending} not run, {landing} at landing.", counts);
+          : [
+              t("{passed} passed, {failed} failed, {running} running, {pending} not run, {landing} at landing.", counts),
+              attention > 0 ? at("{count} need attention.", { count: attention }) : "",
+              counts.abandoned > 0 ? at("{count} abandoned, not counted as passed.", { count: counts.abandoned }) : "",
+            ]
+              .filter(Boolean)
+              .join(" ");
 
   return (
     <section className="sup-section" aria-labelledby="sup-activity-title" data-supervisor-activity="">
@@ -442,18 +451,37 @@ export function SupervisorView({ transport, projectId = null, activityReader, on
   const workers = status?.workers ?? [];
   const unackedCount = useMemo(() => alerts.filter((a) => !a.acked).length, [alerts]);
   const daemonState: SupervisorDaemonState = status?.state ?? "stopped";
-  const mcpCmd = { command: <code translate="no">oah mcp serve</code> };
+  const autoStart = status?.auto_start ?? null;
+  const mcpParts = {
+    command: <code translate="no">oah mcp serve</code>,
+    setting: <code translate="no">[supervisor] auto_start = true</code>,
+    file: <code translate="no">settings.toml</code>,
+  };
+  const ledeMessage: MessageId =
+    daemonState === "disabled"
+      ? "Live orchestration hub. Supervisor is disabled in this environment, so {command} will not start the daemon."
+      : autoStart === false
+        ? "Live orchestration hub. Auto-start is off, so the Supervisor daemon runs only when started manually to coordinate active workers, leases, and evidence gates over {command}."
+        : autoStart === true
+          ? "Live auto-orchestration hub. The built-in auto-start daemon coordinates active workers, leases, and evidence gates over {command}."
+          : "Live orchestration hub. Coordinates active workers, leases, and evidence gates over {command}.";
   const mcpMessage: MessageId =
     daemonState === "running"
       ? "Agents connect through {command}; the built-in Supervisor daemon is running and ready to coordinate workers."
       : daemonState === "disabled"
         ? "Supervisor is disabled in this environment; {command} will not auto-start the daemon."
-        : "Built-in auto-start launches the Supervisor daemon automatically when an agent connects via {command}, or you can start it here.";
+        : status === null
+          ? loading
+            ? "Checking Supervisor status for {command}…"
+            : "Could not read Supervisor status for {command}. Refresh to try again."
+          : autoStart === false
+            ? "Auto-start is off, so {command} will not launch the daemon automatically. Start it here, or set {setting} in {file} to re-enable auto-start."
+            : "Built-in auto-start launches the Supervisor daemon automatically when an agent connects via {command}, or you can start it here.";
 
   return (
     <div className="sup" data-supervisor-state={daemonState}>
       <p className="sup-lede" data-supervisor-lede="">
-        {rich(t("Live auto-orchestration hub. The built-in auto-start daemon coordinates active workers, leases, and evidence gates over {command}."), mcpCmd)}
+        {rich(t(ledeMessage), mcpParts)}
       </p>
 
       <section className="sup-head" aria-label={t("Supervisor daemon status")}>
@@ -529,7 +557,7 @@ export function SupervisorView({ transport, projectId = null, activityReader, on
           <strong>{t("MCP connection")}</strong>
           <code translate="no">oah mcp serve</code>
         </div>
-        <p className="muted">{rich(t(mcpMessage), mcpCmd)}</p>
+        <p className="muted">{rich(t(mcpMessage), mcpParts)}</p>
       </section>
 
       {status?.state === "disabled" ? (

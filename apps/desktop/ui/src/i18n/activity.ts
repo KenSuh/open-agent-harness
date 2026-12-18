@@ -54,8 +54,8 @@ export const activityKo = {
   "Recorded reason": "기록된 이유",
   "The ledger records no reason for this skip.": "원장에 건너뛴 이유가 없습니다.",
   "To run it": "실행하려면",
-  "Agents connected via Supervisor and OAH MCP record gate checks automatically. To run this gate manually from a terminal, use:":
-    "슈퍼바이저와 OAH MCP로 연결된 에이전트가 게이트 확인을 자동으로 기록합니다. 터미널에서 직접 실행하려면 아래 명령을 사용하세요:",
+  "Connected agents record gate checks through OAH when they verify work. To run this gate from a terminal, use the command below.":
+    "연결된 에이전트는 작업을 검증할 때 OAH로 게이트 결과를 기록합니다. 터미널에서 직접 실행하려면 아래 명령을 사용하세요.",
   "Use the task folder that holds this ledger as {task}.": "{task} 자리에는 이 원장이 든 작업 폴더 이름을 넣습니다.",
   "The ledger records that a check is running now. No output is recorded yet; the result appears here once the ledger records it.":
     "원장에 지금 확인 명령이 돌고 있다고 적혀 있습니다. 기록된 출력은 아직 없고, 원장에 결과가 적히면 여기에 나옵니다.",

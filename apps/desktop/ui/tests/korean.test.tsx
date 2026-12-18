@@ -170,6 +170,27 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     await press("#settings-tab-jev");
     expect(leftInEnglish(document.querySelector(".jev-auto-settings")), "automatic Jev").toEqual([]);
     await unmount();
+    const errAndManual = createSyntheticTransport({ opened: true, language: "ko" });
+    errAndManual.override.appInfo = async () => {
+      throw { code: "OAH_APP_INFO_FAILED", message: "Could not read app info.", hint: null };
+    };
+    errAndManual.override.supervisorStatus = async () => ({
+      state: "stopped",
+      disabled_code: null,
+      disabled_reason: null,
+      auto_start: false,
+      idle_shutdown_secs: 1800,
+      daemon: null,
+      workers: [],
+      recent_alerts: [],
+    });
+    await mount(<App transport={errAndManual} initialPage="next" />);
+    await flush();
+    expect(leftInEnglish(content()), "next step app_info error").toEqual([]);
+    await page("supervisor");
+    await flush();
+    expect(leftInEnglish(content()), "supervisor auto_start off").toEqual([]);
+    await unmount();
     for (const activity of ["empty", "unavailable"] as const) {
       await korean({ opened: true, activity });
       await page("working");

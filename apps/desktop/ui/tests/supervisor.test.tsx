@@ -403,6 +403,98 @@ describe("SupervisorView", () => {
     expect(opened).toEqual(["working", "verification"]);
   });
 
+  it("branches lede and MCP guidance accurately when stopped with auto_start=false in EN and KO", async () => {
+    const stoppedNoAuto: SupervisorStatusDto = {
+      state: "stopped",
+      disabled_code: null,
+      disabled_reason: null,
+      auto_start: false,
+      idle_shutdown_secs: 1800,
+      daemon: null,
+      workers: [],
+      recent_alerts: [],
+    };
+    const mock = createMockSupervisor(stoppedNoAuto);
+    const host = await mount(<SupervisorView transport={mock.transport} />);
+    await flush();
+
+    expect(host.querySelector("[data-supervisor-pill]")?.getAttribute("data-supervisor-pill")).toBe("stopped");
+    expect(host.querySelector("[data-supervisor-autostart]")?.getAttribute("data-supervisor-autostart")).toBe("off");
+    expect(host.querySelector("[data-supervisor-autostart]")?.textContent).toBe("Auto-start off");
+    const lede = host.querySelector("[data-supervisor-lede]")?.textContent ?? "";
+    expect(lede).toContain("Auto-start is off");
+    expect(lede).toContain("started manually");
+    expect(lede).not.toContain("built-in auto-start daemon");
+    const mcp = host.querySelector("[data-supervisor-mcp]")?.textContent ?? "";
+    expect(mcp).toContain("Auto-start is off");
+    expect(mcp).toContain("will not launch the daemon automatically");
+    expect(mcp).toContain("[supervisor] auto_start = true");
+    expect(mcp).toContain("settings.toml");
+    expect(mcp).not.toContain("launches the Supervisor daemon automatically");
+    await unmount();
+
+    const koHost = await mount(
+      <I18nProvider locale="ko">
+        <SupervisorView transport={mock.transport} />
+      </I18nProvider>,
+    );
+    await flush();
+
+    expect(koHost.querySelector("[data-supervisor-autostart]")?.textContent).toBe("자동 시작 꺼짐");
+    const koLede = koHost.querySelector("[data-supervisor-lede]")?.textContent ?? "";
+    expect(koLede).toContain("자동 시작이 꺼져 있어");
+    expect(koLede).not.toContain("내장 자동 시작 데몬");
+    const koMcp = koHost.querySelector("[data-supervisor-mcp]")?.textContent ?? "";
+    expect(koMcp).toContain("자동 시작이 꺼져 있어");
+    expect(koMcp).toContain("자동으로 실행하지 않습니다");
+    expect(koMcp).toContain("[supervisor] auto_start = true");
+    expect(koMcp).toContain("settings.toml");
+    expect(koMcp).not.toContain("자동으로 띄우며");
+  });
+
+  it("preserves nonzero need-attention and abandoned gate counts in SupervisorActivitySummary in EN and KO", async () => {
+    const fake = createFakeTransport({ project: sampleProject });
+    fake.override.projectActivity = async (req) => ({
+      kind: "snapshot",
+      project_id: req.project_id,
+      state: "ready",
+      reason: null,
+      truncated: false,
+      sessions: [],
+      gates: [
+        { id: "G1", title: "Typecheck", ledger: "reports/GATES.md", session_id: null, state: "passed", evidence: "ok" },
+        { id: "G2", title: "Stale check", ledger: "reports/GATES.md", session_id: null, state: "stale", evidence: "old" },
+        { id: "G3", title: "Missing ev", ledger: "reports/GATES.md", session_id: null, state: "missing-evidence", evidence: null },
+        { id: "G4", title: "Invalid row", ledger: "reports/GATES.md", session_id: null, state: "invalid", evidence: null },
+        { id: "G5", title: "Skipped", ledger: "reports/GATES.md", session_id: null, state: "abandoned", evidence: "deferred" },
+      ],
+    });
+    const reader = createActivityReader(fake, sampleProject.id);
+    const mock = createMockSupervisor(runningStatus());
+
+    const enHost = await mount(
+      <SupervisorView transport={mock.transport} projectId={sampleProject.id} activityReader={reader} />,
+    );
+    await flush();
+    const enGates = enHost.querySelector("[data-supervisor-gates]")?.textContent ?? "";
+    expect(enGates).toContain("1 passed, 0 failed, 0 running, 0 not run, 0 at landing.");
+    expect(enGates).toContain("3 need attention.");
+    expect(enGates).toContain("1 abandoned, not counted as passed.");
+    await unmount();
+
+    const koReader = createActivityReader(fake, sampleProject.id);
+    const koHost = await mount(
+      <I18nProvider locale="ko">
+        <SupervisorView transport={mock.transport} projectId={sampleProject.id} activityReader={koReader} />
+      </I18nProvider>,
+    );
+    await flush();
+    const koGates = koHost.querySelector("[data-supervisor-gates]")?.textContent ?? "";
+    expect(koGates).toContain("통과 1개, 실패 0개, 실행 중 0개, 미실행 0개, 착지 때 실행 0개.");
+    expect(koGates).toContain("3개는 확인이 필요합니다.");
+    expect(koGates).toContain("1개는 포기 기록이라 통과로 세지 않습니다.");
+  });
+
   it("debounces event-triggered status refreshes and filters/resets alerts per projectId", async () => {
     vi.useFakeTimers();
     try {

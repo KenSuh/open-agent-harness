@@ -346,6 +346,69 @@ describe("Next Step vs Supervisor role split and Auto Progress removal", () => {
     expect(document.querySelector('[data-settings-panel="general"]')).not.toBeNull();
   });
 
+  it("surfaces app_info errors on Next Step MCP readiness with attention tone and recovery action in EN and KO", async () => {
+    const errTransport = createFakeTransport({ project: sampleProject });
+    errTransport.agents = [{ ...sampleAgents.codexSignedOut, installed: true, sign_in: "signed-in" }];
+    errTransport.override.rulesCheck = async () => ({ synced: true, drift: [], writes: [], error: null });
+    errTransport.override.projectWikiOverview = async (req) => ({ ...sampleWiki.overviewReady, project_id: req.project_id });
+    errTransport.override.projectToolsStatus = async (req) => ({
+      ...sampleProjectTools,
+      project_id: req.project_id,
+      tools: sampleProjectTools.tools.map((tool) => (tool.id === "impact-map" ? { ...tool, status: "ready" as const } : tool)),
+    });
+    errTransport.override.appInfo = async () => {
+      throw { code: "OAH_APP_INFO_FAILED", message: "Could not read app info.", hint: null };
+    };
+    await mount(<App transport={errTransport} initialPage="next" />);
+    await flush();
+    const mcpStep = document.querySelector<HTMLElement>('[data-step="mcp"]')!;
+    expect(mcpStep.getAttribute("data-tone")).toBe("attention");
+    expect(mcpStep.textContent).toContain("Could not check the bundled CLI");
+    expect(mcpStep.textContent).toContain("oah mcp serve");
+    expect(mcpStep.textContent).not.toContain("Checking bundled CLI");
+    expect(document.querySelector(".home-next")?.getAttribute("data-next")).toBe("mcp");
+    const recovery = mcpStep.querySelector<HTMLButtonElement>("button")!;
+    expect(recovery.textContent).toBe("Open Settings");
+    await click(recovery);
+    expect(title()).toBe("Settings");
+    expect(document.querySelector('[data-settings-panel="general"]')).not.toBeNull();
+    await unmount();
+
+    const koErr = createFakeTransport({ project: sampleProject });
+    koErr.override.settingsGet = async () => ({ ...sampleSettings, ui: { theme: "auto", quick_start_dismissed: true, language: "ko" } });
+    koErr.override.appInfo = async () => {
+      throw { code: "OAH_APP_INFO_FAILED", message: "Could not read app info.", hint: null };
+    };
+    await mount(<App transport={koErr} initialPage="next" />);
+    await flush();
+    const koMcp = document.querySelector<HTMLElement>('[data-step="mcp"]')!;
+    expect(koMcp.getAttribute("data-tone")).toBe("attention");
+    expect(koMcp.textContent).toContain("oah mcp serve용 내장 CLI를 확인하지 못했습니다.");
+    expect(koMcp.textContent).not.toContain("확인하는 중");
+    expect(koMcp.querySelector<HTMLButtonElement>("button")?.textContent).toBe("설정 열기");
+  });
+
+  it("keeps Verification runnable gate guidance accurate without overclaiming automatic execution or trailing Korean colon", async () => {
+    const t = withActivity(createFakeTransport({ project: sampleProject }));
+    await mount(<App transport={t} initialPage="verification" />);
+    await flush();
+    await click(document.querySelector<HTMLButtonElement>('[data-gate="G2"] [data-gate-action]')!);
+    const enDetail = document.querySelector<HTMLElement>('[data-gate-detail="G2"]')!;
+    expect(enDetail.textContent).toContain("Connected agents record gate checks through OAH when they verify work.");
+    expect(enDetail.textContent).not.toContain("automatically");
+    await unmount();
+
+    const ko = withActivity(createFakeTransport({ project: sampleProject }));
+    ko.override.settingsGet = async () => ({ ...sampleSettings, ui: { theme: "auto", quick_start_dismissed: true, language: "ko" } });
+    await mount(<App transport={ko} initialPage="verification" />);
+    await flush();
+    await click(document.querySelector<HTMLButtonElement>('[data-gate="G2"] [data-gate-action]')!);
+    const koDetail = document.querySelector<HTMLElement>('[data-gate-detail="G2"]')!;
+    expect(koDetail.textContent).toContain("연결된 에이전트는 작업을 검증할 때 OAH로 게이트 결과를 기록합니다. 터미널에서 직접 실행하려면 아래 명령을 사용하세요.");
+    expect(koDetail.textContent).not.toContain("자동으로");
+    expect(koDetail.textContent).not.toContain("사용하세요:");
+  });
+
   it("presents Supervisor as the live automation hub with leases & gates summary links to Working and Verification in EN and KO", async () => {
     const t = withActivity(createFakeTransport({ project: sampleProject }));
     await mount(<App transport={t} initialPage="supervisor" />);

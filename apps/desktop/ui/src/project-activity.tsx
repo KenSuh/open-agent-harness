@@ -1021,7 +1021,7 @@ function GateDetails({ gate, sessions, id }: { gate: GateRow; sessions: readonly
       {RUNNABLE.includes(gate.state) || gate.state === "invalid" ? (
         <>
           <h5>{at("To run it")}</h5>
-          <p className="muted">{at("Agents connected via Supervisor and OAH MCP record gate checks automatically. To run this gate manually from a terminal, use:")}</p>
+          <p className="muted">{at("Connected agents record gate checks through OAH when they verify work. To run this gate from a terminal, use the command below.")}</p>
           <RunHow gate={gate} check={gate.state === "invalid" ? "status" : "check"} />
         </>
       ) : null}
@@ -1076,7 +1076,7 @@ function gateKey(gate: GateRow): string {
   return gate.ledger + "#" + gate.id + "@" + (gate.session_id ?? "");
 }
 
-function attentionOf(counts: Record<GateState, number>): number {
+export function attentionOf(counts: Record<GateState, number>): number {
   return NEEDS_ATTENTION.reduce((sum, state) => sum + counts[state], 0);
 }
 

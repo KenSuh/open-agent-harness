@@ -669,7 +669,7 @@ function Shell({ transport, c, initialPage, lifecycle }: {
                 <NoProject text={t(needsProject)} busy={c.projectBusy} onOpen={() => openProject()} />
               ) : page === "home" ? (
                 <Home transport={transport} project={project} busy={c.projectBusy} agents={agents.agents} setup={setup}
-                  cli={c.info.status === "ready" ? c.info.value.cli : undefined}
+                  cli={c.info.status === "ready" ? { status: "ready", value: c.info.value.cli } : c.info}
                   onOpenProject={openProject} onOpenRecent={openRecent} onOpen={goHome} />
               ) : page === "setup" && project ? (
                 <FirstSetup key={project.id} transport={transport} project={project} step={view.page === "setup" ? (view.step ?? "agents") : "agents"}
@@ -679,7 +679,7 @@ function Shell({ transport, c, initialPage, lifecycle }: {
                   onOpen={(target) => (target === "agents" ? setView({ page: "agents", agent: null }) : setView({ page: target }))} />
               ) : page === "next" && project ? (
                 <NextStep key={project.id} transport={transport} project={project} agents={agents.agents} setup={setup}
-                  cli={c.info.status === "ready" ? c.info.value.cli : undefined} onOpen={goHome} />
+                  cli={c.info.status === "ready" ? { status: "ready", value: c.info.value.cli } : c.info} onOpen={goHome} />
               ) : toolsSection ? null : page === "working" && project ? (
                 <WorkingView key={project.id} transport={transport} projectId={project.id} activityReader={activity}
                   onOpenImpact={() => setView({ page: "impact" })}

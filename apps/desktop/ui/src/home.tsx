@@ -131,16 +131,25 @@ function mapStep(prep: Preparation | undefined, t: Translate, open: (target: Hom
   };
 }
 
-function mcpStep(cli: CliDto | null | undefined, t: Translate, open: (target: HomeTarget) => void): Step {
+function mcpStep(cli: Load<CliDto | null>, t: Translate, open: (target: HomeTarget) => void): Step {
   const base = { key: "mcp" as const, feature: null, title: "MCP server" as MessageId };
   const cmd = { command: <code translate="no">oah mcp serve</code> };
-  if (cli === undefined) {
+  if (cli.status === "loading") {
     return { ...base, tone: "running", detail: rich(t("Checking bundled CLI for {command}…"), cmd), action: null };
   }
-  if (cli && (cli.state === "copied" || cli.state === "unchanged")) {
+  if (cli.status === "error") {
+    return {
+      ...base,
+      tone: "attention",
+      detail: rich(t("Could not check the bundled CLI for {command}. Open Settings to retry or inspect CLI status."), cmd),
+      action: { label: "Open Settings", run: () => open("settings") },
+    };
+  }
+  const value = cli.value;
+  if (value && (value.state === "copied" || value.state === "unchanged")) {
     return { ...base, tone: "done", detail: rich(t("Ready to serve {command} and launch the built-in Supervisor."), cmd), action: null };
   }
-  if (cli === null) {
+  if (value === null) {
     return {
       ...base,
       tone: "waiting",
@@ -234,7 +243,7 @@ function useSteps(
   project: ProjectDto | null,
   agents: Load<AgentStatusDto[]>,
   setup: ProjectSetup,
-  cli: CliDto | null | undefined,
+  cli: Load<CliDto | null>,
   open: (target: HomeTarget) => void,
 ): Step[] | null {
   const t = useT();
@@ -282,7 +291,7 @@ export function Home({ transport, project, busy, agents, setup, cli, onOpenProje
   busy: boolean;
   agents: Load<AgentStatusDto[]>;
   setup: ProjectSetup;
-  cli?: CliDto | null;
+  cli: Load<CliDto | null>;
   onOpenProject: () => void;
   onOpenRecent: (id: string) => void;
   onOpen: (target: HomeTarget) => void;
@@ -367,7 +376,7 @@ export function NextStep({ transport, project, agents, setup, cli, onOpen }: {
   project: ProjectDto;
   agents: Load<AgentStatusDto[]>;
   setup: ProjectSetup;
-  cli?: CliDto | null;
+  cli: Load<CliDto | null>;
   onOpen: (target: HomeTarget) => void;
 }) {
   const t = useT();
