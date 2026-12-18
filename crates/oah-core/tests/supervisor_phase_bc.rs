@@ -1481,6 +1481,7 @@ fn supervisor_grok_and_cursor_reuse_verified_core_discovery() {
     let ide_cursor_str = ide_cursor.to_string_lossy().into_owned();
     let ide_probe = FakeProbe::new(Os::Linux)
         .env("HOME", &ide_home.to_string_lossy())
+        .env("USERPROFILE", &ide_home.to_string_lossy())
         .located("cursor", &ide_bin_dir, &ide_cursor_str)
         .run(
             &format!("{ide_cursor_str} --version"),
