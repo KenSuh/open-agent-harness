@@ -16,7 +16,7 @@ const NAMES = [
   "Open Agent Harness", "Bridge on Gemini", "Google Cloud", "Code Assist", "Gemini CLI", "Copilot CLI", "Claude Code", "Antigravity", "Homebrew",
   "TypeSafe", "Node.js", "Graphify", "OpenCode", "Markdown", "Obsidian", "GitHub", "Copilot", "English", "Gemini", "Claude",
   "Windows", "Chrome", "Google", "Cursor", "Ollama", "gbrain", "Codex", "ASCII", "macOS", "PATH", "Ctrl", "OAH", "Jev", "Git", "Bun",
-  "Cmd", "IAM", "API", "CLI", "IDE", "Python", "DB",
+  "Cmd", "IAM", "API", "CLI", "IDE", "MCP", "PID", "Python", "DB",
 ];
 
 /** Commands that a translated sign-in hint from core tells the person to run. */
@@ -138,13 +138,20 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     expect(leftInEnglish(document.querySelector(".project-card"))).toEqual([]);
   });
 
-  it("home, project activity, automatic progress and automatic Jev", async () => {
+  it("home, next step, project activity, supervisor and automatic Jev", async () => {
     await korean({ opened: false });
     expect(title()).toBe("시작");
+    expect(document.querySelector('.rail-item[data-page="auto"]')).toBeNull();
+    expect(document.querySelector(".rail-column")?.textContent).not.toContain("자동 진행");
     expect(leftInEnglish(content()), "home without a project").toEqual([]);
     await unmount();
     await korean({ opened: true });
     expect(leftInEnglish(content()), "home").toEqual([]);
+    await page("next");
+    expect(title()).toBe("다음 할 일");
+    expect(document.querySelector('[data-step="mcp"]')).not.toBeNull();
+    expect(document.querySelector("[data-next-supervisor-handoff]")).not.toBeNull();
+    expect(leftInEnglish(content()), "next step").toEqual([]);
     await page("working");
     expect(title()).toBe("작업 중");
     expect(leftInEnglish(content()), "working").toEqual([]);
@@ -154,8 +161,11 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     expect(leftInEnglish(content()), "verification by gate").toEqual([]);
     await press('[data-group-by="session"]');
     expect(leftInEnglish(content()), "verification by session").toEqual([]);
-    await page("auto");
-    expect(leftInEnglish(content()), "auto progress").toEqual([]);
+    await page("supervisor");
+    expect(title()).toBe("슈퍼바이저");
+    expect(document.querySelector("[data-supervisor-mcp]")).not.toBeNull();
+    expect(document.querySelector("[data-supervisor-activity]")).not.toBeNull();
+    expect(leftInEnglish(content()), "supervisor").toEqual([]);
     await page("settings");
     await press("#settings-tab-jev");
     expect(leftInEnglish(document.querySelector(".jev-auto-settings")), "automatic Jev").toEqual([]);

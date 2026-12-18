@@ -1,10 +1,10 @@
-// 한국어: 홈·최근 프로젝트·프로젝트 활동(작업 중·검증·자동 진행)·Jev 자동 사용 화면 테스트 — 가짜 전송 계층만 쓴다.
+// 한국어: 홈·최근 프로젝트·다음 할 일·프로젝트 활동(작업 중·검증)·슈퍼바이저 역할 분리·Jev 자동 사용 화면 테스트 — 가짜 전송 계층만 쓴다.
 import { afterEach, describe, expect, it } from "vitest";
 import { App, type Page } from "../src/App";
 import type { ActivityImpactDto, ActivitySnapshotDto, GateRow, ProjectActivityReq, SessionRow } from "../src/projectActivity";
 import type { ProjectDto } from "../src/contract";
-import { button, click, emit, flush, mount, press, projectButton, settingsTab, unmount } from "./support/dom";
-import { createFakeTransport, deferred, sampleProject, type FakeTransport } from "./support/fakeTransport";
+import { button, click, emit, flush, mount, projectButton, settingsTab, unmount } from "./support/dom";
+import { createFakeTransport, deferred, sampleAgents, sampleProject, sampleProjectTools, sampleSettings, sampleWiki, type FakeTransport } from "./support/fakeTransport";
 
 afterEach(async () => {
   await unmount();
@@ -114,14 +114,18 @@ describe("Home", () => {
     expect(document.body.textContent).toContain("OAH_PROJECT_NOT_REMEMBERED");
   });
 
-  it("shows the readiness steps in order on Next Step and offers the project pages from the rail", async () => {
+  it("shows the readiness steps in order on Next Step and offers the 8 project pages without Auto Progress", async () => {
     const t = createFakeTransport({ project: sampleProject });
     await mount(<App transport={t} initialPage="next" />);
     expect(Array.from(document.querySelectorAll("[data-track]")).map((step) => step.getAttribute("data-track"))).toEqual(["folder", "check", "result"]);
-    expect(Array.from(document.querySelectorAll("[data-step]")).map((step) => step.getAttribute("data-step"))).toEqual(["folder", "agents", "rules", "wiki", "map"]);
-    for (const page of ["next", "wiki", "impact", "working", "verification", "auto", "project-tools"] as const) {
+    expect(Array.from(document.querySelectorAll("[data-step]")).map((step) => step.getAttribute("data-step"))).toEqual(["folder", "agents", "rules", "wiki", "map", "mcp"]);
+    const projectPages = ["next", "supervisor", "wiki", "impact", "working", "verification", "team-workflow", "project-tools"] as const;
+    for (const page of projectPages) {
       expect(document.querySelector(`.rail-item[data-page="${page}"]`)).not.toBeNull();
     }
+    expect(document.querySelector('.rail-item[data-page="auto"]')).toBeNull();
+    const projectGroup = Array.from(document.querySelectorAll('.rail-group[aria-label="This project"] .rail-item')).map((node) => node.getAttribute("data-page"));
+    expect(projectGroup).toEqual([...projectPages]);
   });
 });
 
@@ -268,20 +272,109 @@ describe("Verification", () => {
   });
 });
 
-describe("Auto Progress", () => {
-  it("states the source CLI dependency and routes the rules step to Rules Sync", async () => {
+describe("Next Step vs Supervisor role split and Auto Progress removal", () => {
+  it("omits duplicate Auto Progress / 자동 진행 from the sidebar in EN and KO", async () => {
+    const en = createFakeTransport({ project: sampleProject });
+    await mount(<App transport={en} initialPage="next" />);
+    const enRail = Array.from(document.querySelectorAll("nav.rail button")).map((node) => node.textContent);
+    expect(enRail).not.toContain("Auto Progress");
+    expect(enRail).toContain("Next Step");
+    expect(enRail).toContain("Supervisor");
+    expect(document.querySelector('.rail-item[data-page="auto"]')).toBeNull();
+    await unmount();
+
+    const ko = createFakeTransport({ project: sampleProject });
+    ko.override.settingsGet = async () => ({ ...sampleSettings, ui: { theme: "auto", quick_start_dismissed: true, language: "ko" } });
+    await mount(<App transport={ko} initialPage="next" />);
+    await flush();
+    const koRail = Array.from(document.querySelectorAll("nav.rail button")).map((node) => node.textContent);
+    expect(koRail).not.toContain("자동 진행");
+    expect(koRail).toContain("다음 할 일");
+    expect(koRail).toContain("슈퍼바이저");
+    expect(document.querySelector('.rail-item[data-page="auto"]')).toBeNull();
+  });
+
+  it("redirects legacy initialPage='auto' cleanly to Supervisor with no outdated source CLI banner", async () => {
     const t = withActivity(createFakeTransport({ project: sampleProject }));
     await mount(<App transport={t} initialPage="auto" />);
-    expect(document.querySelector("[data-needs-source-cli]")?.textContent).toContain("source CLI");
-    expect(document.querySelector(".auto-progress")?.textContent).toContain("1 passed, 1 failed, 1 running, 0 not run, 1 at landing.");
-    expect(document.querySelector(".auto-progress")?.textContent).toContain("1 active, 1 expired.");
-    const before = t.calls.length;
-    const steps = Array.from(document.querySelectorAll(".auto-step"));
-    expect(steps.length).toBeGreaterThanOrEqual(4);
-    await click(Array.from(document.querySelectorAll<HTMLButtonElement>(".auto-step button")).find((node) => node.textContent === "Preview or Apply Rules")!);
-    expect(title()).toBe("Team Workflow");
-    // Nothing runs project code: no start of any run was asked for.
-    expect(t.calls.slice(before).filter((call) => call.startsWith("start_"))).toEqual([]);
+    await flush();
+    expect(title()).toBe("Supervisor");
+    expect(document.querySelector("main.content")?.getAttribute("data-page")).toBe("supervisor");
+    expect(document.querySelector("[data-needs-source-cli]")).toBeNull();
+    expect(document.querySelector(".auto-progress")).toBeNull();
+    expect(document.body.textContent).not.toContain("Automatic leases and gate runs need the source CLI");
+    expect(document.body.textContent).not.toContain("OAH never runs project code by itself");
+    expect(document.querySelector("[data-supervisor-mcp]")?.textContent).toContain("oah mcp serve");
+  });
+
+  it("keeps Next Step focused on readiness (including MCP) and routes directly to Supervisor once ready", async () => {
+    const t = withActivity(createFakeTransport({ project: sampleProject }));
+    t.agents = [{ ...sampleAgents.codexSignedOut, installed: true, sign_in: "signed-in" }];
+    t.override.rulesCheck = async () => ({ synced: true, drift: [], writes: [], error: null });
+    t.override.projectWikiOverview = async (req) => ({ ...sampleWiki.overviewReady, project_id: req.project_id });
+    t.override.projectToolsStatus = async (req) => ({
+      ...sampleProjectTools,
+      project_id: req.project_id,
+      tools: sampleProjectTools.tools.map((tool) => (tool.id === "impact-map" ? { ...tool, status: "ready" as const } : tool)),
+    });
+    await mount(<App transport={t} initialPage="next" />);
+    await flush();
+    expect(title()).toBe("Next Step");
+    expect(document.querySelector("[data-needs-source-cli]")).toBeNull();
+    expect(document.querySelector('[data-step="mcp"]')?.textContent).toContain("oah mcp serve");
+    expect(document.querySelector('[data-step="mcp"]')?.getAttribute("data-tone")).toBe("done");
+    expect(document.querySelector(".home-next")?.getAttribute("data-next")).toBe("supervisor");
+    expect(document.querySelector("[data-home-next]")?.textContent).toBe("Open Supervisor");
+    await click(document.querySelector<HTMLButtonElement>("[data-home-next]")!);
+    await flush();
+    expect(title()).toBe("Supervisor");
+    await unmount();
+
+    // When the bundled CLI for oah mcp serve is missing, Next Step flags the MCP step and routes to Settings -> General.
+    const missingCli = createFakeTransport({ project: sampleProject });
+    missingCli.override.appInfo = async () => ({
+      ...(await createFakeTransport().appInfo()),
+      cli: { state: "missing", path: "~/.oah/bin/oah", version: null },
+    });
+    await mount(<App transport={missingCli} initialPage="next" />);
+    await flush();
+    const mcpStep = document.querySelector<HTMLElement>('[data-step="mcp"]')!;
+    expect(mcpStep.getAttribute("data-tone")).toBe("attention");
+    expect(mcpStep.textContent).toContain("oah mcp serve");
+    await click(mcpStep.querySelector<HTMLButtonElement>("button")!);
+    expect(title()).toBe("Settings");
+    expect(document.querySelector('[data-settings-panel="general"]')).not.toBeNull();
+  });
+
+  it("presents Supervisor as the live automation hub with leases & gates summary links to Working and Verification in EN and KO", async () => {
+    const t = withActivity(createFakeTransport({ project: sampleProject }));
+    await mount(<App transport={t} initialPage="supervisor" />);
+    await flush();
+    expect(title()).toBe("Supervisor");
+    expect(document.querySelector("[data-supervisor-lede]")?.textContent).toContain("oah mcp serve");
+    expect(document.querySelector("[data-supervisor-autostart]")?.textContent).toBe("Auto-start on");
+    expect(document.querySelector("[data-supervisor-leases]")?.textContent).toContain("1 active, 1 expired.");
+    expect(document.querySelector("[data-supervisor-gates]")?.textContent).toContain("1 passed, 1 failed, 1 running, 0 not run, 1 at landing.");
+    expect(document.body.textContent).not.toContain("Automatic leases and gate runs need the source CLI");
+
+    await click(document.querySelector<HTMLButtonElement>("[data-supervisor-open-working]")!);
+    expect(title()).toBe("Working");
+    await rail("supervisor");
+    await click(document.querySelector<HTMLButtonElement>("[data-supervisor-open-verification]")!);
+    expect(title()).toBe("Verification");
+    await unmount();
+
+    const ko = withActivity(createFakeTransport({ project: sampleProject }));
+    ko.override.settingsGet = async () => ({ ...sampleSettings, ui: { theme: "auto", quick_start_dismissed: true, language: "ko" } });
+    await mount(<App transport={ko} initialPage="supervisor" />);
+    await flush();
+    expect(title()).toBe("슈퍼바이저");
+    expect(document.querySelector("[data-supervisor-lede]")?.textContent).toContain("실시간 자동 오케스트레이션 허브");
+    expect(document.querySelector("[data-supervisor-autostart]")?.textContent).toBe("자동 시작 켜짐");
+    expect(document.querySelector("[data-supervisor-mcp]")?.textContent).toContain("oah mcp serve");
+    expect(document.querySelector("[data-supervisor-leases]")?.textContent).toContain("진행 중 1개, 만료 1개.");
+    expect(document.querySelector("[data-supervisor-gates]")?.textContent).toContain("통과 1개, 실패 1개, 실행 중 1개, 미실행 0개, 착지 때 실행 1개.");
+    expect(document.body.textContent).not.toContain("승인된 게이트 도구를 갖춘 소스 CLI");
   });
 });
 

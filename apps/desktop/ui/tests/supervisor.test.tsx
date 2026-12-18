@@ -2,7 +2,8 @@
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../src/i18n";
-import { SupervisorView } from "../src/supervisor";
+import { createActivityReader } from "../src/activity-reader";
+import { SupervisorView, type SupervisorTarget } from "../src/supervisor";
 import type {
   SupervisorEvent,
   SupervisorKillReq,
@@ -12,6 +13,7 @@ import type {
 } from "../src/supervisorContract";
 import type { SupervisorTransport } from "../src/transport/types";
 import { click, emit, flush, mount, unmount } from "./support/dom";
+import { createFakeTransport, sampleProject } from "./support/fakeTransport";
 
 afterEach(async () => {
   await unmount();
@@ -348,8 +350,57 @@ describe("SupervisorView", () => {
     await flush();
 
     expect(host.querySelector("[data-supervisor-pill]")!.textContent).toBe("실행 중");
+    expect(host.querySelector("[data-supervisor-autostart]")!.textContent).toBe("자동 시작 켜짐");
+    expect(host.querySelector("[data-supervisor-mcp]")!.textContent).toContain("oah mcp serve");
     expect(host.querySelector('[data-worker-health="stalled"]')!.textContent).toBe("응답 없음");
     expect(host.querySelector('[data-ack-alert="7"]')!.textContent).toBe("확인");
+  });
+
+  it("shows live MCP connection guidance and leases/evidence gates links when activityReader is provided", async () => {
+    const fake = createFakeTransport({ project: sampleProject });
+    fake.override.projectActivity = async (req) => ({
+      kind: "snapshot",
+      project_id: req.project_id,
+      state: "ready",
+      reason: null,
+      truncated: false,
+      sessions: [
+        {
+          id: "s1",
+          task: "task-1",
+          agent: "codex",
+          worktree: "/example/wt",
+          branch: "feat/x",
+          created_at: "2026-12-18T00:00:00Z",
+          expires_at: "2026-12-18T04:00:00Z",
+          state: "active",
+          scope: ["src/a.ts"],
+          overlaps: [],
+          worktree_available: true,
+        },
+      ],
+      gates: [
+        { id: "G1", title: "Typecheck", ledger: "reports/GATES.md", session_id: "s1", state: "passed", evidence: "ok" },
+      ],
+    });
+    const reader = createActivityReader(fake, sampleProject.id);
+    const mock = createMockSupervisor(runningStatus());
+    const opened: SupervisorTarget[] = [];
+
+    const host = await mount(
+      <SupervisorView transport={mock.transport} projectId={sampleProject.id} activityReader={reader} onOpen={(target) => opened.push(target)} />,
+    );
+    await flush();
+
+    expect(host.querySelector("[data-supervisor-lede]")?.textContent).toContain("oah mcp serve");
+    expect(host.querySelector("[data-supervisor-autostart]")?.textContent).toBe("Auto-start on");
+    expect(host.querySelector("[data-supervisor-mcp]")?.textContent).toContain("oah mcp serve");
+    expect(host.querySelector("[data-supervisor-leases]")?.textContent).toContain("1 active, 0 expired.");
+    expect(host.querySelector("[data-supervisor-gates]")?.textContent).toContain("1 passed, 0 failed, 0 running, 0 not run, 0 at landing.");
+
+    await click(host.querySelector<HTMLButtonElement>("[data-supervisor-open-working]")!);
+    await click(host.querySelector<HTMLButtonElement>("[data-supervisor-open-verification]")!);
+    expect(opened).toEqual(["working", "verification"]);
   });
 
   it("debounces event-triggered status refreshes and filters/resets alerts per projectId", async () => {

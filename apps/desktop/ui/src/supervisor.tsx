@@ -1,8 +1,10 @@
-// 한국어: OAH v1.9.0 실시간 Supervisor 패널 — 데몬 상태 필, 관리/외부 워커 목록, 점검 드로어, 종료 확인 대화상자, 실시간 워치독 알림 피드.
+// 한국어: OAH v1.9.1 실시간 Supervisor 허브 — 내장 자동 시작 데몬 상태, MCP(oah mcp serve) 연결, 관리/외부 워커 목록, 프로젝트 리스·증거 게이트 요약, 점검 드로어, 종료 확인 대화상자, 실시간 워치독 알림 피드.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ActivityReader } from "./activity-reader";
 import { AGENT_LABELS, isAgentId } from "./agentIdentity";
 import type { ErrorDto } from "./contract";
-import { CoreText, useT, type MessageId } from "./i18n";
+import { CoreText, rich, useT, type MessageId } from "./i18n";
+import { ActivityRefreshing, summary, useActivitySnapshot } from "./project-activity";
 import {
   isAlertSeverity,
   isWorkerActive,
@@ -18,9 +20,13 @@ import {
 import { toErrorDto, type SupervisorTransport } from "./transport/types";
 import "./supervisor.css";
 
+export type SupervisorTarget = "working" | "verification" | "next";
+
 export interface SupervisorViewProps {
   readonly transport: SupervisorTransport;
   readonly projectId?: string | null;
+  readonly activityReader?: ActivityReader;
+  readonly onOpen?: (target: SupervisorTarget) => void;
 }
 
 const DAEMON_STATE_LABEL: Record<SupervisorDaemonState, MessageId> = {
@@ -107,12 +113,87 @@ function mergeAlerts(existing: readonly SupervisorEvent[], incoming: readonly Su
 
 const EVENT_REFRESH_DEBOUNCE_MS = 150;
 
-export function SupervisorView({ transport, projectId = null }: SupervisorViewProps) {
+function SupervisorActivitySummary({
+  activityReader,
+  refreshTick,
+  onOpen,
+}: {
+  readonly activityReader: ActivityReader;
+  readonly refreshTick: number;
+  readonly onOpen?: (target: SupervisorTarget) => void;
+}) {
+  const t = useT();
+  const [activity, again] = useActivitySnapshot(activityReader);
+  const lastTick = useRef(refreshTick);
+  useEffect(() => {
+    if (refreshTick !== lastTick.current) {
+      lastTick.current = refreshTick;
+      again();
+    }
+  }, [refreshTick, again]);
+
+  const snapshot = activity.phase === "ready" && activity.value.state === "ready" ? activity.value : null;
+  const active = snapshot?.sessions.filter((session) => session.state === "active").length ?? 0;
+  const expired = snapshot?.sessions.filter((session) => session.state === "expired").length ?? 0;
+  const counts = snapshot ? summary(snapshot.gates) : null;
+
+  const leaseText =
+    activity.phase === "loading"
+      ? t("Reading this project's leases…")
+      : snapshot
+        ? t("{active} active, {expired} expired.", { active, expired })
+        : t("No lease records can be read for this project.");
+
+  const gateText =
+    activity.phase === "loading"
+      ? t("Reading this project's evidence gates…")
+      : !counts
+        ? t("No gate ledger can be read for this project.")
+        : snapshot!.gates.length === 0
+          ? t("No evidence gate is recorded in this project yet.")
+          : t("{passed} passed, {failed} failed, {running} running, {pending} not run, {landing} at landing.", counts);
+
+  return (
+    <section className="sup-section" aria-labelledby="sup-activity-title" data-supervisor-activity="">
+      <div className="sup-section-head">
+        <h2 id="sup-activity-title">{t("Leases & evidence gates")}</h2>
+      </div>
+      <ActivityRefreshing read={activity} />
+      <div className="sup-activity-grid">
+        <article className="sup-activity-card" data-supervisor-leases="">
+          <div className="sup-activity-card-body">
+            <h3>{t("Leases")}</h3>
+            <p>{leaseText}</p>
+          </div>
+          {onOpen ? (
+            <button type="button" data-supervisor-open-working="" onClick={() => onOpen("working")}>
+              {t("Open Working")}
+            </button>
+          ) : null}
+        </article>
+        <article className="sup-activity-card" data-supervisor-gates="">
+          <div className="sup-activity-card-body">
+            <h3>{t("Evidence gates")}</h3>
+            <p>{gateText}</p>
+          </div>
+          {onOpen ? (
+            <button type="button" data-supervisor-open-verification="" onClick={() => onOpen("verification")}>
+              {t("Open Verification")}
+            </button>
+          ) : null}
+        </article>
+      </div>
+    </section>
+  );
+}
+
+export function SupervisorView({ transport, projectId = null, activityReader, onOpen }: SupervisorViewProps) {
   const t = useT();
   const [status, setStatus] = useState<SupervisorStatusDto | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<ErrorDto | null>(null);
   const [busyAction, setBusyAction] = useState<"start" | "stop" | "refresh" | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
   const [alerts, setAlerts] = useState<SupervisorEvent[]>([]);
   const [ackingSeqs, setAckingSeqs] = useState<ReadonlySet<number>>(() => new Set());
   const [inspectedId, setInspectedId] = useState<string | null>(null);
@@ -284,6 +365,7 @@ export function SupervisorView({ transport, projectId = null }: SupervisorViewPr
 
   const handleRefresh = async () => {
     setBusyAction("refresh");
+    setRefreshTick((n) => n + 1);
     try {
       await loadStatus();
     } finally {
@@ -360,14 +442,30 @@ export function SupervisorView({ transport, projectId = null }: SupervisorViewPr
   const workers = status?.workers ?? [];
   const unackedCount = useMemo(() => alerts.filter((a) => !a.acked).length, [alerts]);
   const daemonState: SupervisorDaemonState = status?.state ?? "stopped";
+  const mcpCmd = { command: <code translate="no">oah mcp serve</code> };
+  const mcpMessage: MessageId =
+    daemonState === "running"
+      ? "Agents connect through {command}; the built-in Supervisor daemon is running and ready to coordinate workers."
+      : daemonState === "disabled"
+        ? "Supervisor is disabled in this environment; {command} will not auto-start the daemon."
+        : "Built-in auto-start launches the Supervisor daemon automatically when an agent connects via {command}, or you can start it here.";
 
   return (
     <div className="sup" data-supervisor-state={daemonState}>
+      <p className="sup-lede" data-supervisor-lede="">
+        {rich(t("Live auto-orchestration hub. The built-in auto-start daemon coordinates active workers, leases, and evidence gates over {command}."), mcpCmd)}
+      </p>
+
       <section className="sup-head" aria-label={t("Supervisor daemon status")}>
         <div className="sup-head-main">
           <span className="sup-pill" data-supervisor-pill={daemonState} data-state={daemonState}>
             {t(DAEMON_STATE_LABEL[daemonState])}
           </span>
+          {status ? (
+            <span className="sup-badge" data-tone={status.auto_start ? "good" : "muted"} data-supervisor-autostart={status.auto_start ? "on" : "off"}>
+              {status.auto_start ? t("Auto-start on") : t("Auto-start off")}
+            </span>
+          ) : null}
           {status?.daemon ? (
             <p className="sup-meta">
               <span>
@@ -424,6 +522,14 @@ export function SupervisorView({ transport, projectId = null }: SupervisorViewPr
             {busyAction === "refresh" ? t("Refreshing…") : t("Refresh")}
           </button>
         </div>
+      </section>
+
+      <section className="sup-connect" aria-label={t("MCP connection")} data-supervisor-mcp="">
+        <div className="sup-connect-head">
+          <strong>{t("MCP connection")}</strong>
+          <code translate="no">oah mcp serve</code>
+        </div>
+        <p className="muted">{rich(t(mcpMessage), mcpCmd)}</p>
       </section>
 
       {status?.state === "disabled" ? (
@@ -633,6 +739,10 @@ export function SupervisorView({ transport, projectId = null }: SupervisorViewPr
             </>
           ) : null}
         </aside>
+      ) : null}
+
+      {projectId && activityReader ? (
+        <SupervisorActivitySummary activityReader={activityReader} refreshTick={refreshTick} onOpen={onOpen} />
       ) : null}
 
       <section className="sup-section" aria-labelledby="sup-alerts-title">

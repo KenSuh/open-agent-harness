@@ -831,7 +831,7 @@ describe("existing pages keep working beside the roster", () => {
   it("keeps the section buttons and their pages", async () => {
     await loaded();
     const rail = Array.from(document.querySelectorAll("nav.rail button")).map((n) => n.textContent);
-    expect(rail).toEqual(["Home", "Next Step", "Auto Progress", "Wiki", "Impact Map", "Working", "Verification", "Supervisor", "Team Workflow", "Project Settings", "Find Skills & Plugins", "Skill Management", "Plugin Management", "Settings"]);
+    expect(rail).toEqual(["Home", "Next Step", "Supervisor", "Wiki", "Impact Map", "Working", "Verification", "Team Workflow", "Project Settings", "Find Skills & Plugins", "Skill Management", "Plugin Management", "Settings"]);
     await click(button("Skill Management"));
     expect(document.querySelector("h1")?.textContent).toBe("Skill Management");
     expect(byText("p", /No skills installed in your user folders/)).not.toBeNull();

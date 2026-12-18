@@ -302,7 +302,7 @@ const SCENARIOS: Record<string, Scenario> = {
   "working-unavailable": { opened: true, activity: "unavailable", steps: [rail("working"), shown('[data-activity-state="unavailable"]')], focus: ".working" },
   verification: { opened: true, steps: [rail("verification"), shown("[data-gate]")], focus: ".verification" },
   "verification-session": { opened: true, steps: [rail("verification"), press('[data-group-by="session"]'), shown("[data-session-group]")], focus: ".verification" },
-  auto: { opened: true, steps: [rail("auto"), shown(".auto-step")], focus: ".auto-progress" },
+  supervisor: { opened: true, steps: [rail("supervisor"), shown(".sup-head")], focus: ".sup" },
   "wiki-help": { opened: true, steps: [...toWiki, press('[data-help="wiki-search"]'), shown("[data-help-dialog]")] },
   "impact-help": { opened: true, steps: [...toImpact, press('[data-help="impact-evidence"]'), shown("[data-help-dialog]")] },
   "settings-jev": { opened: true, steps: [rail("settings"), press('[data-settings-tab="jev"]'), shown(".jev-key-settings")] },

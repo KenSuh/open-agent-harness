@@ -5,6 +5,70 @@
   gap: 20px;
 }
 
+.sup-lede {
+  margin: 0;
+  font-size: 14px;
+  color: var(--muted);
+  max-width: 72ch;
+}
+
+.sup-connect {
+  display: grid;
+  gap: 6px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-size: 13.5px;
+}
+
+.sup-connect-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.sup-connect p {
+  margin: 0;
+}
+
+.sup-activity-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.sup-activity-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.sup-activity-card-body {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.sup-activity-card-body h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.sup-activity-card-body p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
 /* ── Daemon header bar ── */
 .sup-head {
   display: flex;
