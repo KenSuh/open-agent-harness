@@ -141,3 +141,149 @@ it("says a restored project that was never prepared is not prepared, also after 
   expect(q(".first-setup .headline")?.textContent).toBe("This project is not prepared yet");
   expect(q(".first-setup .lede")?.textContent).toContain("not prepared on this computer yet");
 });
+
+it("sends register_mcp: false when unchecked in legacy and current formats, and subsequent ordinary workflow sync omits register_mcp", async () => {
+  // 1. Legacy format unchecked opt-out.
+  const tLegacy = createFakeTransport();
+  await started(tLegacy);
+  await click(q("[data-setup-next]")!);
+  const checkboxLegacy = q("[data-setup-mcp]") as HTMLInputElement;
+  expect(checkboxLegacy.checked).toBe(true);
+  expect(checkboxLegacy.closest("label")?.textContent?.replace(/\s+/g, " ").trim()).toBe(
+    "Register oah mcp serve in detected agent configs",
+  );
+  await click(checkboxLegacy);
+  expect(checkboxLegacy.checked).toBe(false);
+  tLegacy.override.rulesSync = async () => {
+    tLegacy.override.sectionsShow = async () => synced;
+    return { synced: true, written: [], error: null };
+  };
+  await click(q("[data-setup-apply]")!);
+  expect(tLegacy.workflowRequests.at(-1)).toEqual({
+    project_id: sampleProject.id,
+    input: { approve_upgrade: sampleWorkflow.legacy.config_sha256, register_mcp: false },
+  });
+  expect(step()).toBe("result");
+  await unmount();
+
+  // 2. Current format (unsynced rules, no legacy upgrade) unchecked opt-out + subsequent ordinary Sync now.
+  const currentUnsynced: WorkflowDto = {
+    ...sampleWorkflow.legacy,
+    config_format: "current",
+    upgrade_warning: null,
+  };
+  const tCurrent = createFakeTransport();
+  tCurrent.override.sectionsShow = async () => currentUnsynced;
+  await started(tCurrent);
+  await click(q("[data-setup-next]")!);
+  const checkboxCurrent = q("[data-setup-mcp]") as HTMLInputElement;
+  expect(checkboxCurrent.checked).toBe(true);
+  await click(checkboxCurrent);
+  expect(checkboxCurrent.checked).toBe(false);
+  tCurrent.override.rulesSync = async () => {
+    tCurrent.override.sectionsShow = async () => currentUnsynced;
+    return { synced: true, written: [], error: null };
+  };
+  await click(q("[data-setup-apply]")!);
+  expect(tCurrent.workflowRequests.at(-1)).toEqual({
+    project_id: sampleProject.id,
+    input: { register_mcp: false },
+  });
+
+  // Navigate to Team Workflow and trigger an ordinary Sync now: it must omit register_mcp.
+  await click(q('.rail-item[data-page="team-workflow"]')!);
+  const syncBtn = button("Sync now");
+  await click(syncBtn);
+  expect(tCurrent.workflowRequests.at(-1)).toEqual({
+    project_id: sampleProject.id,
+    input: {},
+  });
+});
+
+it("surfaces partial MCP registration failure without advancing and allows retry even after rules are synced", async () => {
+  const t = createFakeTransport();
+  await started(t);
+  await click(q("[data-setup-next]")!);
+
+  t.override.rulesSync = async () => {
+    t.override.sectionsShow = async () => synced;
+    return {
+      synced: true,
+      written: [],
+      error: null,
+      mcp: {
+        ok: false,
+        command: "~/.oah/bin/oah",
+        targets: [
+          {
+            target: "claude",
+            label: "Claude Code",
+            path: "~/.claude.json",
+            action: "failed",
+            error: "malformed JSON configuration",
+          },
+          {
+            target: "cursor",
+            label: "Cursor",
+            path: "~/.cursor/mcp.json",
+            action: "created",
+          },
+        ],
+      },
+    };
+  };
+
+  await click(q("[data-setup-apply]")!);
+  // Must remain on Rules step (do not advance when MCP registration failed) and show per-target outcomes.
+  expect(step()).toBe("rules");
+  expect(q('[data-setup-mcp-result="partial"]')).not.toBeNull();
+  expect(q('[data-setup-mcp-target="claude"]')?.getAttribute("data-setup-mcp-action")).toBe("failed");
+  expect(q('[data-setup-mcp-target="claude"]')?.textContent).toContain("malformed JSON configuration");
+  expect(q('[data-setup-mcp-target="cursor"]')?.getAttribute("data-setup-mcp-action")).toBe("created");
+
+  // Even though rules are now synced, the MCP checkbox and Retry button stay available.
+  expect(q("[data-setup-mcp]")).not.toBeNull();
+  const retryBtn = q("[data-setup-mcp-retry]")!;
+  expect(retryBtn.textContent).toContain("Retry MCP registration");
+
+  t.override.rulesSync = async () => ({
+    synced: true,
+    written: [],
+    error: null,
+    mcp: {
+      ok: true,
+      command: "~/.oah/bin/oah",
+      targets: [
+        { target: "claude", label: "Claude Code", path: "~/.claude.json", action: "updated" },
+        { target: "cursor", label: "Cursor", path: "~/.cursor/mcp.json", action: "already_configured" },
+      ],
+    },
+  });
+
+  await click(retryBtn);
+  expect(t.workflowRequests.at(-1)).toEqual({
+    project_id: sampleProject.id,
+    input: { register_mcp: true },
+  });
+  expect(q('[data-setup-mcp-result="ok"]')).not.toBeNull();
+  expect(q('[data-setup-mcp-target="claude"]')?.getAttribute("data-setup-mcp-action")).toBe("updated");
+});
+
+it("renders the localized accessible MCP registration label in Korean", async () => {
+  const t = createFakeTransport();
+  t.override.settingsGet = async () => ({
+    schema_version: 1,
+    cli: { installed: true, state: "installed", path: "~/.oah/bin/oah", on_path: true, bundled_version: "1.9.0", installed_version: "1.9.0" },
+    ui: { theme: "system", language: "ko" },
+    jev: { has_key: false, default_auto: false },
+    bridge: { enabled: false, mode: "off", worker_projects: [] },
+    context_mode: { enabled: false },
+  } as unknown as Awaited<ReturnType<FakeTransport["settingsGet"]>>);
+  await started(t);
+  await click(q("[data-setup-next]")!);
+  const checkbox = q("[data-setup-mcp]") as HTMLInputElement;
+  expect(checkbox).not.toBeNull();
+  expect(checkbox.closest("label")?.textContent?.replace(/\s+/g, " ").trim()).toBe(
+    "감지된 에이전트 설정에 oah mcp serve 등록",
+  );
+});

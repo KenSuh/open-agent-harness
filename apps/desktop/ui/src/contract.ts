@@ -522,11 +522,29 @@ export interface StagesSetDto {
   workflow: WorkflowDto;
 }
 
+export type McpRegisterAction = "created" | "updated" | "already_configured" | "failed";
+
+export interface McpTargetResultDto {
+  readonly target: string;
+  readonly label: string;
+  readonly path?: string;
+  readonly action: McpRegisterAction;
+  readonly error?: string;
+}
+
+export interface McpRegistrationDto {
+  readonly ok: boolean;
+  readonly command?: string;
+  readonly error?: string;
+  readonly targets: McpTargetResultDto[];
+}
+
 export interface RulesSyncDto {
   synced: boolean;
   written: { path: string; action: PlanAction; status: ItemStatus }[];
   error: ErrorDto | null;
   readonly config_backup?: string;
+  readonly mcp?: McpRegistrationDto;
 }
 
 export interface RulesSyncReq {

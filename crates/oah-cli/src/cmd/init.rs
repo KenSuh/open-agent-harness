@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, ffi::OsString, io, process::ExitCode};
 
 use oah_core::{
-    init::{PreviewError, QUESTIONS, preview},
+    init::{PreviewError, QUESTIONS, preview_with_mcp},
     intent::python_repr,
     paths::Env,
 };
@@ -238,10 +238,6 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
     }
     let decoded: Vec<_> = args.iter().map(|arg| arg.to_string_lossy()).collect();
     let args: Vec<_> = decoded.iter().map(|arg| arg.as_ref()).collect();
-    let dry_run_flag = args.iter().any(|arg| {
-        let name = arg.split('=').next().unwrap_or(arg);
-        name.starts_with("--d") && "--dry-run".starts_with(name)
-    });
     match parse(&args) {
         Ok(None) => {
             help();
@@ -252,24 +248,16 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
             let result = Env::from_process()
                 .map_err(|_| PreviewError::storage())
                 .and_then(|env| {
-                    preview(&env, &options.given, options.lang, options.force, |text| {
-                        line(&mut stdout, text);
-                    })?;
-                    if !options.no_mcp {
-                        let targets = oah_core::init::mcp::detect_installed_targets(&env);
-                        if !targets.is_empty() {
-                            let names: Vec<_> =
-                                targets.iter().map(|target| target.label()).collect();
-                            line(
-                                &mut stdout,
-                                &format!(
-                                    "MCP server (`oah mcp serve`): would register for {}",
-                                    names.join(", ")
-                                ),
-                            );
-                        }
-                    }
-                    Ok(())
+                    preview_with_mcp(
+                        &env,
+                        &options.given,
+                        options.lang,
+                        options.force,
+                        !options.no_mcp,
+                        |text| {
+                            line(&mut stdout, text);
+                        },
+                    )
                 });
             Some(match result {
                 Ok(()) => ExitCode::SUCCESS,
@@ -279,8 +267,7 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
                 }
             })
         }
-        Ok(Some(options)) => apply(&options),
-        Err(_) if !dry_run_flag && std::env::var_os("OPEN_AGENT_HARNESS_PYTHON").is_some() => None,
+        Ok(Some(options)) => Some(apply(&options)),
         Err(error) => {
             line(&mut io::stderr().lock(), &error);
             Some(ExitCode::from(super::USAGE))
@@ -289,63 +276,58 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
 }
 
 #[cfg(any(target_os = "macos", windows))]
-fn apply(options: &Options<'_>) -> Option<ExitCode> {
+fn apply(options: &Options<'_>) -> ExitCode {
     use std::io::IsTerminal;
-    let env = Env::from_process().ok()?;
+    let Ok(env) = Env::from_process() else {
+        line(
+            &mut io::stderr().lock(),
+            &PreviewError::storage().to_string(),
+        );
+        return ExitCode::from(PreviewError::storage().exit);
+    };
     let stdout = io::stdout();
-    let status = oah_core::init::apply_local(
+    let Some(status) = oah_core::init::apply_local_with_mcp(
         &env,
         &options.given,
         options.lang,
         options.force,
+        !options.no_mcp,
         |text| {
             let mut out = stdout.lock();
             line(&mut out, text);
             let _ = io::Write::flush(&mut out);
         },
         io::stdin().is_terminal().then_some(terminal_reply),
-    )?;
-    Some(match status {
-        Ok(0) => {
-            if !options.no_mcp {
-                match oah_core::init::mcp::register_detected(&env) {
-                    Ok(entries) => {
-                        for entry in entries {
-                            let verb = match entry.action {
-                                oah_core::init::mcp::McpRegisterAction::Created => "created",
-                                oah_core::init::mcp::McpRegisterAction::Updated => "updated",
-                                oah_core::init::mcp::McpRegisterAction::AlreadyConfigured => {
-                                    "already configured"
-                                }
-                            };
-                            let mut out = stdout.lock();
-                            line(
-                                &mut out,
-                                &format!(
-                                    "MCP server (`oah mcp serve`) for {}: {} ({})",
-                                    entry.target.label(),
-                                    verb,
-                                    entry.path.display()
-                                ),
-                            );
-                        }
-                    }
-                    Err(err) => {
-                        line(
-                            &mut io::stderr().lock(),
-                            &format!("oah init: warning: failed to register MCP server: {err}"),
-                        );
-                    }
-                }
-            }
-            ExitCode::from(0)
-        }
+    ) else {
+        return unsupported_apply(options);
+    };
+    match status {
         Ok(exit) => ExitCode::from(exit),
         Err(error) => {
             line(&mut io::stderr().lock(), &error.to_string());
             ExitCode::from(error.exit)
         }
-    })
+    }
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn unsupported_apply(options: &Options<'_>) -> ExitCode {
+    if let Err(err) = oah_core::init::resolve_answers(
+        &options.given,
+        None,
+        false,
+        false,
+        |_| None,
+        |_| {},
+    ) {
+        line(&mut io::stderr().lock(), &err.to_string());
+        return ExitCode::from(err.exit_code);
+    }
+    line(
+        &mut io::stderr().lock(),
+        "OAH_INIT_UNSUPPORTED: native `oah init` cannot apply this plan because it requires interactive setup, tool or hook installation, companion setup, or tool sign-in. Run `oah init --dry-run` to inspect the plan.",
+    );
+    ExitCode::from(69)
 }
 
 #[cfg(any(target_os = "macos", windows))]
@@ -368,6 +350,10 @@ fn terminal_reply(prompt: &str) -> io::Result<Option<String>> {
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn apply(_: &Options<'_>) -> Option<ExitCode> {
-    None
+fn apply(_: &Options<'_>) -> ExitCode {
+    line(
+        &mut io::stderr().lock(),
+        "OAH_INIT_UNSUPPORTED: native `oah init` apply is not supported on this platform yet. Run `oah init --dry-run` to preview the plan.",
+    );
+    ExitCode::from(69)
 }

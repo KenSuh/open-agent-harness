@@ -15,12 +15,12 @@ pub use agent_files::{
 };
 pub(crate) use agent_files::{FOOTER as INTENT_FOOTER, agent_path};
 #[cfg(any(target_os = "macos", windows))]
-pub use apply::apply_local;
+pub use apply::{apply_local, apply_local_with_mcp};
 pub use hook_plan::{HookAction, HookBackup, HookStep, plan_hooks};
 pub use plan_files::{
     FileAction, FileChange, FileGroup, FilePlanError, FilePlanOptions, plan_files,
 };
-pub use preview::{PreviewError, preview};
+pub use preview::{PreviewError, preview, preview_with_mcp};
 
 use crate::config::{
     ConfigError, JEV_PROVIDER, SourceConfig, SourceTable, SourceValue, Table, Value,

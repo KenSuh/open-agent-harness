@@ -7,6 +7,7 @@
 
 use super::{AgentIdDto, Empty, LoginHintDto, NoticeDto, SignInDto};
 use crate::error::ErrorDto;
+use crate::init::mcp::{McpRegisterAction, McpRegisterReport};
 use crate::plan::{Action, ItemStatus};
 use serde::{Deserialize, Serialize};
 
@@ -289,12 +290,60 @@ pub struct RulesWriteDto {
 pub struct RulesSyncReq {
     /// Approves upgrading the legacy config with this exact SHA-256 before syncing rules.
     pub approve_upgrade: Option<String>,
-    /// Whether to auto-register `oah mcp serve` in detected agent MCP configs (default: true).
+    /// Whether to auto-register `oah mcp serve` in detected agent MCP configs.
+    /// Must be explicitly `Some(true)` at the RPC boundary (defaults to `false`).
     #[serde(default)]
     pub register_mcp: Option<bool>,
 }
 
-/// `rules_sync`: every file written, and why it stopped, if it did.
+/// Per-target outcome of MCP server registration requested alongside `rules_sync`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct McpTargetResultDto {
+    pub target: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub action: McpRegisterAction,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Summary of MCP server registration requested alongside `rules_sync`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct McpRegistrationDto {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub targets: Vec<McpTargetResultDto>,
+}
+
+impl McpRegistrationDto {
+    pub fn from_report(env: &crate::paths::Env, report: &McpRegisterReport) -> Self {
+        Self {
+            ok: !report.has_failures(),
+            command: report
+                .command
+                .as_deref()
+                .map(|cmd| super::display_text(env, cmd)),
+            error: report.error.clone(),
+            targets: report
+                .targets
+                .iter()
+                .map(|entry| McpTargetResultDto {
+                    target: entry.target.id().to_owned(),
+                    label: entry.target.label().to_owned(),
+                    path: entry.display_path.clone(),
+                    action: entry.action,
+                    error: entry.error.clone(),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// `rules_sync`: every file written, why it stopped (if it did), and any requested MCP registration outcomes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RulesSyncDto {
     pub synced: bool,
@@ -302,4 +351,6 @@ pub struct RulesSyncDto {
     pub error: Option<ErrorDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config_backup: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<McpRegistrationDto>,
 }

@@ -1,7 +1,7 @@
 // 한국어: 첫 설정 2~4단계 화면 — 에이전트와 로그인, 프로젝트 규칙, 준비 결과를 실제 응답과 기존 동작으로 보이고 시안처럼 건너뛰기를 허용한다.
 import { useEffect, useState, type ReactNode } from "react";
 import { AgentMark } from "./brand";
-import type { AgentId, AgentOptionDto, AgentStatusDto, ErrorDto, ProjectDto, RulesSyncDto, SectionDto, WorkflowDto } from "./contract";
+import type { AgentId, AgentOptionDto, AgentStatusDto, ErrorDto, McpRegisterAction, McpRegistrationDto, ProjectDto, RulesSyncDto, SectionDto, WorkflowDto } from "./contract";
 import { CoreText, rich, useI18n, type MessageId, type Translate } from "./i18n";
 import { Icon } from "./icons";
 import { parseJevReply } from "./jevContract";
@@ -327,6 +327,20 @@ const WRITE_LABEL: Partial<Record<string, MessageId>> = {
   keep: "Kept as it was",
 };
 
+const MCP_ACTION_LABEL: Record<McpRegisterAction, MessageId> = {
+  created: "Created",
+  updated: "Updated",
+  already_configured: "Already configured",
+  failed: "Failed",
+};
+
+const MCP_ACTION_TONE: Record<McpRegisterAction, SealTone> = {
+  created: "ok",
+  updated: "ok",
+  already_configured: "idle",
+  failed: "fail",
+};
+
 function RulesStep({ transport, projectId, view, rows, onDone, onOpen, reload }: {
   transport: Transport;
   projectId: string;
@@ -339,6 +353,7 @@ function RulesStep({ transport, projectId, view, rows, onDone, onOpen, reload }:
   const { t, loose } = useI18n();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<ErrorDto | null>(null);
+  const [mcpResult, setMcpResult] = useState<McpRegistrationDto | null>(null);
   const [registerMcp, setRegisterMcp] = useState(true);
   const upgrade = view.config_format === "legacy" && view.upgrade_warning && view.config_sha256 ? view.config_sha256 : null;
   const synced = view.rules.synced && upgrade === null;
@@ -350,14 +365,24 @@ function RulesStep({ transport, projectId, view, rows, onDone, onOpen, reload }:
       : { register_mcp: registerMcp };
     transport.rulesSync({ project_id: projectId, input }).then(
       (result: RulesSyncDto) => {
-        if (result.synced) onDone();
-        else {
+        if (result.synced) {
+          if (result.mcp && !result.mcp.ok) {
+            setMcpResult(result.mcp);
+            reload();
+          } else if (synced) {
+            setMcpResult(result.mcp ?? null);
+          } else {
+            onDone();
+          }
+        } else {
+          setMcpResult(null);
           setFailed(result.error ?? { code: "OAH_RULES_NOT_SYNCED", message: t("The rules were not synced."), hint: null });
           reload();
         }
       },
       (raw: unknown) => {
         const error = toErrorDto(raw);
+        setMcpResult(null);
         setFailed(error.code === "OAH_CONFIG_BACKUP_CONFLICT"
           ? { code: error.code, message: t("A different backup already exists at {backup}. Move it to a different name and try again.", { backup: ".oah/config.toml.v0.4.bak" }), hint: null }
           : error);
@@ -444,20 +469,68 @@ function RulesStep({ transport, projectId, view, rows, onDone, onOpen, reload }:
         </div>
       </section>
       {failed ? <ErrorLine error={failed} /> : null}
-      {synced ? null : (
-        <label className="setup-mcp-toggle">
-          <input
-            type="checkbox"
-            data-setup-mcp
-            checked={registerMcp}
-            onChange={(event) => setRegisterMcp(event.target.checked)}
-          />{" "}
-          {t("Register oah mcp serve in detected agent configs")}
-        </label>
-      )}
+      {mcpResult ? (
+        <div
+          className={mcpResult.ok ? "box" : "box box-warn"}
+          role={mcpResult.ok ? "status" : "alert"}
+          data-setup-mcp-result={mcpResult.ok ? "ok" : "partial"}
+        >
+          <strong>
+            {mcpResult.ok
+              ? rich(t("{name} registration complete"), { name: <span translate="no">MCP</span> })
+              : rich(t("{name} registration could not finish for every agent"), { name: <span translate="no">MCP</span> })}
+          </strong>
+          {mcpResult.error ? <p><CoreText text={mcpResult.error} /></p> : null}
+          {mcpResult.targets.length > 0 ? (
+            <ul>
+              {mcpResult.targets.map((item) => (
+                <li key={item.target} data-setup-mcp-target={item.target} data-setup-mcp-action={item.action}>
+                  <strong translate="no">{item.label}</strong>
+                  {item.path ? <> <code translate="no">{item.path}</code></> : null}{" "}
+                  <Seal tone={MCP_ACTION_TONE[item.action]}>{t(MCP_ACTION_LABEL[item.action])}</Seal>
+                  {item.error ? <p><CoreText text={item.error} /></p> : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
+      <label className="setup-mcp-toggle">
+        <input
+          type="checkbox"
+          data-setup-mcp
+          checked={registerMcp}
+          onChange={(event) => setRegisterMcp(event.target.checked)}
+        />{" "}
+        {rich(t("Register {command} in detected agent configs"), { command: <code translate="no">oah mcp serve</code> })}
+      </label>
       <div className="actions setup-actions">
         {synced ? (
-          <button type="button" className="btn btn-primary" data-setup-next onClick={onDone}>{t("Next: Preparation Result")}</button>
+          <>
+            {registerMcp ? (
+              <button
+                type="button"
+                className={mcpResult && !mcpResult.ok ? "btn btn-primary" : "btn"}
+                data-setup-mcp-retry
+                disabled={busy}
+                onClick={apply}
+              >
+                {busy
+                  ? t("Registering…")
+                  : mcpResult && !mcpResult.ok
+                    ? rich(t("Retry {name} registration"), { name: <span translate="no">MCP</span> })
+                    : rich(t("Register {name}"), { name: <span translate="no">MCP</span> })}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className={mcpResult && !mcpResult.ok ? "btn" : "btn btn-primary"}
+              data-setup-next
+              onClick={onDone}
+            >
+              {t("Next: Preparation Result")}
+            </button>
+          </>
         ) : (
           <button type="button" className="btn btn-primary" data-setup-apply disabled={busy} onClick={apply}>
             {busy ? t("Applying…") : upgrade ? t("Upgrade settings and apply") : t("Apply Rules")}

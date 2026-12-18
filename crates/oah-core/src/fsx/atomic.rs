@@ -392,6 +392,71 @@ pub fn publish_new(path: &Path, bytes: &[u8]) -> Result<WriteReceipt, FsxError> 
     verify(path, bytes, || fs::read(path))
 }
 
+/// Writes a new private file (`0600` on Unix) that must not exist yet, never replacing one that does.
+pub(crate) fn publish_new_private(path: &Path, bytes: &[u8]) -> Result<WriteReceipt, FsxError> {
+    let folder = parent_of(path)?;
+    if fs::symlink_metadata(path).is_ok() {
+        return Err(FsxError::new(
+            FsxErrorKind::Exists,
+            path,
+            "already exists and is never overwritten",
+        ));
+    }
+    let temp = create_temp(&folder, path, bytes, TempUse::Private)?;
+    let moved = retry_sharing(|| super::rename_new(&temp, path));
+    match moved {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let _ = fs::remove_file(&temp);
+            return Err(FsxError::new(
+                FsxErrorKind::Exists,
+                path,
+                "already exists and is never overwritten",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+            let linked = fs::hard_link(&temp, path);
+            let _ = fs::remove_file(&temp);
+            match linked {
+                Ok(()) => {}
+                Err(link_err) if link_err.kind() == io::ErrorKind::AlreadyExists => {
+                    return Err(FsxError::new(
+                        FsxErrorKind::Exists,
+                        path,
+                        "already exists and is never overwritten",
+                    ));
+                }
+                Err(link_err) => {
+                    return Err(FsxError::io(
+                        FsxErrorKind::Io,
+                        path,
+                        "cannot publish new private file",
+                        link_err,
+                    ));
+                }
+            }
+        }
+        Err(error) => {
+            let _ = fs::remove_file(&temp);
+            return Err(FsxError::io(
+                FsxErrorKind::Io,
+                path,
+                "cannot publish new private file",
+                error,
+            ));
+        }
+    }
+    sync_folder(&folder).map_err(|error| {
+        FsxError::io(
+            FsxErrorKind::Unverified,
+            path,
+            "written, but the folder could not be synced",
+            error,
+        )
+    })?;
+    verify(path, bytes, || read_regular(path, bytes.len()))
+}
+
 /// Publishes an executable at `path` only after `check` accepted it (CONTRACTS C7).
 ///
 /// The bytes go to a new temporary sibling, whose name ends in `.exe` on Windows, and are flushed; on Unix it

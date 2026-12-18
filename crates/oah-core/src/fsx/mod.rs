@@ -36,7 +36,7 @@ pub(crate) use atomic::Access;
 pub(crate) use atomic::file_identity;
 pub(crate) use atomic::{
     CheckedStage, ObservedFile, RegularOpenError, check_preservable_access, open_regular,
-    open_regular_file, read_regular_optional, regular_file_metadata,
+    open_regular_file, publish_new_private, read_regular_optional, regular_file_metadata,
     write_atomic_preserving_access, write_private_atomic, write_private_atomic_until,
 };
 pub use atomic::{

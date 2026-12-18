@@ -97,6 +97,17 @@ pub fn preview(
     given: &BTreeMap<String, bool>,
     lang: Option<&str>,
     force: bool,
+    out: impl FnMut(&str),
+) -> Result<(), PreviewError> {
+    preview_with_mcp(env, given, lang, force, true, out)
+}
+
+pub fn preview_with_mcp(
+    env: &Env,
+    given: &BTreeMap<String, bool>,
+    lang: Option<&str>,
+    force: bool,
+    register_mcp: bool,
     mut out: impl FnMut(&str),
 ) -> Result<(), PreviewError> {
     let env = env.clone().with("GIT_OPTIONAL_LOCKS", "0");
@@ -123,11 +134,16 @@ pub fn preview(
         notes,
     )?;
     let plan = plan.render;
-    show_plan(&plan, &mut out);
+    let mcp_preview = register_mcp.then(|| super::mcp::preview_detected(&env));
+    show_plan_with_mcp(&plan, mcp_preview.as_ref(), &mut out);
+    let total_changes = plan.changes()
+        + mcp_preview
+            .as_ref()
+            .map_or(0, super::mcp::McpPreviewReport::planned_writes);
     out("Dry run: nothing was written, installed or run. Run oah init without --dry-run to do it.");
     out(&format!(
         "OAH_INIT_DRY_RUN changes={} impact={}",
-        plan.changes(),
+        total_changes,
         plan.map_action()
     ));
     Ok(())
@@ -171,10 +187,19 @@ pub(super) fn project_config(
     Ok(existing.transpose()?)
 }
 
-pub(super) fn show_plan(plan: &RenderPlan, mut out: impl FnMut(&str)) {
+pub(super) fn show_plan_with_mcp(
+    plan: &RenderPlan,
+    mcp: Option<&super::mcp::McpPreviewReport>,
+    mut out: impl FnMut(&str),
+) {
     out("");
     for line in render_plan(plan) {
         out(&line);
+    }
+    if let Some(mcp_report) = mcp {
+        for line in super::mcp::format_preview_lines(mcp_report) {
+            out(&line);
+        }
     }
     out("End of plan.");
 }
