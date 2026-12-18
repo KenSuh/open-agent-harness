@@ -60,9 +60,10 @@ impl Detection {
     }
 
     /// A detection that failed with `problem`: `unsupported-shim` for a refused batch file, else `error`.
+    /// Failed detections never retain version text so untrusted output cannot leak through DTOs.
     pub(crate) fn failed(
         agent: AgentId,
-        version: Option<String>,
+        _version: Option<String>,
         source: Option<String>,
         problem: AgentError,
     ) -> Detection {
@@ -73,7 +74,7 @@ impl Detection {
         Detection {
             agent,
             status,
-            version,
+            version: None,
             source,
             problem: Some(problem),
         }

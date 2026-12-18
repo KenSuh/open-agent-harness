@@ -631,7 +631,15 @@ fn upgrade_for_sync(ctx: &Ctx<'_>, root: &Path, approved_hash: &str) -> Result<b
 /// `rules_sync` for the project at `root`. An approved config upgrade precedes rule writes. A stop after a
 /// successful write is reported in the result with `synced: false`.
 pub fn rules_sync_at(ctx: &Ctx<'_>, root: &Path, req: RulesSyncReq) -> Result<RulesSyncDto, Error> {
-    rules_sync_at_with_lang(ctx, root, req, None)
+    let register_mcp = req.register_mcp == Some(true);
+    let mut result = rules_sync_at_with_lang(ctx, root, req, None)?;
+    if result.synced && register_mcp {
+        let report = crate::init::mcp::register_detected(ctx.env);
+        result.mcp = Some(crate::dto::McpRegistrationDto::from_report(
+            ctx.env, &report,
+        ));
+    }
+    Ok(result)
 }
 
 fn rules_sync_at_with_lang(
@@ -684,6 +692,7 @@ fn rules_sync_at_with_lang(
             .collect(),
         error: result.error.as_ref().map(|error| error.to_dto(ctx.env)),
         config_backup,
+        mcp: None,
     })
 }
 

@@ -104,7 +104,8 @@ impl EngineId {
             Self::Opencode => Some(AgentId::Opencode),
             Self::Copilot => Some(AgentId::Copilot),
             Self::Cursor => Some(AgentId::Cursor),
-            Self::Grok | Self::Custom(_) => None,
+            Self::Grok => Some(AgentId::Grok),
+            Self::Custom(_) => None,
         }
     }
 }

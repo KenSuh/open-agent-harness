@@ -1,4 +1,4 @@
-use super::{Request, Row, Token, jev_difficulty};
+use super::{Request, Row, Token};
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use crate::impact_order::ScoringCandidate;
 use crate::skills::selection::SelectedSkill;
@@ -43,7 +43,6 @@ pub(super) struct PostBody(Body);
 enum Body {
     Probe,
     Wiki(Vec<u8>),
-    Difficulty(jev_difficulty::DifficultyBody),
     DesignStage(Vec<u8>),
     Skills(Vec<u8>),
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -57,7 +56,6 @@ impl PostBody {
             Body::Wiki(bytes) | Body::Skills(bytes) | Body::DesignStage(bytes) => bytes,
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             Body::Impact(bytes) => bytes,
-            Body::Difficulty(body) => body.bytes(),
         }
     }
 }
@@ -105,19 +103,6 @@ pub(crate) fn wiki_request(token: &Token, model: &str, batch: &WikiJevBatch<'_>)
         ROW,
         PostBody(Body::Wiki(payload.to_string().into_bytes())),
         DEADLINE,
-    )
-}
-
-pub(super) fn difficulty_request(
-    token: &Token,
-    body: jev_difficulty::DifficultyBody,
-    deadline: Duration,
-) -> Request {
-    official_post(
-        token,
-        jev_difficulty::ROW,
-        PostBody(Body::Difficulty(body)),
-        deadline,
     )
 }
 
@@ -212,7 +197,7 @@ fn official_post(token: &Token, row: Row, body: PostBody, deadline: Duration) ->
 }
 
 pub(super) fn is_jev_row(row: Row) -> bool {
-    matches!(row, ROW | jev_difficulty::ROW)
+    row == ROW
 }
 
 pub(super) fn is_jev_request(request: &Request) -> bool {
@@ -223,9 +208,6 @@ pub(super) fn is_jev_request(request: &Request) -> bool {
         }
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         (ROW, Some(Body::Impact(_))) => !request.deadline.is_zero() && request.deadline <= DEADLINE,
-        (jev_difficulty::ROW, Some(Body::Difficulty(_))) => {
-            !request.deadline.is_zero() && request.deadline <= DEADLINE
-        }
         _ => false,
     };
     valid_body

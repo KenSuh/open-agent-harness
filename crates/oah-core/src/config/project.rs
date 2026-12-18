@@ -7,7 +7,7 @@ use super::value::{Table, Value};
 use std::fmt;
 use std::path::Path;
 
-/// The seven agents OAH knows, in display order.
+/// The eight agents OAH knows, in display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum AgentId {
     Claude,
@@ -17,10 +17,11 @@ pub enum AgentId {
     Opencode,
     Antigravity,
     Cursor,
+    Grok,
 }
 
 impl AgentId {
-    pub const ALL: [AgentId; 7] = [
+    pub const ALL: [AgentId; 8] = [
         AgentId::Claude,
         AgentId::Codex,
         AgentId::Gemini,
@@ -28,6 +29,7 @@ impl AgentId {
         AgentId::Opencode,
         AgentId::Antigravity,
         AgentId::Cursor,
+        AgentId::Grok,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -39,6 +41,7 @@ impl AgentId {
             AgentId::Opencode => "opencode",
             AgentId::Antigravity => "antigravity",
             AgentId::Cursor => "cursor",
+            AgentId::Grok => "grok",
         }
     }
 

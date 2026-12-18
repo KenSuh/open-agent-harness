@@ -1,7 +1,7 @@
 use super::agent_checks::{
     config_home, gemini_home, opencode_config, read_config, read_config_snapshot,
 };
-use crate::agents::{Probe, Resolution, antigravity, copilot, detect, installed};
+use crate::agents::{Probe, Resolution, antigravity, copilot, detect, grok, installed};
 use crate::config::{AgentId, ConfigFile, Value as TomlValue};
 use crate::dto::{
     AgentMaintenanceAction as Action, AgentMaintenanceReason as Reason,
@@ -218,6 +218,24 @@ fn list_models(probe: &dyn Probe, id: AgentId) -> Result<Vec<AgentModelDto>, ()>
                 })
                 .collect()
         }
+        Grok => {
+            let Some(output) = run_resolved(probe, grok::resolve(probe), &["models"])? else {
+                return Ok(Vec::new());
+            };
+            output
+                .lines()
+                .filter_map(|line| {
+                    let trimmed = line.trim();
+                    let (recommended, rest) = if let Some(rest) = trimmed.strip_prefix("* ") {
+                        (true, rest)
+                    } else {
+                        (false, trimmed.strip_prefix("- ")?)
+                    };
+                    let id = rest.split_whitespace().next()?;
+                    (!id.is_empty()).then_some((id.to_owned(), recommended))
+                })
+                .collect()
+        }
     };
     let mut seen = BTreeSet::new();
     candidates.retain(|(id, _)| model_id(id) && seen.insert(id.clone()));
@@ -275,7 +293,7 @@ fn model_settings(env: &Env, id: AgentId) -> Result<Option<Settings>, Capability
             return opencode_config(env).map(|path| path.map(|path| Settings::Json(path, None)));
         }
         Antigravity => (config_home(env, "", &[".gemini", "antigravity-cli"])?, None),
-        Cursor => return Ok(None),
+        Cursor | Grok => return Ok(None),
     };
     Ok(Some(Settings::Json(folder.join("settings.json"), table)))
 }

@@ -1,14 +1,22 @@
 use super::*;
+use crate::agents::{Os, Probe, Resolution, Resolved, RunError, RunOutput};
 use crate::app::Session;
 use crate::dto::{JevApprovalScope, JevInput};
-use crate::net::{RecordingTransport, Response, jev_probe};
+use crate::net::{
+    Client, NetError, RecordingTransport, Request as NetRequest, Row, Token, jev_probe,
+};
 use crate::paths::Env;
 use crate::project_tools::jev_project;
+use crate::router::{
+    filter::AgentFamily,
+    signals::{PROMPT_SCAN_CHAR_LIMIT, RouterEffort, RouterTier, TaskShape},
+};
 use crate::tasks::{CancelToken, NoProgress};
 use serde_json::Value;
-use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::process::Command;
 use std::sync::Arc;
+use std::time::Duration;
 
 const ENABLED: &str = "[rerank]\nenabled = true\nprovider = 'typesafe'\n";
 const REQUEST: &str = "Synthetic request canary";
@@ -42,12 +50,20 @@ impl Fixture {
                 env.set(name, value);
             }
         }
-        let mut git = Command::new(crate::paths::find_git(&env).unwrap());
+        let git_bin = crate::paths::find_git(&env).unwrap();
+        let mut git = Command::new(&git_bin);
         git.env_clear()
             .envs(env.vars())
             .current_dir(&repo)
             .args(["init", "--quiet"]);
         assert!(git.status().unwrap().success());
+        #[cfg(unix)]
+        {
+            let bin = dir.path().join("bin");
+            fs::create_dir(&bin).unwrap();
+            std::os::unix::fs::symlink(&git_bin, bin.join("git")).unwrap();
+            env.set("PATH", bin.as_os_str());
+        }
         fs::create_dir(repo.join(".oah")).unwrap();
         fs::write(repo.join("ask.txt"), REQUEST).unwrap();
         let transport = Arc::new(RecordingTransport::new());
@@ -60,7 +76,7 @@ impl Fixture {
             transport,
             cancel: CancelToken::new(),
         };
-        fixture.config(ENABLED);
+        fixture.config("");
         fixture
     }
 
@@ -70,10 +86,6 @@ impl Fixture {
 
     fn config(&self, text: &str) {
         fs::write(self.repo.join(".oah/config.toml"), text).unwrap();
-    }
-
-    fn approve(&self, scope: JevApprovalScope) {
-        self.approve_scopes(vec![scope]);
     }
 
     fn approve_scopes(&self, scopes: Vec<JevApprovalScope>) {
@@ -106,12 +118,6 @@ impl Fixture {
         }
     }
 
-    fn answer(&self, confidence: f64) {
-        self.transport.answer(jev_probe::URL, Response::new(200, json!({
-            "answers": { "tier": { "choice": "low", "confidence": confidence, "type": "choice" }}
-        }).to_string().into_bytes()));
-    }
-
     fn record(&self, kind: &str) -> Value {
         serde_json::from_slice(
             &fs::read(judgement_path(&self.state, "trial", kind).unwrap()).unwrap(),
@@ -120,22 +126,302 @@ impl Fixture {
     }
 }
 
-fn synthetic_key(_: &RerankAdmission) -> Result<Token, &'static str> {
-    Token::new("synthetic-transport-sentinel").ok_or("invalid fixture")
+struct FakeAgentProbe {
+    env: Env,
+    binaries: BTreeMap<String, PathBuf>,
+    outputs: BTreeMap<(String, Vec<String>), RunOutput>,
 }
 
-fn forbidden_key(_: &RerankAdmission) -> Result<Token, &'static str> {
-    panic!("credential lookup before admission");
+impl FakeAgentProbe {
+    fn empty(env: &Env) -> Self {
+        Self {
+            env: env.clone(),
+            binaries: BTreeMap::new(),
+            outputs: BTreeMap::new(),
+        }
+    }
+
+    fn with_signed_in_codex(env: &Env) -> Self {
+        let mut probe = Self::empty(env);
+        probe
+            .binaries
+            .insert("codex".into(), PathBuf::from("/usr/local/bin/codex"));
+        probe.outputs.insert(
+            ("codex".into(), vec!["--version".into()]),
+            RunOutput {
+                exit: Some(0),
+                stdout: "codex-cli 0.178.0\n".into(),
+                stderr: String::new(),
+            },
+        );
+        probe.outputs.insert(
+            ("codex".into(), vec!["login".into(), "status".into()]),
+            RunOutput {
+                exit: Some(0),
+                stdout: "Logged in\n".into(),
+                stderr: String::new(),
+            },
+        );
+        probe
+    }
+}
+
+impl Probe for FakeAgentProbe {
+    fn env(&self) -> &Env {
+        &self.env
+    }
+    fn os(&self) -> Os {
+        Os::Macos
+    }
+    fn resolve(&self, command: &str) -> Resolution {
+        match self.binaries.get(command) {
+            Some(path) => Resolution::Found(Resolved {
+                argv: vec![path.clone().into_os_string()],
+                source: path.clone(),
+            }),
+            None => Resolution::Missing,
+        }
+    }
+    fn resolve_in(&self, _command: &str, _folder: &Path) -> Resolution {
+        Resolution::Missing
+    }
+    fn run(
+        &self,
+        program: &Resolved,
+        args: &[&str],
+        _deadline: Duration,
+    ) -> Result<RunOutput, RunError> {
+        let name = program
+            .source
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_owned();
+        let key = (name, args.iter().map(|s| (*s).to_owned()).collect());
+        self.outputs
+            .get(&key)
+            .cloned()
+            .ok_or_else(|| RunError::Launch("unmocked command".into()))
+    }
+    fn exists(&self, _path: &Path) -> bool {
+        false
+    }
 }
 
 #[test]
-fn packet_advice_uses_approved_scope_without_applying_the_suggested_tier() {
+fn local_router_runs_offline_with_zero_key_transport_quota_or_notice_in_clean_and_keyed_setups() {
+    // 1. Clean home: rerank disabled, no key, no consent
+    let clean = Fixture::new();
+    let probe = FakeAgentProbe::empty(clean.ctx().env);
+    jev_project::reset_thread_key_lookups();
+    let report = judge_with_probe(&clean.ctx(), &probe, clean.req("design", &[])).unwrap();
+    assert_eq!(
+        jev_project::thread_key_lookups(),
+        0,
+        "clean local routing must perform zero Jev key lookups"
+    );
+    assert_eq!(report.tier_source, "local-router");
+    assert!(report.used);
+    assert_eq!(report.tier, Tier::High); // design policy floor = high (not legacy max fallback!)
+    assert_eq!(report.jev.status, "unused(disabled-local-router)");
+    assert_eq!(report.jev.tier, None);
+    assert_eq!(report.jev.confidence, None);
+    assert!(clean.transport.requests().is_empty());
+    assert!(!clean.state.join("rerank-circuit.json").exists());
+    // Empty login pool must surface fail-closed refusal from Stages 2/3
+    let refusal = report.routing.as_ref().unwrap().as_ref().unwrap_err();
+    assert_eq!(refusal.code, "OAH_ROUTER_NO_ELIGIBLE_CANDIDATE");
+
+    // 2. Key-configured + consent-approved + strict daily limit = 1:
+    //    local routing must NOT consume Jev quota, emit notices, or hit transport.
+    let keyed = Fixture::new();
+    keyed.config(&format!("{ENABLED}max_requests_per_day = 1\n"));
+    keyed.approve_scopes(vec![JevApprovalScope::Difficulty, JevApprovalScope::Skills]);
+    let env = keyed
+        .ctx()
+        .env
+        .clone()
+        .with("TYPESAFE_API_KEY", "synthetic-transport-sentinel");
+    let session = Session::with_transport(env, keyed.transport.clone());
+    let ctx = session.ctx(&keyed.cancel, &NoProgress);
+
+    jev_project::reset_thread_key_lookups();
+    for _ in 0..3 {
+        let judged = judge(&ctx, keyed.req("packet", &[]), |notice| {
+            panic!("local routing must never emit remote notice: {notice}");
+        })
+        .unwrap();
+        assert_eq!(judged.tier_source, "local-router");
+        assert_eq!(judged.jev.status, "unused(disabled-local-router)");
+        assert_eq!(judged.jev.tier, None);
+        assert_eq!(judged.jev.confidence, None);
+    }
+    assert_eq!(
+        jev_project::thread_key_lookups(),
+        0,
+        "keyed local routing must perform zero Jev key lookups"
+    );
+    assert!(keyed.transport.requests().is_empty());
+    assert!(
+        !keyed.state.join("rerank-circuit.json").exists(),
+        "local routing must never reserve or consume shared Jev daily quota"
+    );
+}
+
+#[test]
+fn low_vs_high_complexity_prompts_with_identical_axes_produce_distinct_local_decisions() {
+    let f = Fixture::new();
+    let probe = FakeAgentProbe::empty(f.ctx().env);
+
+    // Identical axes: kind = packet, no scope, default intensity/reasoning/risk
+    fs::write(f.repo.join("ask.txt"), "Update one typo in README.").unwrap();
+    let low_packet = judge_with_probe(&f.ctx(), &probe, f.req("packet", &[])).unwrap();
+
+    fs::write(
+        f.repo.join("ask.txt"),
+        "First analyze the deadlock and race condition in crates/oah-core/src/router/mod.rs, \
+         prove formal lock invariants, evaluate architecture tradeoffs, debug the failing test, \
+         and implement a fail-closed migration fix with cargo test.",
+    )
+    .unwrap();
+    let high_packet = judge_with_probe(&f.ctx(), &probe, f.req("packet", &[])).unwrap();
+
+    assert_eq!(low_packet.tier_source, "local-router");
+    assert_eq!(high_packet.tier_source, "local-router");
+    assert_eq!(low_packet.tier, Tier::Medium);
+    assert_eq!(high_packet.tier, Tier::High);
+    assert_eq!(
+        low_packet.local_router.as_ref().unwrap().raw_tier,
+        RouterTier::Simple
+    );
+    assert_eq!(
+        low_packet.local_router.as_ref().unwrap().effort,
+        RouterEffort::Medium
+    );
+    assert!(matches!(
+        high_packet.local_router.as_ref().unwrap().raw_tier,
+        RouterTier::Complex | RouterTier::Reasoning
+    ));
+    assert_eq!(
+        high_packet.local_router.as_ref().unwrap().effort,
+        RouterEffort::High
+    );
+    assert!(
+        high_packet.local_router.as_ref().unwrap().weighted_score
+            > low_packet.local_router.as_ref().unwrap().weighted_score
+    );
+
+    // Design: short request still uses local router + policy floor (high, NOT legacy max!)
+    fs::write(f.repo.join("ask.txt"), "Short design note.").unwrap();
+    let low_design = judge_with_probe(&f.ctx(), &probe, f.req("design", &[])).unwrap();
+    assert_eq!(low_design.tier_source, "local-router");
+    assert_eq!(low_design.tier, Tier::High);
+    assert_eq!(
+        low_design.local_router.as_ref().unwrap().raw_tier,
+        RouterTier::Simple
+    );
+    assert_eq!(
+        low_design.local_router.as_ref().unwrap().tier,
+        RouterTier::Complex
+    );
+    assert_eq!(
+        low_design.local_router.as_ref().unwrap().effort,
+        RouterEffort::High
+    );
+    // Jev provenance stays strictly unused/null
+    assert_eq!(low_design.jev.status, "unused(disabled-local-router)");
+    assert_eq!(low_design.jev.confidence, None);
+
+    let record = f.record("design");
+    assert_eq!(record["tier"], "high");
+    assert_eq!(record["tier_source"], "local-router");
+    assert_eq!(record["jev_status"], "unused(disabled-local-router)");
+    assert_eq!(record["jev_tier"], Value::Null);
+    assert_eq!(record["jev_confidence"], Value::Null);
+    assert_eq!(record["local_router_effort"], "high");
+}
+
+#[test]
+fn judge_wires_all_three_stages_and_selects_signed_in_catalog_candidate() {
+    let f = Fixture::new();
+    let models_dir = f.state.join("models");
+    fs::create_dir_all(&models_dir).unwrap();
+    fs::write(
+        models_dir.join("catalog.json"),
+        serde_json::to_vec(&json!({
+            "codex": {
+                "models": [
+                    {
+                        "name": "gpt-6.1-sol",
+                        "listed": true,
+                        "available": true,
+                        "marked_dead": false,
+                        "efforts": ["low", "medium", "high"],
+                        "context_window": 200000,
+                        "max_output_tokens": 32768
+                    }
+                ]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        f.repo.join("ask.txt"),
+        "Implement a bounded parser in crates/oah-core/src/router/signals.rs.",
+    )
+    .unwrap();
+
+    let probe = FakeAgentProbe::with_signed_in_codex(f.ctx().env);
+    let judged = judge_with_probe(&f.ctx(), &probe, f.req("packet", &[])).unwrap();
+    let routed = judged
+        .routing
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .expect("signed-in codex candidate should be selected");
+    assert_eq!(routed.selected.agent, AgentFamily::Codex);
+    assert_eq!(routed.selected.model_id, "gpt-6.1-sol");
+    assert!(matches!(
+        routed.selected.effort,
+        RouterEffort::Low | RouterEffort::Medium | RouterEffort::High
+    ));
+}
+
+#[test]
+fn packet_stage_plans_use_local_router_with_zero_remote_difficulty_calls_or_notices() {
+    use crate::net::Response;
     use crate::packet_render::{StagePlanOptions, stage_plans};
 
+    // 1. Clean configuration (no key, no consent, empty skills): zero key lookups!
+    let clean = Fixture::new();
+    clean.config("[skills]\ntelemetry = false\n");
+    let scope = ["src/code.rs", "README.md"];
+    jev_project::reset_thread_key_lookups();
+    let clean_plans = stage_plans(
+        &clean.ctx(),
+        &clean.repo,
+        &clean.state,
+        &scope,
+        StagePlanOptions::default(),
+        |notice| panic!("clean packet render must never emit remote notice: {notice}"),
+    )
+    .unwrap();
+    assert_eq!(
+        jev_project::thread_key_lookups(),
+        0,
+        "clean empty-skill packet render must perform zero key lookups"
+    );
+    assert!(clean_plans.stages.iter().all(|plan| {
+        plan.advice.starts_with("local-router tier=") && plan.rerank == "unused(not-enabled)"
+    }));
+
+    // 2. Approved, keyed, empty-skill configuration: zero key lookups (returns unused(no-candidates) BEFORE lookup)!
     let f = Fixture::new();
-    f.config(&format!("{ENABLED}[skills]\ntelemetry = false\n"));
+    f.config(&format!(
+        "{ENABLED}max_requests_per_day = 1\n[skills]\ntelemetry = false\n"
+    ));
     f.approve_scopes(vec![JevApprovalScope::Skills, JevApprovalScope::Difficulty]);
-    f.answer(0.4);
     let env = f
         .ctx()
         .env
@@ -143,8 +429,8 @@ fn packet_advice_uses_approved_scope_without_applying_the_suggested_tier() {
         .with("TYPESAFE_API_KEY", "synthetic-transport-sentinel");
     let session = Session::with_transport(env, f.transport.clone());
     let ctx = session.ctx(&f.cancel, &NoProgress);
-    let scope = ["src/code.rs", "README.md"];
     let mut notices = Vec::new();
+    jev_project::reset_thread_key_lookups();
     let plans = stage_plans(
         &ctx,
         &f.repo,
@@ -156,24 +442,76 @@ fn packet_advice_uses_approved_scope_without_applying_the_suggested_tier() {
         },
     )
     .unwrap();
-    assert_eq!(notices, [NOTICE]);
+
+    // Zero key lookups, zero false remote notices, zero remote requests, zero quota spent!
+    assert_eq!(
+        jev_project::thread_key_lookups(),
+        0,
+        "keyed empty-skill packet render must return unused(no-candidates) before any key lookup"
+    );
+    assert!(notices.is_empty(), "unexpected notices: {notices:?}");
     assert_eq!(plans.stages.len(), 3);
-    assert!(plans.stages.iter().all(|plan| plan.tier == Tier::Medium
-        && plan.advice == "used tier=low"
-        && plan.rerank == "unused(no-candidates)"));
-    let requests = f.transport.requests();
-    assert_eq!(requests.len(), 3);
-    for (request, plan) in requests.iter().zip(plans.stages) {
-        let body: Value = serde_json::from_slice(request.body().unwrap()).unwrap();
-        assert_eq!(body["state"]["work"], "### Scope\nsrc/code.rs\nREADME.md");
-        assert_eq!(body["state"]["axes"]["kind"], plan.axes.kind);
-    }
+    assert!(plans.stages.iter().all(|plan| {
+        plan.tier == Tier::Medium
+            && plan.advice.starts_with("local-router tier=")
+            && plan.advice.contains("effort=")
+            && plan.rerank == "unused(no-candidates)"
+    }));
+    assert!(f.transport.requests().is_empty());
+    assert!(!f.state.join("rerank-circuit.json").exists());
     assert!(
         !judgement_path(&f.state, "trial", "packet")
             .unwrap()
             .exists()
     );
-    f.transport.clear();
+
+    // 3. Real skill candidate with keyed + approved Skills scope keeps real skill reranking enabled!
+    let skill_dir = f.repo.join(".agents/skills/demo-rust");
+    fs::create_dir_all(&skill_dir).unwrap();
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: demo-rust\ndescription: Rust verification skill for src/code.rs\n---\nCheck Rust invariants.\n",
+    )
+    .unwrap();
+    f.config(&format!(
+        "{ENABLED}max_requests_per_day = 10\n[skills]\ntelemetry = false\nrules = [{{ skill = \"demo-rust\", reason = \"rust check\" }}]\n"
+    ));
+    f.transport.answer(
+        jev_probe::URL,
+        Response::new(
+            200,
+            serde_json::to_vec(&json!({
+                "answers": {
+                    "c0": {"type": "noul", "noul": 0.92}
+                }
+            }))
+            .unwrap(),
+        ),
+    );
+    jev_project::reset_thread_key_lookups();
+    let with_skill = stage_plans(
+        &ctx,
+        &f.repo,
+        &f.state,
+        &scope,
+        StagePlanOptions::default(),
+        |_| {},
+    )
+    .unwrap();
+    assert!(
+        jev_project::thread_key_lookups() > 0,
+        "non-empty skill candidates must still resolve the Jev key for real skill reranking"
+    );
+    assert!(
+        with_skill.stages.iter().any(|plan| plan.rerank == "used"),
+        "real skill reranking must remain enabled when skill candidates exist: {:?}",
+        with_skill
+            .stages
+            .iter()
+            .map(|p| (&p.stage, &p.rerank))
+            .collect::<Vec<_>>()
+    );
+    assert!(!f.transport.requests().is_empty());
 
     let options = StagePlanOptions {
         no_rerank: true,
@@ -183,259 +521,69 @@ fn packet_advice_uses_approved_scope_without_applying_the_suggested_tier() {
         panic!("unexpected notice")
     })
     .unwrap();
-    assert!(
-        disabled
-            .stages
-            .iter()
-            .all(|plan| plan.advice == "unused(disabled-by-brief)"
-                && plan.rerank == "unused(disabled-by-brief)")
-    );
-    assert!(f.transport.requests().is_empty());
+    assert!(disabled.stages.iter().all(|plan| {
+        plan.advice == "unused(disabled-by-brief)" && plan.rerank == "unused(disabled-by-brief)"
+    }));
 }
 
 #[test]
-fn approval_is_scope_and_destination_bound_before_credential_lookup() {
-    let f = Fixture::new();
-    for scope in [None, Some(JevApprovalScope::Impact)] {
-        if let Some(scope) = scope {
-            f.approve(scope);
-        }
-        let report = judge_with(
-            &f.ctx(),
-            f.req("design", &[]),
-            |_| panic!("unexpected notice"),
-            forbidden_key,
-        )
-        .unwrap();
-        assert_eq!(report.jev.status, "unused(no-consent)");
-        assert_eq!((report.tier, report.rule.tier), (Tier::Max, Tier::High));
+fn judge_refuses_malformed_effort_caps_and_tier_efforts_fail_closed() {
+    for bad_cfg in [
+        "[engines.codex.effort_caps]\n'gpt-6.1-terra' = 0\n",
+        "[engines.codex.tiers.medium]\neffort = 'bogus'\n",
+    ] {
+        let f = Fixture::new();
+        f.config(bad_cfg);
+        let probe = FakeAgentProbe::with_signed_in_codex(f.ctx().env);
+        let err = judge_with_probe(&f.ctx(), &probe, f.req("packet", &[]))
+            .err()
+            .expect("malformed config must fail closed");
+        assert!(
+            err.contains("OAH_CONFIG_INVALID:"),
+            "bad_cfg={bad_cfg:?} expected OAH_CONFIG_INVALID, got: {err}"
+        );
+        assert!(
+            !judgement_path(&f.state, "trial", "packet")
+                .unwrap()
+                .exists(),
+            "malformed config must fail before writing a judgement record"
+        );
     }
-    f.approve(JevApprovalScope::Difficulty);
-    f.config(&format!("{ENABLED}[rerank.typesafe]\nmodel = 'changed'\n"));
-    let report = judge_with(
-        &f.ctx(),
-        f.req("packet", &[]),
-        |_| panic!("unexpected notice"),
-        forbidden_key,
-    )
-    .unwrap();
-    assert_eq!(report.jev.status, "unused(consent-stale)");
-    f.config(&format!("{ENABLED}[rerank.typesafe]\nurl = 'https://example.invalid/v1'\nkey_name = 'ALTERNATE_KEY'\n"));
-    let report = judge_with(
-        &f.ctx(),
-        f.req("packet", &[]),
-        |_| panic!("unexpected notice"),
-        forbidden_key,
-    )
-    .unwrap();
-    assert_eq!(report.jev.status, "unused(destination)");
-    f.config(ENABLED);
-    let disabled = jev_project::run(&f.ctx(), &f.repo, &JevInput::Disable, || {
-        panic!("consent read credentials")
-    })
-    .unwrap()
-    .finish();
-    assert!(disabled.ok);
-    let report = judge_with(
-        &f.ctx(),
-        f.req("packet", &[]),
-        |_| panic!("unexpected notice"),
-        forbidden_key,
-    )
-    .unwrap();
-    assert_eq!(report.jev.status, "unused(consent-revoked)");
-    assert!(f.transport.requests().is_empty());
 }
 
 #[test]
-fn synthetic_choice_counts_at_threshold_and_applies_the_kind_floor() {
-    let f = Fixture::new();
-    f.approve(JevApprovalScope::Difficulty);
-    f.answer(0.6);
-    fs::write(
-        f.repo.join("ask.txt"),
-        format!("\u{feff}\r\n {REQUEST}\r\n\r\n"),
-    )
-    .unwrap();
-    let notices = Cell::new(0);
-    let report = judge_with(
-        &f.ctx(),
-        f.req("design", &["docs\\one.md", "docs/./ONE.md"]),
-        |warning| {
-            assert_eq!(warning, NOTICE);
-            notices.set(notices.get() + 1);
-        },
-        synthetic_key,
-    )
-    .unwrap();
-    assert!(report.used);
-    assert_eq!(
-        (report.tier, report.jev.tier),
-        (Tier::High, Some(Tier::Low))
-    );
-    assert_eq!(
-        report.reasons,
-        ["jev low at confidence 0.6", "floor high: jev asked low"]
-    );
-    let sent = f.transport.requests();
-    let mut wrong_path = sent[0].clone();
-    wrong_path.url.push_str("/other");
-    assert!(crate::net::check(&wrong_path).is_err());
-    let mut excessive_time = sent[0].clone();
-    excessive_time.deadline = Duration::from_secs(11);
-    assert!(crate::net::check(&excessive_time).is_err());
-    assert!(
-        crate::net::check(&crate::net::Request::get(
-            sent[0].row,
-            jev_probe::URL,
-            sent[0].limit,
-            sent[0].deadline
-        ))
-        .is_err()
-    );
-    let payload: Value = serde_json::from_slice(sent[0].body().unwrap()).unwrap();
-    assert_eq!(
-        payload["state"],
-        json!({
-            "work": format!("### Request\n {REQUEST}\n### Scope\ndocs/one.md"),
-            "axes": {"kind": "design", "intensity": "low", "reasoning": "low", "risk": "normal"}
-        })
-    );
-    assert_eq!(payload["questions"]["tier"]["type"], "choice");
-    assert_eq!(payload["model"], "jev-latest");
-    assert!(!format!("{:?}", sent[0]).contains(REQUEST));
-    assert!(!format!("{:?}", sent[0]).contains("synthetic-transport-sentinel"));
-    let record = f.record("design");
-    assert_eq!(record.as_object().unwrap().len(), 8);
-    assert_eq!(record["tier"], "high");
-    assert_eq!(record["jev_tier"], "low");
-    for held in [REQUEST, "docs/one.md", "synthetic-transport-sentinel"] {
-        assert!(!record.to_string().contains(held));
-    }
-    f.answer(0.5999);
-    let report = judge_with(
-        &f.ctx(),
-        f.req("design", &[]),
-        |_| panic!("notice repeated"),
-        synthetic_key,
-    )
-    .unwrap();
-    assert_eq!((report.tier, report.used), (Tier::Max, false));
-    assert_eq!(report.jev.status, "below-threshold 0.6");
-    assert_eq!(f.record("design")["jev_confidence"], 0.5999);
-    assert_eq!(notices.get(), 1);
-}
-
-#[test]
-fn difficulty_transport_refuses_wrong_body_variants_and_zero_deadline() {
-    let f = Fixture::new();
-    f.approve(JevApprovalScope::Difficulty);
-    f.answer(0.9);
-    judge_with(&f.ctx(), f.req("packet", &[]), |_| {}, synthetic_key).unwrap();
-    let mut difficulty = f.transport.requests().remove(0);
+fn retired_difficulty_row_11_is_refused_while_live_jev_requests_keep_policy() {
     let key = Token::new("synthetic-transport-sentinel").unwrap();
+    let retired_row = Row {
+        number: 11,
+        host: "api.typesafe.ai",
+        token: true,
+    };
+    let retired_req =
+        NetRequest::get(retired_row, jev_probe::URL, 4096, Duration::from_secs(5)).bearer(&key);
     let mut probe = jev_probe::request(&key);
-    probe.row = difficulty.row;
-    let mut wiki = jev_probe::wiki_request(
-        &key,
-        "jev-latest",
-        &jev_probe::WikiJevBatch::new(&[jev_probe::WikiJevDocument {
-            excerpt: "Synthetic excerpt",
-            topic: "Synthetic topic",
-        }])
-        .unwrap(),
-    );
-    wiki.row = difficulty.row;
-    let mut zero = difficulty.clone();
-    zero.deadline = Duration::ZERO;
-    difficulty.row = jev_probe::request(&key).row;
+    probe.deadline = Duration::ZERO;
     let checked = RecordingTransport::new();
     let client = Client::new(&checked);
-    for request in [probe, wiki, difficulty, zero] {
-        assert!(matches!(
-            client.send(&request),
-            Err(crate::net::NetError::Refused { .. })
-        ));
+    for req in [retired_req, probe] {
+        assert!(matches!(client.send(&req), Err(NetError::Refused { .. })));
     }
     assert!(checked.requests().is_empty());
 }
 
 #[test]
-#[ignore = "requires the pinned released Python checkout via OAH_WORKER_TIER_ORACLE"]
-fn difficulty_choice_payload_matches_the_released_builder() {
-    let f = Fixture::new();
-    f.approve(JevApprovalScope::Difficulty);
-    f.answer(0.9);
-    let text = format!("\r\n {REQUEST} 🪁\r\n");
-    let scope = "docs/notes.md";
-    fs::write(f.repo.join("ask.txt"), &text).unwrap();
-    judge_with(&f.ctx(), f.req("packet", &[scope]), |_| {}, synthetic_key).unwrap();
-    let requests = f.transport.requests();
-    assert_eq!(requests.len(), 1);
-    let observed: Value = serde_json::from_slice(requests[0].body().unwrap()).unwrap();
-
-    let oracle = std::env::var_os("OAH_WORKER_TIER_ORACLE").expect("released checkout");
-    let python = std::env::var_os("OAH_WORKER_TIER_PYTHON").unwrap_or_else(|| "python3.14".into());
-    let expected = Command::new(python)
-        .env_clear()
-        .envs(f.session.env().vars())
-        .current_dir(&f.repo)
-        .args([
-            "-I",
-            "-S",
-            "-B",
-            "-c",
-            r#"
-import json
-from pathlib import Path
-import sys
-sys.path.insert(0, str(Path(sys.argv[1]) / 'src'))
-from oah import __version__
-from oah.rerank import request_work
-from oah.rerank.typesafe import build_advice_request
-assert __version__ == '1.7.14'
-axes = {'kind': 'packet', 'intensity': 'low', 'reasoning': 'low', 'risk': 'normal'}
-work = request_work(sys.argv[2], [sys.argv[3]])
-print(json.dumps(build_advice_request('jev-latest', axes, work.text)))
-"#,
-        ])
-        .arg(oracle)
-        .args([&text, scope])
-        .output()
-        .unwrap();
-    assert!(expected.status.success(), "{expected:?}");
-    assert_eq!(
-        observed,
-        serde_json::from_slice::<Value>(&expected.stdout).unwrap()
-    );
-}
-
-#[test]
-fn cancellation_stops_difficulty_before_key_lookup_and_before_send() {
+fn cancellation_stops_local_judgement_before_writing_state() {
     let cancelled = Fixture::new();
-    cancelled.approve(JevApprovalScope::Difficulty);
     cancelled.cancel.cancel();
-    let result = judge_with(
-        &cancelled.ctx(),
-        cancelled.req("packet", &[]),
-        |_| panic!("cancelled advice displayed notice"),
-        forbidden_key,
-    );
-    assert!(matches!(result, Err(error) if error.contains(crate::error::codes::TASK_CANCELLED)));
+    let probe = FakeAgentProbe::empty(cancelled.ctx().env);
+    let result = judge_with_probe(&cancelled.ctx(), &probe, cancelled.req("packet", &[]));
+    assert!(matches!(
+        result,
+        Err(error) if error.contains(crate::error::codes::TASK_CANCELLED)
+    ));
     assert!(cancelled.transport.requests().is_empty());
-
-    let admitted = Fixture::new();
-    admitted.approve(JevApprovalScope::Difficulty);
-    let result = judge_with(
-        &admitted.ctx(),
-        admitted.req("packet", &[]),
-        |_| admitted.cancel.cancel(),
-        synthetic_key,
-    );
-    assert!(matches!(result, Err(error) if error.contains(crate::error::codes::TASK_CANCELLED)));
-    assert!(admitted.transport.requests().is_empty());
     assert!(
-        !judgement_path(&admitted.state, "trial", "packet")
+        !judgement_path(&cancelled.state, "trial", "packet")
             .unwrap()
             .exists()
     );
@@ -483,54 +631,29 @@ fn normalizes_an_in_repo_link_and_refuses_a_link_leading_outside() {
 }
 
 #[test]
-fn truncation_is_unicode_safe_and_privacy_scans_the_full_request() {
+fn one_mib_request_bounds_scan_preserves_long_context_and_never_leaks_secrets() {
     let f = Fixture::new();
-    f.approve(JevApprovalScope::Difficulty);
-    f.answer(0.8);
-    let prefix = "😀".repeat(16_000);
-    fs::write(f.repo.join("ask.txt"), &prefix).unwrap();
-    let ask = |key| judge_with(&f.ctx(), f.req("packet", &["docs/final.md"]), |_| (), key).unwrap();
-    let judged = ask(synthetic_key as fn(&RerankAdmission) -> _);
-    assert!(judged.jev.truncated);
-    let sent = f.transport.requests();
-    let payload: Value = serde_json::from_slice(sent[0].body().unwrap()).unwrap();
-    let work = payload["state"]["work"].as_str().unwrap();
-    assert_eq!(work.chars().count(), 16_000);
-    assert!(work.ends_with('😀'));
+    let probe = FakeAgentProbe::empty(f.ctx().env);
+
+    // 1 MiB UTF-8 multi-byte prompt (262,144 emoji chars = 1,048,576 bytes)
+    let one_mib = "😀".repeat(262_144);
+    assert_eq!(one_mib.len(), 1024 * 1024);
+    fs::write(f.repo.join("ask.txt"), &one_mib).unwrap();
+    let judged = judge_with_probe(&f.ctx(), &probe, f.req("packet", &["docs/final.md"])).unwrap();
+    let stage1 = judged.local_router.as_ref().unwrap();
+    assert_eq!(judged.work_text.chars().count(), PROMPT_SCAN_CHAR_LIMIT);
+    assert!(judged.full_bytes >= 1024 * 1024);
+    assert!(stage1.estimated_tokens >= 262_144);
+    assert_eq!(stage1.shape, TaskShape::LongContext);
+    assert_eq!(judged.tier, Tier::High);
+    assert!(f.transport.requests().is_empty());
+
+    // Privacy guard: secret token after the scan window is flagged, never transmitted, never persisted
     let held = "s".to_owned() + "k-" + &"A".repeat(24);
+    let prefix = "😀".repeat(PROMPT_SCAN_CHAR_LIMIT + 100);
     fs::write(f.repo.join("ask.txt"), format!("{prefix}\n{held}")).unwrap();
-    let judged = ask(forbidden_key);
-    assert!(judged.jev.truncated);
-    assert_eq!(judged.jev.status, "unused(secret)");
+    let judged = judge_with_probe(&f.ctx(), &probe, f.req("packet", &["docs/final.md"])).unwrap();
     assert!(judged.warning.unwrap().contains("the request text"));
-    assert_eq!(f.transport.requests().len(), 1);
+    assert!(f.transport.requests().is_empty());
     assert!(!f.record("packet").to_string().contains(&held));
-}
-
-#[test]
-fn uses_public_fallback_when_provider_fails_or_budget_expires() {
-    let f = Fixture::new();
-    f.config(&format!("{ENABLED}circuit_failures = 1\n"));
-    f.approve(JevApprovalScope::Difficulty);
-    f.transport
-        .answer(jev_probe::URL, Response::new(529, Vec::new()));
-    let result = judge_with(&f.ctx(), f.req("packet", &[]), |_| (), synthetic_key).unwrap();
-    assert_eq!(result.jev.status, "unused(error:overloaded)");
-    assert_eq!(result.tier, Tier::Medium);
-    let result = judge_with(&f.ctx(), f.req("packet", &[]), |_| (), forbidden_key).unwrap();
-    assert_eq!(result.jev.status, "unused(circuit-open)");
-    assert_eq!(f.transport.requests().len(), 1);
-
-    let f = Fixture::new();
-    f.config(&format!("{ENABLED}max_requests_per_day = 1\n"));
-    f.approve(JevApprovalScope::Difficulty);
-    f.transport.answer(
-        jev_probe::URL,
-        Response::new(200, b"{\"answers\":{}}".to_vec()),
-    );
-    let result = judge_with(&f.ctx(), f.req("packet", &[]), |_| (), synthetic_key).unwrap();
-    assert_eq!(result.jev.status, "unused(error:bad-response)");
-    let result = judge_with(&f.ctx(), f.req("packet", &[]), |_| (), forbidden_key).unwrap();
-    assert_eq!(result.jev.status, "unused(daily-limit)");
-    assert_eq!(f.transport.requests().len(), 1);
 }

@@ -152,7 +152,7 @@ unverified = ["U-1"]
 [gemini.sign_in]
 status = "unknown"
 basis = "docs"
-source = "[S9] security.auth.selectedType names a method, not a session"
+source = "[S9] security.auth.selectedType names a method, not a session; local files and env vars do not verify a live Workspace/Business session"
 os = []
 verified_on = ""
 unverified = ["U-1"]
@@ -461,6 +461,70 @@ os = []
 verified_on = ""
 unverified = ["U-20"]
 
+[grok.detect]
+status = "verified"
+basis = "measured"
+source = "grok --version on macOS (PATH or ~/.grok/bin/grok)"
+os = ["macos"]
+verified_on = "1.0.112"
+unverified = []
+
+[grok.sign_in]
+status = "unknown"
+basis = "docs"
+source = "grok has no dedicated auth-status subcommand; signed-out grok models observed on macOS 1.0.112, authenticated live status check is open"
+os = []
+verified_on = ""
+unverified = ["U-23"]
+
+[grok.skills_link]
+status = "unknown"
+basis = "docs"
+source = "EVIDENCE-MATRIX U-10: ~/.grok/skills symlink behaviour not yet measured"
+os = []
+verified_on = ""
+unverified = ["U-10"]
+
+[grok.native_switch]
+status = "unknown"
+basis = "docs"
+source = "Grok CLI per-skill disable key in ~/.grok/config.toml is open"
+os = []
+verified_on = ""
+unverified = []
+
+[grok.model_write]
+status = "unknown"
+basis = "docs"
+source = "Grok CLI default model write in ~/.grok/config.toml is not yet measured"
+os = []
+verified_on = ""
+unverified = []
+
+[grok.model_read]
+status = "unknown"
+basis = "docs"
+source = "EVIDENCE-MATRIX U-22"
+os = []
+verified_on = ""
+unverified = ["U-22"]
+
+[grok.hook_prompt]
+status = "unknown"
+basis = "docs"
+source = "Grok CLI prompt hook format is not yet measured"
+os = []
+verified_on = ""
+unverified = []
+
+[grok.pack_update]
+status = "unknown"
+basis = "docs"
+source = "EVIDENCE-MATRIX U-20: grok plugin update listed in grok plugin --help"
+os = []
+verified_on = ""
+unverified = ["U-20"]
+
 # Items of EVIDENCE-MATRIX.md still open for the entries above, with what settles each.
 [open]
 U-1 = "Gemini CLI install locations beyond PATH and a non-interactive sign-in status: gemini --help, the authentication doc"
@@ -475,4 +539,5 @@ U-11a = "Claude Code skillOverrides at user level and for plugin skill names: an
 U-12c = "Codex plugin update and remove commands: the CLI's help"
 U-20 = "Pack update and hold behaviour per agent: an evidence session with a test pack in a temporary config folder"
 U-22 = "When each agent reads its model setting: the reload check of section 7.5 as an evidence session"
+U-23 = "Grok CLI authenticated sign-in status command or verified live grok models output in a signed-in profile"
 N-7 = "A command name shared by unrelated tools: confirm the Cursor CLI's identity before recording it"

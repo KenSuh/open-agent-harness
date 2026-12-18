@@ -7,7 +7,7 @@ import { DesktopLifecycle } from "./desktop-lifecycle";
 import { AgentRoster, AgentsView } from "./agents";
 import { ProjectTools, TeamWorkflow, type ToolsSection } from "./workflow";
 import { Home, NextStep, type HomeTarget } from "./home";
-import { AutoProgressView, VerificationView, WorkingView, type AutoTarget } from "./project-activity";
+import { VerificationView, WorkingView } from "./project-activity";
 import { SupervisorView } from "./supervisor";
 import { createActivityReader } from "./activity-reader";
 import { JevAutoSettings } from "./jev-auto-settings";
@@ -36,8 +36,17 @@ import { useController, type CliRetry, type Load, type RefreshTask, type Toast }
 
 /** `explore` is discovery and `installed` is skill management; the ids stay as they were for every saved hook. */
 export type Page =
-  | "home" | "next" | "wiki" | "impact" | "working" | "verification" | "supervisor" | "auto"
+  | "home" | "next" | "wiki" | "impact" | "working" | "verification" | "supervisor"
   | "explore" | "installed" | "plugins" | "team-workflow" | "project-tools" | "settings" | "setup";
+
+/** Legacy page IDs kept only so saved state or deep links redirect cleanly instead of dead-ending. */
+export type LegacyPage = "auto";
+
+/** Maps removed legacy page IDs (`auto` -> `supervisor`) so saved state or bookmarks keep working. */
+export function normalizePage(page: Page | LegacyPage | undefined): Page {
+  if (!page) return "home";
+  return page === "auto" ? "supervisor" : page;
+}
 
 /** Where the main area is: one of the section pages, or the Agents view (all agents, or one agent's detail). */
 type View =
@@ -59,12 +68,11 @@ const NAV: ReadonlyArray<{ readonly group: MessageId | null; readonly items: rea
     group: "This project",
     items: [
       { id: "next", label: "Next Step", icon: "folder" },
-      { id: "auto", label: "Auto Progress", icon: "spark" },
+      { id: "supervisor", label: "Supervisor", icon: "bot" },
       { id: "wiki", label: "Wiki", icon: "book" },
       { id: "impact", label: "Impact Map", icon: "map" },
       { id: "working", label: "Working", icon: "lock" },
       { id: "verification", label: "Verification", icon: "clipboard" },
-      { id: "supervisor", label: "Supervisor", icon: "bot" },
       { id: "team-workflow", label: "Team Workflow", icon: "flow" },
       { id: "project-tools", label: "Project Settings", icon: "gear" },
     ],
@@ -83,7 +91,7 @@ const NAV: ReadonlyArray<{ readonly group: MessageId | null; readonly items: rea
 const FOOT: readonly PageItem[] = [{ id: "settings", label: "Settings", icon: "gear" }];
 
 /** Pages that draw their own head (art, crumb and a sentence title); the shell keeps its title for assistive technology. */
-const OWN_HEAD: ReadonlySet<Page> = new Set(["home", "next", "working", "verification", "auto", "setup"]);
+const OWN_HEAD: ReadonlySet<Page> = new Set(["home", "next", "working", "verification", "setup"]);
 
 /** Pages the design draws at its wide measure; the rest keep the 860 px reading width. */
 const WIDE: ReadonlySet<string> = new Set(["working", "supervisor", "wiki", "impact", "explore", "installed", "plugins", "agents"]);
@@ -104,7 +112,6 @@ const NEEDS_PROJECT: Partial<Record<Page, MessageId>> = {
   impact: "Open a project to see its Impact Map. Nothing is read until you do.",
   working: "Open a project to see who is working on what. Nothing is read until you do.",
   verification: "Open a project to see its evidence gates. Nothing is read until you do.",
-  auto: "Open a project to see whether OAH follows its work. Nothing is read until you do.",
   "project-tools": "Open a project to see its wiki, Impact Map and Jev settings. Nothing is read until you do.",
   "team-workflow": "Open a project to choose which agent does each section. Nothing to show.",
 };
@@ -262,9 +269,9 @@ function NoProject({ text, busy, onOpen }: { text: string; busy: boolean; onOpen
 
 type Controller = ReturnType<typeof useController>;
 
-/** `initialPage` is the page the window opens on; without one it opens on Home. */
+/** `initialPage` is the page the window opens on; without one it opens on Home. Legacy `"auto"` maps to `"supervisor"`. */
 export function App({ transport, initialPage, lifecycle }: {
-  transport: Transport; initialPage?: Page; lifecycle?: LifecycleTransport;
+  transport: Transport; initialPage?: Page | LegacyPage; lifecycle?: LifecycleTransport;
 }) {
   const c = useController(transport);
   const { locale } = c;
@@ -273,7 +280,7 @@ export function App({ transport, initialPage, lifecycle }: {
   }, [locale]);
   return (
     <I18nProvider locale={locale}>
-      <Shell transport={transport} c={c} initialPage={initialPage ?? "home"} lifecycle={lifecycle} />
+      <Shell transport={transport} c={c} initialPage={normalizePage(initialPage)} lifecycle={lifecycle} />
     </I18nProvider>
   );
 }
@@ -406,10 +413,12 @@ function Shell({ transport, c, initialPage, lifecycle }: {
       }
     });
   };
-  const goHome = (target: HomeTarget | AutoTarget) => {
+  const goHome = (target: HomeTarget) => {
     if (target === "agents") setView({ page: "agents", agent: null });
-    else if (target === "preparation") setView({ page: "setup", step: "result" });
-    else setView({ page: target });
+    else if (target === "settings") {
+      setSettingsTab("general");
+      setView({ page: "settings" });
+    } else setView({ page: target });
   };
   useEffect(() => {
     if (picked && picked.id === shownProjectId) {
@@ -660,6 +669,7 @@ function Shell({ transport, c, initialPage, lifecycle }: {
                 <NoProject text={t(needsProject)} busy={c.projectBusy} onOpen={() => openProject()} />
               ) : page === "home" ? (
                 <Home transport={transport} project={project} busy={c.projectBusy} agents={agents.agents} setup={setup}
+                  cli={c.info.status === "ready" ? { status: "ready", value: c.info.value.cli } : c.info}
                   onOpenProject={openProject} onOpenRecent={openRecent} onOpen={goHome} />
               ) : page === "setup" && project ? (
                 <FirstSetup key={project.id} transport={transport} project={project} step={view.page === "setup" ? (view.step ?? "agents") : "agents"}
@@ -668,7 +678,8 @@ function Shell({ transport, c, initialPage, lifecycle }: {
                   onStep={(step) => setView({ page: "setup", step })}
                   onOpen={(target) => (target === "agents" ? setView({ page: "agents", agent: null }) : setView({ page: target }))} />
               ) : page === "next" && project ? (
-                <NextStep key={project.id} transport={transport} project={project} agents={agents.agents} setup={setup} activityReader={activity} onOpen={goHome} />
+                <NextStep key={project.id} transport={transport} project={project} agents={agents.agents} setup={setup}
+                  cli={c.info.status === "ready" ? { status: "ready", value: c.info.value.cli } : c.info} onOpen={goHome} />
               ) : toolsSection ? null : page === "working" && project ? (
                 <WorkingView key={project.id} transport={transport} projectId={project.id} activityReader={activity}
                   onOpenImpact={() => setView({ page: "impact" })}
@@ -677,9 +688,8 @@ function Shell({ transport, c, initialPage, lifecycle }: {
                 <VerificationView key={project.id} projectId={project.id} activityReader={activity}
                   focusSession={view.page === "verification" ? (view.session ?? null) : null} />
               ) : page === "supervisor" ? (
-                <SupervisorView transport={transport} projectId={project?.id ?? null} />
-              ) : page === "auto" && project ? (
-                <AutoProgressView key={project.id} transport={transport} projectId={project.id} setup={setup} activityReader={activity} onOpen={goHome} />
+                <SupervisorView transport={transport} projectId={project?.id ?? null}
+                  activityReader={project ? activity : undefined} onOpen={goHome} />
               ) : page === "team-workflow" ? (
                 project ? (
                   <TeamWorkflow key={`${project.id}:${c.projectRevision}:${agentStatusKey}`}

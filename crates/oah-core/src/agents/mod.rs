@@ -11,11 +11,13 @@ mod catalog;
 mod check;
 mod cli;
 pub(crate) mod copilot;
-mod cursor;
+pub(crate) mod cursor;
 mod detection;
 pub mod doctor;
 mod facts;
-mod opencode;
+pub(crate) mod gemini;
+pub(crate) mod grok;
+pub(crate) mod opencode;
 mod probe;
 mod problem;
 mod steps;
@@ -31,6 +33,9 @@ pub use opencode::OpenCodeDetails;
 pub(crate) use opencode::OpenCodeQuery;
 pub use probe::{Probe, Resolution, Resolved, RunError, RunOutput};
 pub use problem::{AgentError, Failure};
-pub(crate) use steps::resolve_agent_command;
+pub(crate) use steps::{
+    JsonAuthClassification, SignInEvidence, classify_json_auth_object, is_negative_sign_in_text,
+    resolve_agent_command, verify_affirmative_sign_in,
+};
 pub use steps::{first_line, signed_in};
 pub use system::{Configured, SystemProbe};

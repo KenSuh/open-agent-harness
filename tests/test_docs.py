@@ -20,7 +20,7 @@ NATIVE_SCRATCH = REPO / "crates" / "oah-core" / "src" / "fsx" / "scratch.rs"
 PAGES = ("concepts", "troubleshooting", "upgrade", "keys", "how-it-works", "commands")
 EXAMPLE = REPO / "examples" / "hello-oah"
 CODE = re.compile(r"\bOAH_[A-Z0-9]+(?:_[A-Z0-9]+)*\b")
-INSTALLER_FILENAME = re.compile(r"\bOAH_[0-9]+\.[0-9]+\.[0-9]+_(?:aarch64\.dmg|x64-setup\.exe)\b")
+INSTALLER_FILENAME = re.compile(r"\bOAH_[0-9]+\.[0-9]+\.[0-9]+_(?:aarch64\.dmg|x64-setup\.exe|amd64\.AppImage)\b")
 # Environment variables and code prefixes that docs may name; they are not diagnostics.
 NOT_DIAGNOSTICS = {"OAH_STATE_DIR", "OAH_WORKER", "OAH_RUN_ID", "OAH_TASK", "OAH_UNLAZY_DIR", "OAH_NODE"}
 STALE_EFFORT_CLAIM = re.compile(
@@ -30,7 +30,8 @@ STALE_EFFORT_CLAIM = re.compile(
     r"|highest\s+(?:allowed\s+)?effort\s+is\s+xhigh"
     r"|xhigh\s+is\s+the\s+(?:highest|top|maximum)",
     re.IGNORECASE)
-# Historical Python-only codes still documented in guides/troubleshooting after the Pure Rust transition.
+# Historical codes still documented in guides/troubleshooting after the Pure Rust transition
+# and v1.9.1 retirement of Jev difficulty tiering in favor of the pure Rust local router.
 RETIRED_CODES: Final[set[str]] = {
     "OAH_CAPABILITY_RECEIVING_FAILED",
     "OAH_DESIGN_APPLIED",
@@ -45,6 +46,8 @@ RETIRED_CODES: Final[set[str]] = {
     "OAH_LAND_POLICY_LOOSENED",
     "OAH_LAND_REVIEW_REQUIRED",
     "OAH_LAND_SCAN_REQUIRED",
+    "OAH_RERANK_SCOPE_WIDENED",
+    "OAH_RERANK_SECRET",
     "OAH_REVIEW_ATTEMPTS_EXHAUSTED",
     "OAH_REVIEW_DIRTY_TREE",
     "OAH_REVIEW_VERSION_MISMATCH",
@@ -446,11 +449,12 @@ class ReadmeLanguageTest(unittest.TestCase):
         expected = [
             (f"{downloads}/OAH_{__version__}_aarch64.dmg", "macos"),
             (f"{downloads}/OAH_{__version__}_x64-setup.exe", "windows"),
+            (f"{downloads}/OAH_{__version__}_amd64.AppImage", "linux"),
         ]
         for name in READMES:
             with self.subTest(page=name):
                 links = re.findall(
-                    r'<a\s+href="([^"]+)">\s*<img\s+src="docs/assets/badge-download-(macos|windows)\.png"',
+                    r'<a\s+href="([^"]+)">\s*<img\s+src="docs/assets/badge-download-(macos|windows|linux)\.png"',
                     read(REPO / name),
                 )
                 self.assertCountEqual(links, expected)

@@ -14,7 +14,7 @@
 | `OAH_<version>_amd64.deb` | Debian, Ubuntu, Linux Mint, Pop!_OS | 시스템 패키지(`/usr/bin/oah-desktop`, `/usr/bin/oah`) |
 | `OAH_<version>_amd64.AppImage` | 배포판에 구애받지 않는 휴대용 데스크톱 앱 | 단일 실행형 AppImage |
 
-아래 명령의 `<version>`은 `SHA256SUMS`에 적힌 숫자 버전(예 `1.9.0`)으로 바꾼다.
+아래 명령의 `<version>`은 `SHA256SUMS`에 적힌 숫자 버전(예 `1.9.1`)으로 바꾼다.
 
 ### 먼저 체크섬을 검증한다
 

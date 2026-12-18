@@ -602,7 +602,10 @@ fn rules_sync_refuses_stale_approval_or_conflicting_backup_without_writing() {
             &ctx,
             WorkflowProjectReq {
                 project_id: opened.id,
-                input: RulesSyncReq { approve_upgrade },
+                input: RulesSyncReq {
+                    approve_upgrade,
+                    register_mcp: None,
+                },
             },
         )
         .unwrap_err();
@@ -633,7 +636,10 @@ fn a_rule_write_refusal_reports_the_completed_config_upgrade_and_keeps_the_backu
         &ctx,
         WorkflowProjectReq {
             project_id: opened.id,
-            input: RulesSyncReq { approve_upgrade },
+            input: RulesSyncReq {
+                approve_upgrade,
+                register_mcp: None,
+            },
         },
     )
     .unwrap();
@@ -1957,4 +1963,135 @@ fn workflow_post_save_diagnostics_report_committed_state_without_exposing_target
             dto.message
         );
     }
+}
+
+#[test]
+fn rules_sync_requires_explicit_register_mcp_true_and_reports_per_target_outcomes() {
+    let project = Project::new(&[(".oah/config.toml", b"[stages]\nplan = \"claude\"\n")]);
+    let home = paths::user_home(project.session.env()).unwrap();
+    let oah_bin = paths::cli_bin(project.session.env()).unwrap();
+    fs::create_dir_all(oah_bin.parent().unwrap()).unwrap();
+    fs::write(&oah_bin, b"#!/bin/sh\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&oah_bin, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    // Seed an invalid Claude config and a valid Cursor dir under the isolated home.
+    fs::write(home.join(".claude.json"), "   \n").unwrap();
+    fs::create_dir_all(home.join(".cursor")).unwrap();
+
+    // Use a trailing separator on HOME / USERPROFILE to ensure DTO paths still redact to `~/...`.
+    let trailing_home = format!("{}{}", home.display(), std::path::MAIN_SEPARATOR);
+    let session = Session::new(
+        project
+            .session
+            .env()
+            .clone()
+            .with("HOME", &trailing_home)
+            .with("USERPROFILE", &trailing_home),
+    );
+    let cancel = CancelToken::new();
+    let ctx = session.ctx(&cancel, &NoProgress);
+    let opened = app::project_open(&ctx, &project.root).unwrap();
+
+    // 1. Omitting `register_mcp` (routine workflow "Sync now") MUST NOT touch global MCP configs.
+    let omitted = app::rules_sync_for_project(
+        &ctx,
+        WorkflowProjectReq {
+            project_id: opened.id.clone(),
+            input: RulesSyncReq {
+                approve_upgrade: None,
+                register_mcp: None,
+            },
+        },
+    )
+    .unwrap();
+    assert!(omitted.synced);
+    assert!(omitted.mcp.is_none());
+    assert_eq!(
+        fs::read_to_string(home.join(".claude.json")).unwrap(),
+        "   \n"
+    );
+    assert!(!home.join(".cursor/mcp.json").exists());
+
+    // 2. Explicit `register_mcp: Some(false)` also leaves global MCP configs untouched.
+    let opted_out = app::rules_sync_for_project(
+        &ctx,
+        WorkflowProjectReq {
+            project_id: opened.id.clone(),
+            input: RulesSyncReq {
+                approve_upgrade: None,
+                register_mcp: Some(false),
+            },
+        },
+    )
+    .unwrap();
+    assert!(opted_out.synced);
+    assert!(opted_out.mcp.is_none());
+    assert!(!home.join(".cursor/mcp.json").exists());
+
+    // 3. Explicit `register_mcp: Some(true)` runs even when rules are already synced,
+    //    returns per-target outcomes with sanitized errors, and does not stop valid targets.
+    let opted_in = app::rules_sync_for_project(
+        &ctx,
+        WorkflowProjectReq {
+            project_id: opened.id,
+            input: RulesSyncReq {
+                approve_upgrade: None,
+                register_mcp: Some(true),
+            },
+        },
+    )
+    .unwrap();
+    assert!(opted_in.synced);
+    let mcp = opted_in.mcp.expect("mcp report returned");
+    assert!(!mcp.ok);
+    assert!(
+        mcp.command
+            .as_deref()
+            .is_some_and(|cmd| !cmd.contains(&home.display().to_string())),
+        "command in DTO must redact home directory: {:?}",
+        mcp.command
+    );
+    let claude = mcp.targets.iter().find(|t| t.target == "claude").unwrap();
+    assert_eq!(
+        claude.action,
+        oah_core::init::mcp::McpRegisterAction::Failed
+    );
+    let raw_home = home.display().to_string();
+    assert!(
+        claude
+            .path
+            .as_deref()
+            .is_some_and(|p| p.starts_with('~') && !p.contains(&raw_home)),
+        "Claude target path in DTO must redact trailing-slash HOME: {:?}",
+        claude.path
+    );
+    assert!(claude.error.is_some());
+    assert!(
+        !claude.error.as_deref().unwrap().contains(&raw_home),
+        "error must sanitize raw home path: {:?}",
+        claude.error
+    );
+    let cursor = mcp.targets.iter().find(|t| t.target == "cursor").unwrap();
+    assert_eq!(
+        cursor.action,
+        oah_core::init::mcp::McpRegisterAction::Created
+    );
+    assert!(
+        cursor
+            .path
+            .as_deref()
+            .is_some_and(|p| p.starts_with('~') && !p.contains(&raw_home)),
+        "Cursor target path in DTO must redact trailing-slash HOME: {:?}",
+        cursor.path
+    );
+    assert!(home.join(".cursor/mcp.json").is_file());
+    // Blank JSON file bytes must remain preserved on failure.
+    assert_eq!(
+        fs::read_to_string(home.join(".claude.json")).unwrap(),
+        "   \n"
+    );
 }

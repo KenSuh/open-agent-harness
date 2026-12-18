@@ -4,9 +4,12 @@
 //! (§4.2, §6.3).
 
 use super::antigravity::Antigravity;
-use super::cli::{CLAUDE, CODEX, COPILOT, GEMINI, OPENCODE};
+use super::cli::{CLAUDE, CODEX, OPENCODE};
+use super::copilot::Copilot;
 use super::cursor::Cursor;
 use super::detection::{Detection, Kind, LoginHint, SignIn};
+use super::gemini::Gemini;
+use super::grok::Grok;
 use super::probe::Probe;
 use super::problem::AgentError;
 use crate::config::AgentId;
@@ -41,11 +44,12 @@ pub fn adapter(id: AgentId) -> &'static dyn AgentAdapter {
     match id {
         AgentId::Claude => &CLAUDE,
         AgentId::Codex => &CODEX,
-        AgentId::Gemini => &GEMINI,
-        AgentId::Copilot => &COPILOT,
+        AgentId::Gemini => &Gemini,
+        AgentId::Copilot => &Copilot,
         AgentId::Opencode => &OPENCODE,
         AgentId::Antigravity => &Antigravity,
         AgentId::Cursor => &Cursor,
+        AgentId::Grok => &Grok,
     }
 }
 
@@ -105,6 +109,13 @@ pub fn profile(id: AgentId) -> Profile {
             hint("Cursor Settings → Sign In", false),
             "https://cursor.com/download",
             None,
+        ),
+        AgentId::Grok => (
+            "Grok",
+            Kind::Cli,
+            hint("grok login", true),
+            "https://docs.x.ai/docs/grok-cli",
+            Some("grok"),
         ),
     };
     Profile {

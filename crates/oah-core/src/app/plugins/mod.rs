@@ -10,6 +10,7 @@ mod provider;
 pub use actions::plugin_apply;
 
 use super::Session;
+use super::skill_plugin_meta::{extract_plugin_summary, lookup_table, plugin_meta_key};
 use crate::config::AgentId;
 use crate::dto::{
     PluginAction, PluginDto, PluginInstallation, PluginListDto, PluginListStatus,
@@ -19,6 +20,7 @@ use crate::net::trending::GitHubRepositoryName;
 use provider::Provider;
 use std::collections::HashSet;
 use std::hash::BuildHasher;
+use std::path::PathBuf;
 
 const RESULT_LIMIT: usize = 100;
 
@@ -75,6 +77,17 @@ impl Entries {
     }
 }
 
+/// Stable provider-specific identity used to derive persistent opaque `meta_key` values and
+/// distinguish providers whose runtime usage OAH can observe from passive declarations.
+#[derive(Debug, Clone)]
+struct MetaIdentity {
+    scope: Option<String>,
+    install_root: PathBuf,
+    project_id: Option<String>,
+    stable_id: String,
+    usage_observable: bool,
+}
+
 #[derive(Debug)]
 struct Entry {
     row: PluginDto,
@@ -82,6 +95,7 @@ struct Entry {
     receipt: u64,
     content_revision: Option<String>,
     repository: Option<String>,
+    meta_identity: Option<MetaIdentity>,
 }
 
 impl Entry {
@@ -91,6 +105,7 @@ impl Entry {
             receipt: 0,
             content_revision: None,
             repository: None,
+            meta_identity: None,
             row: PluginDto {
                 id,
                 name,
@@ -102,6 +117,10 @@ impl Entry {
                 actions: Vec::new(),
                 installation: None,
                 revision: None,
+                meta_key: None,
+                summary: None,
+                labels: Vec::new(),
+                usage: None,
             },
         }
     }
@@ -160,40 +179,83 @@ fn list(
         {
             cursor::catalog(session)
         }
-        (AgentId::Cursor | AgentId::Antigravity | AgentId::Opencode, _, Some(_)) => {
-            Err(Problem::Unsupported(repository_guidance(agent)))
-        }
+        (
+            AgentId::Cursor | AgentId::Antigravity | AgentId::Opencode | AgentId::Grok,
+            _,
+            Some(_),
+        ) => Err(Problem::Unsupported(repository_guidance(agent))),
         (_, _, Some(repo)) => provider::with_provider(session, agent, |provider| {
             provider.read_repository(repo, view, None)
         }),
         (_, _, None) => provider::with_provider(session, agent, |provider| provider.read(view)),
     };
     let entries = match result {
-        Ok(entries) => entries,
+        Ok(value) => value,
         Err(problem) => return problem.list(),
     };
     let query = query.to_lowercase();
-    let plugins = entries
-        .rows
+    let filtered_entries = entries.rows.into_iter().filter(|entry| {
+        let row = &entry.row;
+        repository.is_some()
+            || query.is_empty()
+            || [
+                Some(row.name.as_str()),
+                Some(row.id.as_str()),
+                row.source.as_deref(),
+                row.description.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|text| text.to_lowercase().contains(&query))
+    });
+    let mut filtered_entries: Vec<_> = match view {
+        Read::Installed => filtered_entries.collect(),
+        Read::Catalog => filtered_entries.take(RESULT_LIMIT).collect(),
+    };
+    if view == Read::Installed {
+        let table = lookup_table(session.env());
+        for entry in &mut filtered_entries {
+            let plugin = &mut entry.row;
+            plugin.summary = Some(extract_plugin_summary(
+                plugin.description.as_deref(),
+                plugin.source.as_deref(),
+                &plugin.name,
+            ));
+            let Some(identity) = entry.meta_identity.as_ref() else {
+                plugin.meta_key = None;
+                plugin.labels = Vec::new();
+                plugin.usage = None;
+                continue;
+            };
+            let key = plugin_meta_key(
+                agent,
+                identity.scope.as_deref(),
+                &identity.install_root,
+                identity.project_id.as_deref(),
+                &identity.stable_id,
+            );
+            plugin.meta_key = Some(key.clone());
+            match &table {
+                Some(table) => {
+                    let (labels, usage) = table.get(&key).cloned().unwrap_or_default();
+                    plugin.labels = labels;
+                    plugin.usage = if identity.usage_observable || usage.count > 0 {
+                        Some(usage)
+                    } else {
+                        None
+                    };
+                }
+                None => {
+                    plugin.labels = Vec::new();
+                    plugin.usage = None;
+                }
+            }
+        }
+    }
+    let plugins: Vec<_> = filtered_entries
         .into_iter()
         .map(|entry| entry.row)
-        .filter(|row| {
-            repository.is_some()
-                || query.is_empty()
-                || [
-                    Some(row.name.as_str()),
-                    Some(row.id.as_str()),
-                    row.source.as_deref(),
-                    row.description.as_deref(),
-                ]
-                .into_iter()
-                .flatten()
-                .any(|text| text.to_lowercase().contains(&query))
-        });
-    let plugins: Vec<_> = match view {
-        Read::Installed => plugins.collect(),
-        Read::Catalog => plugins.take(RESULT_LIMIT).collect(),
-    };
+        .collect();
     let notice = if repository.is_some() && plugins.is_empty() {
         Some(repository_guidance(agent))
     } else {
@@ -216,6 +278,9 @@ impl Provider<'_> {
             AgentId::Cursor => Err(Problem::Unsupported(
                 "Cursor’s installed plugin state is managed in Cursor. OAH has no verified read interface for it.",
             )),
+            AgentId::Grok => Err(Problem::Unsupported(
+                "Grok’s plugin state is managed by `grok plugin`. OAH has no verified read interface for it yet.",
+            )),
         }?;
         self.bind(entries, None)
     }
@@ -230,7 +295,7 @@ impl Provider<'_> {
             AgentId::Claude => claude::repository(self, repository, view, approved_install),
             AgentId::Codex => codex::repository(self, repository, view),
             AgentId::Gemini | AgentId::Copilot => local::repository(self, repository, view),
-            AgentId::Opencode | AgentId::Antigravity | AgentId::Cursor => {
+            AgentId::Opencode | AgentId::Antigravity | AgentId::Cursor | AgentId::Grok => {
                 Err(Problem::Unsupported(repository_guidance(self.agent)))
             }
         }?;
@@ -279,6 +344,7 @@ fn repository_guidance(agent: AgentId) -> &'static str {
         AgentId::Opencode => "Check the repository’s OpenCode plugin installation instructions.",
         AgentId::Antigravity => "Check this repository in the Google Antigravity Marketplace.",
         AgentId::Cursor => "Check this repository in Cursor’s Marketplace.",
+        AgentId::Grok => "Check this repository with `grok plugin marketplace`.",
     }
 }
 

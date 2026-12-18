@@ -11,7 +11,9 @@ use super::{
     Rule, basename_suffix, list, lowered_file_kinds, matches, parse_rule, scope_kinds, text,
 };
 use crate::config::{ConfigError, SourceConfig, SourceTable, SourceValue, Table, Value};
-use crate::skills::inventory::{InstalledSkill, SkillRoot, casefold, installed, parse_frontmatter};
+use crate::skills::inventory::{
+    InstalledSkill, PluginObservation, SkillRoot, casefold, installed, parse_frontmatter,
+};
 
 const WALK_LIMIT: usize = 10_000;
 const ATTACH_MAX_BYTES: i64 = 65_536;
@@ -219,6 +221,9 @@ pub struct SelectedSkill {
     pub reasons: Vec<String>,
     /// Skill contents returned as data in attach mode when within the per-skill byte limit.
     pub text: Option<String>,
+    /// Observed owning plugin metadata when selected from an enabled Claude or Codex plugin.
+    #[serde(skip)]
+    pub plugin_observation: Option<PluginObservation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -443,6 +448,7 @@ pub fn select(
                 digest: skill.digest.clone(),
                 reasons,
                 text,
+                plugin_observation: skill.plugin_observation.clone(),
             }
         })
         .collect();

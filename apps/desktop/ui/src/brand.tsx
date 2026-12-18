@@ -8,6 +8,7 @@ import copilot from "./assets/agents/copilot.svg";
 import opencode from "./assets/agents/opencode.png";
 import antigravity from "./assets/agents/antigravity.png";
 import cursor from "./assets/agents/cursor.png";
+import grok from "./assets/agents/grok.svg";
 import folder from "./assets/function/folder.svg";
 import wiki from "./assets/function/wiki.svg";
 import impact from "./assets/function/impact.svg";
@@ -16,7 +17,7 @@ import gates from "./assets/function/gates.svg";
 import jev from "./assets/function/jev.svg";
 import { useId } from "react";
 
-const AGENT_MARKS: Readonly<Record<AgentId, string>> = { claude, codex, gemini, copilot, opencode, antigravity, cursor };
+const AGENT_MARKS: Readonly<Record<AgentId, string>> = { claude, codex, gemini, copilot, opencode, antigravity, cursor, grok };
 
 /** The OAH feature artwork, one per feature. */
 export type Feature = "folder" | "wiki" | "impact" | "lease" | "gates" | "jev";

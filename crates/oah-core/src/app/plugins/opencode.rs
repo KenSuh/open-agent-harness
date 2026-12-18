@@ -1,4 +1,4 @@
-use super::{Entries, Entry, Problem, Provider, Read, part};
+use super::{Entries, Entry, MetaIdentity, Problem, Provider, Read, part};
 use crate::app::agent_checks::{config_home, read_config};
 use crate::dto::PluginInstallation;
 use serde::Deserialize;
@@ -8,7 +8,7 @@ use std::hash::BuildHasher;
 use std::io::ErrorKind;
 #[cfg(windows)]
 use std::os::windows::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
@@ -37,6 +37,17 @@ type Declarations = BTreeMap<(&'static str, String), Item>;
 struct Item {
     name: String,
     source: &'static str,
+    install_root: PathBuf,
+    project_id: Option<String>,
+    stable_id: String,
+}
+
+struct DeclarationOrigin<'a> {
+    scope: &'static str,
+    source: &'static str,
+    install_root: &'a Path,
+    project_id: Option<&'a str>,
+    id_prefix: &'static str,
 }
 
 pub(super) fn read(provider: &Provider<'_>, view: Read) -> Result<Entries, Problem> {
@@ -54,17 +65,41 @@ pub(super) fn read(provider: &Provider<'_>, view: Read) -> Result<Entries, Probl
             .join("opencode")
     };
     let mut known = Declarations::new();
-    read_directory(&mut known, &global, "user")?;
+    read_directory(&mut known, &global, "user", &global, None)?;
     if let Some(project) = provider.selected_project() {
-        read_configs(&mut known, project, PROJECT_SCOPE)?;
-        read_directory(&mut known, &project.join(".opencode"), PROJECT_SCOPE)?;
+        let project_id = provider.project_context().map(|(id, _)| id);
+        read_configs(
+            &mut known,
+            project,
+            PROJECT_SCOPE,
+            project,
+            project_id.as_deref(),
+        )?;
+        read_directory(
+            &mut known,
+            &project.join(".opencode"),
+            PROJECT_SCOPE,
+            project,
+            project_id.as_deref(),
+        )?;
     }
     if let Some(path) = env.non_empty("OPENCODE_CONFIG") {
-        read_file(&mut known, &provider.directory().join(path), "profile")?;
+        let config_file = provider.directory().join(path);
+        read_file(&mut known, &config_file, "profile", &config_file, None)?;
     }
     if let Some(content) = env.non_empty("OPENCODE_CONFIG_CONTENT") {
         let content = content.to_str().ok_or(READ_FAILED)?;
-        parse_config(&mut known, content, ("profile", "OPENCODE_CONFIG_CONTENT"))?;
+        parse_config(
+            &mut known,
+            content,
+            DeclarationOrigin {
+                scope: "profile",
+                source: "OPENCODE_CONFIG_CONTENT",
+                install_root: &global,
+                project_id: None,
+                id_prefix: "inline",
+            },
+        )?;
     }
     if known.is_empty() {
         return Err(Problem::Unsupported(
@@ -83,6 +118,13 @@ pub(super) fn read(provider: &Provider<'_>, view: Read) -> Result<Entries, Probl
             entry.row.scope = Some(scope.to_owned());
             entry.row.source = Some(item.source.to_owned());
             entry.row.installation = Some(PluginInstallation::Configured);
+            entry.meta_identity = Some(MetaIdentity {
+                scope: Some(scope.to_owned()),
+                install_root: item.install_root,
+                project_id: item.project_id,
+                stable_id: item.stable_id,
+                usage_observable: false,
+            });
             entry
         })
         .collect();
@@ -96,10 +138,12 @@ fn read_directory(
     known: &mut Declarations,
     directory: &Path,
     scope: &'static str,
+    install_root: &Path,
+    project_id: Option<&str>,
 ) -> Result<(), Problem> {
-    read_configs(known, directory, scope)?;
-    for name in ["plugin", "plugins"] {
-        let folder = directory.join(name);
+    read_configs(known, directory, scope, install_root, project_id)?;
+    for dir_name in ["plugin", "plugins"] {
+        let folder = directory.join(dir_name);
         if scope == PROJECT_SCOPE && !project_directory_present(&folder)? {
             continue;
         }
@@ -131,6 +175,9 @@ fn read_directory(
                     Item {
                         name: safe_name,
                         source,
+                        install_root: install_root.to_path_buf(),
+                        project_id: project_id.map(str::to_owned),
+                        stable_id: format!("dir:{dir_name}:{name}"),
                     },
                 );
             }
@@ -164,14 +211,28 @@ fn read_configs(
     known: &mut Declarations,
     directory: &Path,
     scope: &'static str,
+    install_root: &Path,
+    project_id: Option<&str>,
 ) -> Result<(), Problem> {
     for name in ["opencode.json", "opencode.jsonc", "tui.json", "tui.jsonc"] {
-        read_file(known, &directory.join(name), scope)?;
+        read_file(
+            known,
+            &directory.join(name),
+            scope,
+            install_root,
+            project_id,
+        )?;
     }
     Ok(())
 }
 
-fn read_file(known: &mut Declarations, path: &Path, scope: &'static str) -> Result<(), Problem> {
+fn read_file(
+    known: &mut Declarations,
+    path: &Path,
+    scope: &'static str,
+    install_root: &Path,
+    project_id: Option<&str>,
+) -> Result<(), Problem> {
     if scope == PROJECT_SCOPE && !project_directory_present(path.parent().ok_or(READ_FAILED)?)? {
         return Ok(());
     }
@@ -185,20 +246,29 @@ fn read_file(known: &mut Declarations, path: &Path, scope: &'static str) -> Resu
         Some("tui.jsonc") => "tui.jsonc",
         _ => "OPENCODE_CONFIG",
     };
-    parse_config(known, &contents, (scope, source))
+    parse_config(
+        known,
+        &contents,
+        DeclarationOrigin {
+            scope,
+            source,
+            install_root,
+            project_id,
+            id_prefix: "decl",
+        },
+    )
 }
 
 fn parse_config(
     known: &mut Declarations,
     content: &str,
-    location: (&'static str, &'static str),
+    origin: DeclarationOrigin<'_>,
 ) -> Result<(), Problem> {
     let config: Config = jsonc_parser::parse_to_serde_value(
         content.trim_start_matches('\u{feff}'),
         &Default::default(),
     )
     .map_err(|_| READ_FAILED)?;
-    let (scope, source) = location;
     for declaration in config.plugin.into_iter().chain(config.plugins) {
         let spec = match declaration {
             Declaration::Spec(spec)
@@ -224,7 +294,17 @@ fn parse_config(
         } else {
             "OpenCode plugin declaration".to_owned()
         };
-        known.insert((scope, spec), Item { name, source });
+        let stable_id = format!("{}:{spec}", origin.id_prefix);
+        known.insert(
+            (origin.scope, spec),
+            Item {
+                name,
+                source: origin.source,
+                install_root: origin.install_root.to_path_buf(),
+                project_id: origin.project_id.map(str::to_owned),
+                stable_id,
+            },
+        );
     }
     Ok(())
 }

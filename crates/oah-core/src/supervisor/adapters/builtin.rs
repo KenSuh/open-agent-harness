@@ -8,7 +8,8 @@ use super::{
     SpawnSpec, clamp_auto_effort, common_worker_env, compose_worker_prompt, find_executable_in_env,
     validate_non_shell_invocation,
 };
-use crate::agents::{Probe, SignIn, SignInCheck, Status, check_sign_in, detect};
+use crate::agents::{Probe, Resolution, SignIn, SignInCheck, Status, check_sign_in, detect};
+use crate::config::AgentId;
 use crate::error::{Coded, codes};
 use crate::paths::Env;
 use crate::supervisor::SupervisorError;
@@ -49,7 +50,7 @@ impl BuiltinEngineAdapter {
             EngineId::Gemini => &["gemini"],
             EngineId::Opencode => &["opencode"],
             EngineId::Copilot => &["copilot"],
-            EngineId::Cursor => &["cursor-agent", "agent"],
+            EngineId::Cursor => &["cursor-agent"],
             EngineId::Grok => &["grok"],
             EngineId::Custom(_) => &[],
         }
@@ -107,7 +108,7 @@ impl EngineExecutionAdapter for BuiltinEngineAdapter {
             },
             EngineId::Cursor => EngineCapabilities {
                 root_capable: true,
-                managed_spawn: false, // managed spawn works only when CLI (`agent`/`cursor-agent`) is installed
+                managed_spawn: false, // managed spawn works only when verified `cursor-agent` CLI is installed
                 external_checkin: true,
                 mcp_stdio: true,
                 effort_flag_supported: false,
@@ -123,72 +124,76 @@ impl EngineExecutionAdapter for BuiltinEngineAdapter {
     }
 
     fn probe_with(&self, env: &Env, probe: &dyn Probe) -> Result<EngineProbe, SupervisorError> {
-        // 1. If the engine maps to a compiled-in `oah_core::config::AgentId`, reuse `oah_core::agents` detection + sign-in.
-        if let Some(agent_id) = self.id.to_agent_id() {
-            let detection = detect(agent_id, probe, None);
-            let sign_in_check = check_sign_in(agent_id, probe, None, &detection);
-
-            let detected_installed = !matches!(
-                detection.status,
-                Status::Missing | Status::UnsupportedShim | Status::Error
-            );
-            let path_binary = self.resolve_binary(env);
-
-            // Extract executable path from detection source if it's an absolute file, else PATH binary.
-            let executable = detection
-                .source
-                .as_deref()
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute() && p.is_file())
-                .or(path_binary);
-
-            if detected_installed {
-                let sign_in = match sign_in_check {
-                    SignInCheck::Checked(SignIn::SignedIn) => ProbeSignIn::SignedIn,
-                    SignInCheck::Checked(SignIn::SignedOut { .. }) => ProbeSignIn::SignedOut,
-                    SignInCheck::Checked(SignIn::Unknown)
-                    | SignInCheck::NotChecked
-                    | SignInCheck::Failed(_) => ProbeSignIn::Unknown,
-                };
-                let detail = match sign_in {
-                    ProbeSignIn::SignedOut => Some(String::from("detected but not signed in")),
-                    _ => None,
-                };
-                return Ok(EngineProbe {
-                    engine: self.id.clone(),
-                    installed: true,
-                    sign_in,
-                    executable,
-                    version: detection.version,
-                    detail,
-                });
-            }
-
-            // Fallback: for Cursor CLI (`cursor-agent`/`agent`) or minimal test environments where
-            // a standalone binary exists on PATH without a full desktop bundle.
-            if let Some(exe) = executable {
-                return Ok(EngineProbe {
-                    engine: self.id.clone(),
-                    installed: true,
-                    sign_in: ProbeSignIn::Unknown,
-                    executable: Some(exe),
-                    version: detection.version,
-                    detail: detection.problem.map(|p| p.message()),
-                });
-            }
-
+        // Reuse the verified `oah_core::agents` detection, identity, and sign-in seam for all 8 built-ins.
+        let Some(agent_id) = self.id.to_agent_id() else {
             return Ok(EngineProbe {
                 engine: self.id.clone(),
                 installed: false,
                 sign_in: ProbeSignIn::Unknown,
                 executable: None,
                 version: None,
-                detail: Some(format!("{} not found", self.display_name())),
+                detail: Some(format!(
+                    "{} requires a CustomEngineAdapter",
+                    self.display_name()
+                )),
+            });
+        };
+
+        let detection = detect(agent_id, probe, None);
+        let sign_in_check = check_sign_in(agent_id, probe, None, &detection);
+
+        let detected_installed = !matches!(
+            detection.status,
+            Status::Missing | Status::UnsupportedShim | Status::Error
+        );
+
+        if detected_installed {
+            // Take Supervisor managed-spawn executables strictly from each agent's verified
+            // resolver (never falling back to `detection.source`, which for Cursor can be the
+            // desktop bundle or `cursor` IDE launcher rather than verified `cursor-agent`).
+            let executable = resolved_executable(agent_id, probe).filter(|p| p.is_absolute());
+            let sign_in = match sign_in_check {
+                SignInCheck::Checked(SignIn::SignedIn) => ProbeSignIn::SignedIn,
+                SignInCheck::Checked(SignIn::SignedOut { .. }) => ProbeSignIn::SignedOut,
+                SignInCheck::Checked(SignIn::Unknown)
+                | SignInCheck::NotChecked
+                | SignInCheck::Failed(_) => ProbeSignIn::Unknown,
+            };
+            let detail = match sign_in {
+                ProbeSignIn::SignedOut => Some(String::from("detected but not signed in")),
+                _ => None,
+            };
+            return Ok(EngineProbe {
+                engine: self.id.clone(),
+                installed: true,
+                sign_in,
+                executable,
+                version: detection.version,
+                detail,
             });
         }
 
-        // 2. Grok CLI (built-in extensible adapter not yet in legacy `AgentId` enum).
-        if let Some(exe) = self.resolve_binary(env) {
+        // If core explicitly rejected a found binary (unidentified, failing version, unsupported shim),
+        // never bypass that rejection with an unverified PATH lookup.
+        if detection.status != Status::Missing {
+            return Ok(EngineProbe {
+                engine: self.id.clone(),
+                installed: false,
+                sign_in: ProbeSignIn::Unknown,
+                executable: None,
+                version: None,
+                detail: detection
+                    .problem
+                    .map(|p| p.message())
+                    .or_else(|| Some(format!("{} detection failed", self.display_name()))),
+            });
+        }
+
+        // Only when a test supplies an isolated env PATH that the injected Probe did not inspect
+        // (e.g. an empty FakeProbe paired with a tempdir bin PATH), allow resolving the verified
+        // candidate binary name (never bare `agent` for Cursor).
+        let probe_saw_env_path = probe.env().var("PATH") == env.var("PATH");
+        if !probe_saw_env_path && let Some(exe) = self.resolve_binary(env) {
             return Ok(EngineProbe {
                 engine: self.id.clone(),
                 installed: true,
@@ -205,10 +210,7 @@ impl EngineExecutionAdapter for BuiltinEngineAdapter {
             sign_in: ProbeSignIn::Unknown,
             executable: None,
             version: None,
-            detail: Some(format!(
-                "{} executable not found on PATH",
-                self.display_name()
-            )),
+            detail: Some(format!("{} not found", self.display_name())),
         })
     }
 
@@ -364,4 +366,213 @@ pub(super) fn resolve_spawn_cwd(req: &SpawnRequest) -> Result<PathBuf, Superviso
         )));
     }
     Ok(dir.to_path_buf())
+}
+
+fn resolved_executable(agent_id: AgentId, probe: &dyn Probe) -> Option<PathBuf> {
+    let found = match agent_id {
+        AgentId::Antigravity => crate::agents::antigravity::resolve(probe),
+        AgentId::Gemini => crate::agents::gemini::resolve(probe),
+        AgentId::Copilot => crate::agents::copilot::resolve(probe),
+        AgentId::Grok => crate::agents::grok::resolve(probe),
+        AgentId::Cursor => {
+            return crate::agents::cursor::resolve_verified_cursor_agent(probe)
+                .map(|program| program.source);
+        }
+        AgentId::Claude => crate::agents::resolve_agent_command(probe, "claude"),
+        AgentId::Codex => crate::agents::resolve_agent_command(probe, "codex"),
+        AgentId::Opencode => crate::agents::resolve_agent_command(probe, "opencode"),
+    };
+    match found {
+        Resolution::Found(program) => Some(program.source),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::{Os, Resolved, RunError, RunOutput};
+    use std::ffi::OsString;
+    use std::time::Duration;
+
+    struct StubProbe {
+        env: Env,
+        os: Os,
+        located: Vec<(String, PathBuf, PathBuf)>,
+        bundles: Vec<PathBuf>,
+        runs: Vec<(PathBuf, Vec<String>, RunOutput)>,
+    }
+
+    impl StubProbe {
+        fn new(env: Env, os: Os) -> Self {
+            Self {
+                env,
+                os,
+                located: Vec::new(),
+                bundles: Vec::new(),
+                runs: Vec::new(),
+            }
+        }
+    }
+
+    impl Probe for StubProbe {
+        fn env(&self) -> &Env {
+            &self.env
+        }
+
+        fn os(&self) -> Os {
+            self.os
+        }
+
+        fn resolve(&self, _command: &str) -> Resolution {
+            Resolution::Missing
+        }
+
+        fn resolve_in(&self, command: &str, folder: &Path) -> Resolution {
+            self.located
+                .iter()
+                .find(|(name, dir, _)| name == command && dir == folder)
+                .map(|(_, _, path)| {
+                    Resolution::Found(Resolved {
+                        argv: vec![OsString::from(path)],
+                        source: path.clone(),
+                    })
+                })
+                .unwrap_or(Resolution::Missing)
+        }
+
+        fn run(
+            &self,
+            program: &Resolved,
+            args: &[&str],
+            _deadline: Duration,
+        ) -> Result<RunOutput, RunError> {
+            let wanted: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+            self.runs
+                .iter()
+                .find(|(src, a, _)| src == &program.source && a == &wanted)
+                .map(|(_, _, out)| out.clone())
+                .ok_or_else(|| RunError::Launch("stub command not registered".to_owned()))
+        }
+
+        fn exists(&self, path: &Path) -> bool {
+            self.bundles.iter().any(|b| b == path)
+        }
+
+        fn has_app_bundle(&self, path: &Path) -> bool {
+            self.bundles.iter().any(|b| b == path)
+        }
+    }
+
+    #[test]
+    fn cursor_ide_launcher_and_windows_bundle_never_become_managed_spawn_executable() {
+        // 1. Linux: real ~/.local/bin/cursor IDE launcher present, no cursor-agent (L2-C10 guard)
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let local_bin = home.join(".local").join("bin");
+        std::fs::create_dir_all(&local_bin).unwrap();
+        let cursor_ide = local_bin.join("cursor");
+        std::fs::write(&cursor_ide, "#!/bin/sh\necho 'Cursor 1.7.44'\n").unwrap();
+
+        let env = Env::new(dir.path().to_path_buf())
+            .unwrap()
+            .with("HOME", &home)
+            .with("USERPROFILE", &home);
+        let mut probe = StubProbe::new(env.clone(), Os::Linux);
+        probe.located.push((
+            String::from("cursor"),
+            local_bin.clone(),
+            cursor_ide.clone(),
+        ));
+        probe.runs.push((
+            cursor_ide.clone(),
+            vec![String::from("--version")],
+            RunOutput {
+                exit: Some(0),
+                stdout: String::from("Cursor 1.7.44\n"),
+                stderr: String::new(),
+            },
+        ));
+
+        let probed = BuiltinEngineAdapter::new(EngineId::Cursor)
+            .probe_with(&env, &probe)
+            .unwrap();
+        assert!(
+            probed.installed,
+            "Cursor IDE CLI should still detect as installed"
+        );
+        assert_eq!(
+            probed.executable, None,
+            "IDE launcher ~/.local/bin/cursor must NEVER become Supervisor executable (L2-C10)"
+        );
+        assert!(
+            !probed.can_managed_spawn(),
+            "Cursor with only IDE launcher must have can_managed_spawn=false (L2-C10)"
+        );
+
+        // 2. Windows: real %LOCALAPPDATA%\Programs\cursor\Cursor.exe bundle, no cursor-agent
+        let local_app_data = home.join("AppData").join("Local");
+        let cursor_exe = local_app_data
+            .join("Programs")
+            .join("cursor")
+            .join("Cursor.exe");
+        std::fs::create_dir_all(cursor_exe.parent().unwrap()).unwrap();
+        std::fs::write(&cursor_exe, "MZ-stub").unwrap();
+
+        let win_env = Env::new(dir.path().to_path_buf())
+            .unwrap()
+            .with("HOME", &home)
+            .with("USERPROFILE", &home)
+            .with("LOCALAPPDATA", &local_app_data);
+        let mut win_probe = StubProbe::new(win_env.clone(), Os::Windows);
+        win_probe.bundles.push(cursor_exe);
+
+        let win_probed = BuiltinEngineAdapter::new(EngineId::Cursor)
+            .probe_with(&win_env, &win_probe)
+            .unwrap();
+        assert!(win_probed.installed);
+        assert_eq!(
+            win_probed.executable, None,
+            "Windows Cursor.exe bundle must NEVER become Supervisor executable (L2-C10)"
+        );
+        assert!(!win_probed.can_managed_spawn());
+
+        // 3. Positive control: verified ~/.local/bin/cursor-agent enables managed spawn
+        let cursor_agent = local_bin.join("cursor-agent");
+        std::fs::write(&cursor_agent, "#!/bin/sh\necho 'Cursor Agent'\n").unwrap();
+        probe.located.push((
+            String::from("cursor-agent"),
+            local_bin,
+            cursor_agent.clone(),
+        ));
+        probe.runs.push((
+            cursor_agent.clone(),
+            vec![String::from("--help")],
+            RunOutput {
+                exit: Some(0),
+                stdout: String::from("Cursor Agent CLI\n"),
+                stderr: String::new(),
+            },
+        ));
+        probe.runs.push((
+            cursor_agent.clone(),
+            vec![String::from("status")],
+            RunOutput {
+                exit: Some(0),
+                stdout: String::from("Authenticated: true\n"),
+                stderr: String::new(),
+            },
+        ));
+
+        let agent_probed = BuiltinEngineAdapter::new(EngineId::Cursor)
+            .probe_with(&env, &probe)
+            .unwrap();
+        assert!(agent_probed.installed);
+        assert_eq!(agent_probed.sign_in, ProbeSignIn::SignedIn);
+        assert_eq!(
+            agent_probed.executable.as_deref(),
+            Some(cursor_agent.as_path())
+        );
+        assert!(agent_probed.can_managed_spawn());
+    }
 }

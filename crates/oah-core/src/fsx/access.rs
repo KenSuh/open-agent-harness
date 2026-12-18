@@ -1,5 +1,6 @@
 use std::fs::{File, OpenOptions};
 use std::io;
+use std::path::Path;
 
 use platform::Protection;
 
@@ -9,6 +10,10 @@ pub(crate) struct Access(Protection);
 impl Access {
     pub(crate) fn read(file: &File) -> io::Result<Self> {
         Protection::read(file).map(Self)
+    }
+
+    pub(crate) fn verify_private(file: &File, path: &Path) -> io::Result<()> {
+        Protection::verify_private(file, path)
     }
 
     pub(super) fn configure(options: &mut OpenOptions) {
@@ -120,6 +125,20 @@ mod platform {
             }
             if staged.mode != self.mode {
                 empty.set_permissions(Permissions::from_mode(self.mode))?;
+            }
+            Ok(())
+        }
+
+        pub(super) fn verify_private(file: &File, _path: &std::path::Path) -> io::Result<()> {
+            let staged = Self::read(file)?;
+            let expected_uid = rustix::process::geteuid().as_raw();
+            if staged.owner != expected_uid {
+                return Err(refusal("new private file is not owned by this user"));
+            }
+            if staged.mode != 0o600 {
+                return Err(refusal(
+                    "new private file effective permissions are not 0600",
+                ));
             }
             Ok(())
         }
@@ -298,6 +317,11 @@ mod platform {
             }
             Ok(())
         }
+
+        pub(super) fn verify_private(file: &File, path: &std::path::Path) -> io::Result<()> {
+            let _ = Self::read(file)?;
+            crate::fsx::validation::verify_private_file(file, path)
+        }
     }
 }
 
@@ -311,6 +335,13 @@ mod platform {
     impl Protection {
         pub(super) fn read(_file: &File) -> io::Result<Self> {
             Err(io::ErrorKind::Unsupported.into())
+        }
+
+        pub(super) fn verify_private(_file: &File, _path: &std::path::Path) -> io::Result<()> {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "private file access cannot be verified on this platform",
+            ))
         }
     }
 }

@@ -109,7 +109,7 @@ export interface SettingsEdit {
 }
 
 /** An agent's config id (core `AgentId::as_str`), in core's display order. */
-export type AgentId = "claude" | "codex" | "gemini" | "copilot" | "opencode" | "antigravity" | "cursor";
+export type AgentId = "claude" | "codex" | "gemini" | "copilot" | "opencode" | "antigravity" | "cursor" | "grok";
 
 /** Present only on a project installation the backend proved was installed from a reviewed snapshot. */
 export interface ManagedSkillDto {
@@ -119,6 +119,43 @@ export interface ManagedSkillDto {
   readonly path: string;
 }
 
+export type LabelColorToken = "slate" | "blue" | "emerald" | "amber" | "rose" | "violet" | "cyan" | "orange";
+
+export interface CustomLabelDto {
+  readonly text: string;
+  readonly color: string;
+}
+
+export interface UsageStatsDto {
+  readonly count: number;
+  readonly last_used_at?: string | null;
+}
+
+export type ItemMetaKind = "skill" | "plugin";
+
+export interface ItemMetaDto {
+  readonly key: string;
+  readonly kind: ItemMetaKind;
+  readonly labels: readonly CustomLabelDto[];
+  readonly usage: UsageStatsDto;
+}
+
+export interface SkillPluginMetaListDto {
+  readonly items: readonly ItemMetaDto[];
+  readonly palette: readonly string[];
+}
+
+export interface SetItemLabelsReq {
+  readonly key: string;
+  readonly kind: ItemMetaKind;
+  readonly labels: readonly CustomLabelDto[];
+}
+
+export interface RecordItemUsageReq {
+  readonly key: string;
+  readonly kind: ItemMetaKind;
+}
+
 export interface InstalledSkillDto {
   readonly name: string;
   readonly engine: AgentId;
@@ -126,6 +163,10 @@ export interface InstalledSkillDto {
   readonly scope: "project" | "user";
   readonly location: string;
   readonly managed?: ManagedSkillDto;
+  readonly meta_key?: string;
+  readonly summary?: string | null;
+  readonly labels?: readonly CustomLabelDto[];
+  readonly usage?: UsageStatsDto | null;
 }
 
 export interface InstalledSkillTarget {
@@ -316,9 +357,11 @@ export type CapabilityCheckReason =
   | "not-installed"
   | "detection-failed"
   | "signed-in"
+  | "workspace-signed-in"
   | "signed-out"
   | "sign-in-failed"
   | "sign-in-unconfirmed"
+  | "sign-in-unverifiable"
   | "auth-method-configured"
   | "saved-connections"
   | "no-saved-connections"
@@ -522,15 +565,34 @@ export interface StagesSetDto {
   workflow: WorkflowDto;
 }
 
+export type McpRegisterAction = "created" | "updated" | "already_configured" | "failed";
+
+export interface McpTargetResultDto {
+  readonly target: string;
+  readonly label: string;
+  readonly path?: string;
+  readonly action: McpRegisterAction;
+  readonly error?: string;
+}
+
+export interface McpRegistrationDto {
+  readonly ok: boolean;
+  readonly command?: string;
+  readonly error?: string;
+  readonly targets: McpTargetResultDto[];
+}
+
 export interface RulesSyncDto {
   synced: boolean;
   written: { path: string; action: PlanAction; status: ItemStatus }[];
   error: ErrorDto | null;
   readonly config_backup?: string;
+  readonly mcp?: McpRegistrationDto;
 }
 
 export interface RulesSyncReq {
   readonly approve_upgrade?: string;
+  readonly register_mcp?: boolean;
 }
 
 /** One project tool card of `project_tools_status` (core `dto::workflow`). The UI shows the text as core wrote it. */

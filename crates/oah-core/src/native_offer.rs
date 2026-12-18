@@ -88,6 +88,11 @@ pub fn prepare(env: &Env, request: &Request<'_>) -> Option<Result<Offer, String>
         if let Err(error) = append_skill_telemetry(state, &record) {
             offer.warnings.push(format!("OAH_SKILLS_TELEMETRY_FAILED: the local selection log was not updated ({}); selection still worked. Repair or remove {}", error.code(), state.join("skills-telemetry.jsonl").display()));
         }
+        crate::app::skill_plugin_meta::record_selection_observations(
+            env,
+            Some(&project.root),
+            &checked.selection,
+        );
     }
     Some(Ok(offer))
 }

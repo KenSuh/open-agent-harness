@@ -13,10 +13,10 @@ afterEach(async () => {
 
 /** Names that are the same in every language: products, formats, keys. Longest first. */
 const NAMES = [
-  "Open Agent Harness", "Bridge on Gemini", "Google Cloud", "Code Assist", "Gemini CLI", "Copilot CLI", "Claude Code", "Antigravity", "Homebrew",
+  "Open Agent Harness", "Bridge on Gemini", "Google Workspace", "Google Cloud", "Code Assist", "Gemini CLI", "Copilot CLI", "Claude Code", "Antigravity", "Homebrew",
   "TypeSafe", "Node.js", "Graphify", "OpenCode", "Markdown", "Obsidian", "GitHub", "Copilot", "English", "Gemini", "Claude",
-  "Windows", "Chrome", "Google", "Cursor", "Ollama", "gbrain", "Codex", "ASCII", "macOS", "PATH", "Ctrl", "OAH", "Jev", "Git", "Bun",
-  "Cmd", "IAM", "API", "CLI", "IDE", "Python", "DB",
+  "Windows", "Chrome", "Google", "Cursor", "Ollama", "gbrain", "Codex", "ASCII", "macOS", "Grok", "PATH", "Ctrl", "OAH", "Jev", "Git", "Bun",
+  "Cmd", "IAM", "API", "CLI", "IDE", "MCP", "PID", "Python", "DB",
 ];
 
 /** Commands that a translated sign-in hint from core tells the person to run. */
@@ -138,13 +138,20 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     expect(leftInEnglish(document.querySelector(".project-card"))).toEqual([]);
   });
 
-  it("home, project activity, automatic progress and automatic Jev", async () => {
+  it("home, next step, project activity, supervisor and automatic Jev", async () => {
     await korean({ opened: false });
     expect(title()).toBe("시작");
+    expect(document.querySelector('.rail-item[data-page="auto"]')).toBeNull();
+    expect(document.querySelector(".rail-column")?.textContent).not.toContain("자동 진행");
     expect(leftInEnglish(content()), "home without a project").toEqual([]);
     await unmount();
     await korean({ opened: true });
     expect(leftInEnglish(content()), "home").toEqual([]);
+    await page("next");
+    expect(title()).toBe("다음 할 일");
+    expect(document.querySelector('[data-step="mcp"]')).not.toBeNull();
+    expect(document.querySelector("[data-next-supervisor-handoff]")).not.toBeNull();
+    expect(leftInEnglish(content()), "next step").toEqual([]);
     await page("working");
     expect(title()).toBe("작업 중");
     expect(leftInEnglish(content()), "working").toEqual([]);
@@ -154,11 +161,35 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     expect(leftInEnglish(content()), "verification by gate").toEqual([]);
     await press('[data-group-by="session"]');
     expect(leftInEnglish(content()), "verification by session").toEqual([]);
-    await page("auto");
-    expect(leftInEnglish(content()), "auto progress").toEqual([]);
+    await page("supervisor");
+    expect(title()).toBe("슈퍼바이저");
+    expect(document.querySelector("[data-supervisor-mcp]")).not.toBeNull();
+    expect(document.querySelector("[data-supervisor-activity]")).not.toBeNull();
+    expect(leftInEnglish(content()), "supervisor").toEqual([]);
     await page("settings");
     await press("#settings-tab-jev");
     expect(leftInEnglish(document.querySelector(".jev-auto-settings")), "automatic Jev").toEqual([]);
+    await unmount();
+    const errAndManual = createSyntheticTransport({ opened: true, language: "ko" });
+    errAndManual.override.appInfo = async () => {
+      throw { code: "OAH_APP_INFO_FAILED", message: "Could not read app info.", hint: null };
+    };
+    errAndManual.override.supervisorStatus = async () => ({
+      state: "stopped",
+      disabled_code: null,
+      disabled_reason: null,
+      auto_start: false,
+      idle_shutdown_secs: 1800,
+      daemon: null,
+      workers: [],
+      recent_alerts: [],
+    });
+    await mount(<App transport={errAndManual} initialPage="next" />);
+    await flush();
+    expect(leftInEnglish(content()), "next step app_info error").toEqual([]);
+    await page("supervisor");
+    await flush();
+    expect(leftInEnglish(content()), "supervisor auto_start off").toEqual([]);
     await unmount();
     for (const activity of ["empty", "unavailable"] as const) {
       await korean({ opened: true, activity });
@@ -208,7 +239,7 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     expect(leftInEnglish(content()), "skills").toEqual([]);
     await page("plugins");
     expect(title()).toBe("플러그인 관리");
-    for (const agent of ["claude", "codex", "gemini", "copilot", "opencode", "antigravity", "cursor"]) {
+    for (const agent of ["claude", "codex", "gemini", "copilot", "opencode", "antigravity", "cursor", "grok"]) {
       await press('.plugins [data-agent="' + agent + '"]');
       expect(leftInEnglish(content()), agent).toEqual([]);
     }
@@ -637,12 +668,37 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     await press('.roster-item[data-agent="claude"]');
     expect(leftInEnglish(content()), "claude").toEqual([]);
     await press("[data-all-agents]");
-    expect(document.querySelectorAll("article.agent-card").length).toBe(7);
+    expect(document.querySelectorAll("article.agent-card").length).toBe(8);
     expect(leftInEnglish(content()), "all agents").toEqual([]);
-    for (const agent of ["gemini", "opencode", "antigravity", "codex"]) {
+    for (const agent of ["gemini", "opencode", "antigravity", "codex", "grok"]) {
       await press('.roster-item[data-agent="' + agent + '"]');
       expect(leftInEnglish(content()), agent).toEqual([]);
     }
+    // Grok card shows its untranslated product name and `grok login` command with Korean labels.
+    expect(one('article.agent-card[data-agent="grok"] h2').textContent).toBe("Grok");
+    expect(one('article.agent-card[data-agent="grok"] code').textContent).toBe("grok login");
+    expect(leftInEnglish(content()), "grok detail").toEqual([]);
+
+    // Gemini CLI 3-way sign-in states render distinct Korean labels with no leaked English sentences.
+    await press('.roster-item[data-agent="gemini"]');
+    expect(one('article.agent-card[data-agent="gemini"] .status-words').textContent).toBe("확인 불가");
+    expect(leftInEnglish(content()), "gemini unverifiable").toEqual([]);
+
+    t.agents = t.agents.map((agent) => agent.id === "gemini"
+      ? { ...agent, status: "not-signed-in", sign_in: "signed-out" }
+      : agent);
+    await emit(() => t.emitAgentsChanged({ agents: ["gemini"] }));
+    await flush();
+    expect(one('article.agent-card[data-agent="gemini"] .status-words').textContent).toBe("로그아웃됨");
+    expect(leftInEnglish(content()), "gemini signed out").toEqual([]);
+
+    t.agents = t.agents.map((agent) => agent.id === "gemini"
+      ? { ...agent, status: "ok", sign_in: "signed-in" }
+      : agent);
+    await emit(() => t.emitAgentsChanged({ agents: ["gemini"] }));
+    await flush();
+    expect(one('article.agent-card[data-agent="gemini"] .status-words').textContent).toBe("Google Workspace / 비즈니스 로그인됨");
+    expect(leftInEnglish(content()), "gemini workspace signed in").toEqual([]);
     await press('.roster-item[data-agent="opencode"]');
     expect(one('.roster-item[data-agent="opencode"] .status-words').textContent).toBe("제공자 연결 확인 필요");
     expect(one('.agent-check button').textContent).toBe("제공자 연결 확인");

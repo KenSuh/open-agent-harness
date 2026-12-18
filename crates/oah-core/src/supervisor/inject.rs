@@ -591,9 +591,7 @@ fn collect_pinned_skills(
                 path: dir,
                 origin: origin.to_string(),
                 label: label.to_string(),
-                plugin: String::new(),
-                only: Vec::new(),
-                switches: Vec::new(),
+                ..SkillRoot::default()
             });
         }
     }

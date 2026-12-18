@@ -437,3 +437,102 @@ fn codex_repository_install_rejects_incomplete_or_unrelated_local_read_back() {
         );
     }
 }
+
+#[test]
+fn plugin_maintenance_actions_keep_usage_at_zero_until_observed_execution() {
+    let replica = Replica::new(
+        r#"#!/bin/sh
+case "$*" in
+    '--version') printf 'codex-cli 0.172.0\n' ;;
+    'plugin list --json'|'plugin list --json --available')
+        /bin/cat "$CODEX_HOME/native.json" ;;
+    'plugin add ponytail@ponytail'|'plugin enable ponytail@ponytail'|'plugin update ponytail@ponytail')
+        /bin/cp "$CODEX_HOME/after.json" "$CODEX_HOME/native.json" ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    let make_doc = |installed: bool, enabled: bool, version: &str| {
+        let entry = json!({
+            "pluginId": "ponytail@ponytail",
+            "name": "ponytail",
+            "marketplaceName": "ponytail",
+            "version": version,
+            "installed": installed,
+            "enabled": enabled,
+            "installPolicy": "AVAILABLE",
+            "source": {"source": "git", "url": "https://github.com/example/ponytail.git"},
+            "marketplaceSource": {"source": "https://github.com/example/ponytail.git"}
+        });
+        if installed {
+            json!({ "installed": [entry], "available": [] }).to_string()
+        } else {
+            json!({ "installed": [], "available": [entry] }).to_string()
+        }
+    };
+
+    // 1. Install
+    replica.native(&make_doc(false, false, "1.0.0"));
+    fs::write(
+        replica.profile.join("after.json"),
+        make_doc(true, false, "1.0.0"),
+    )
+    .unwrap();
+    let catalog = plugins_discover(
+        &replica.session,
+        PluginsDiscoverReq {
+            agent: AgentIdDto(AgentId::Codex),
+            query: "ponytail".into(),
+            repository: None,
+        },
+    );
+    let install_rev = catalog.plugins[0].revision.clone();
+    assert_eq!(
+        plugin_apply(
+            &replica.session,
+            PluginApplyReq {
+                agent: AgentIdDto(AgentId::Codex),
+                id: "ponytail@ponytail".into(),
+                action: PluginAction::Install,
+                revision: install_rev,
+                repository: None,
+            },
+        )
+        .status,
+        PluginApplyStatus::Applied
+    );
+
+    // After install, usage must STILL be 0 (Unused) with opaque meta_key.
+    let after_install = replica.inventory(AgentId::Codex);
+    let plugin = &after_install.plugins[0];
+    let meta_key = plugin
+        .meta_key
+        .as_deref()
+        .expect("installed plugin carries opaque meta_key");
+    assert!(meta_key.starts_with("plugin:v1:"));
+    assert_eq!(plugin.usage.as_ref().unwrap().count, 0);
+    assert!(plugin.usage.as_ref().unwrap().last_used_at.is_none());
+
+    // Recording one observed execution increments count to 1.
+    let cancel = oah_core::tasks::CancelToken::new();
+    let ctx = replica.session.ctx(&cancel, &oah_core::tasks::NoProgress);
+    oah_core::app::skill_plugin_meta_record_usage(
+        &ctx,
+        oah_core::app::RecordItemUsageReq {
+            key: meta_key.to_owned(),
+            kind: oah_core::app::ItemMetaKind::Plugin,
+        },
+    )
+    .unwrap();
+
+    let after_exec = replica.inventory(AgentId::Codex);
+    assert_eq!(after_exec.plugins[0].usage.as_ref().unwrap().count, 1);
+    assert!(
+        after_exec.plugins[0]
+            .usage
+            .as_ref()
+            .unwrap()
+            .last_used_at
+            .is_some()
+    );
+}

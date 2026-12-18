@@ -16,10 +16,14 @@ import type {
   InstalledSkillDto,
   InstalledSkillManagementDto,
   InstalledSkillTarget,
+  ItemMetaDto,
   LinkedSkillSourceDto,
+  RecordItemUsageReq,
   RegisterSkillSourceReq,
   RemoveInstalledSkillReq,
   RemovedSkillDto,
+  SetItemLabelsReq,
+  SkillPluginMetaListDto,
   NoticeDto,
   PresetApplyReq,
   ProjectDto,
@@ -156,6 +160,12 @@ export interface Transport extends SupervisorTransport {
   agentMaintenance(req: AgentMaintenanceReq): Promise<AgentMaintenanceResult>;
   startReview(req: StartReviewReq, onEvent: (event: TaskEvent<ReviewResultDto>) => void): Promise<TaskId>;
   skillsInstalled(): Promise<InstalledSkillDto[]>;
+  /** Reads persisted custom labels and invocation usage telemetry from `$OAH_HOME`. */
+  skillPluginMetaList(): Promise<SkillPluginMetaListDto>;
+  /** Saves custom color labels for one installed skill or plugin under `$OAH_HOME`. */
+  skillPluginMetaSetLabels(req: SetItemLabelsReq): Promise<ItemMetaDto>;
+  /** Records one invocation for a skill or plugin under `$OAH_HOME`. */
+  skillPluginMetaRecordUsage(req: RecordItemUsageReq): Promise<ItemMetaDto>;
   inspectInstalledSkill(req: InstalledSkillTarget): Promise<InstalledSkillManagementDto>;
   registerSkillSource(req: RegisterSkillSourceReq): Promise<LinkedSkillSourceDto>;
   removeInstalledSkill(req: RemoveInstalledSkillReq): Promise<RemovedSkillDto>;

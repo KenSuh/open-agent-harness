@@ -7,7 +7,9 @@ use super::adapters::{AgentAdapter, profile};
 use super::detection::{Detection, SignIn, Status};
 use super::probe::{Probe, Resolution, Resolved};
 use super::problem::{AgentError, Failure};
-use super::steps::{SignInRun, VersionRun, resolve_agent_command, run_sign_in, run_version};
+use super::steps::{
+    SignInRun, VersionRun, is_strict_semver_token, resolve_agent_command, run_sign_in, run_version,
+};
 use crate::config::AgentId;
 use crate::dto::display_path;
 use crate::paths::Env;
@@ -28,15 +30,20 @@ pub(crate) struct CliAdapter {
 }
 
 fn claude_code(line: &str) -> bool {
-    line.ends_with("(Claude Code)")
+    line.strip_suffix(" (Claude Code)")
+        .is_some_and(is_strict_semver_token)
 }
 
 fn codex_cli(line: &str) -> bool {
-    line.starts_with("codex-cli ")
+    line.strip_prefix("codex-cli ")
+        .is_some_and(is_strict_semver_token)
 }
 
-fn copilot_cli(line: &str) -> bool {
-    line.starts_with("GitHub Copilot CLI ")
+fn opencode_version(line: &str) -> bool {
+    is_strict_semver_token(line)
+        || line
+            .strip_prefix("opencode ")
+            .is_some_and(is_strict_semver_token)
 }
 
 pub(crate) static CLAUDE: CliAdapter = CliAdapter {
@@ -53,22 +60,6 @@ pub(crate) static CODEX: CliAdapter = CliAdapter {
     version_args: &["--version"],
     status_args: Some(&["login", "status"]),
     identity: Some(codex_cli),
-};
-
-pub(crate) static GEMINI: CliAdapter = CliAdapter {
-    id: AgentId::Gemini,
-    command: "gemini",
-    version_args: &["--version"],
-    status_args: None,
-    identity: None,
-};
-
-pub(crate) static COPILOT: CliAdapter = CliAdapter {
-    id: AgentId::Copilot,
-    command: "copilot",
-    version_args: &["version"],
-    status_args: None,
-    identity: Some(copilot_cli),
 };
 
 pub(crate) static OPENCODE: CliAdapter = CliAdapter {
@@ -128,13 +119,9 @@ impl AgentAdapter for CliAdapter {
                 shown(env, &program),
                 self.failed(args, Failure::TimedOut(DEADLINE)),
             ),
-            VersionRun::Exited {
-                program,
-                exit,
-                version,
-            } if exit != Some(0) => Detection::failed(
+            VersionRun::Exited { program, exit, .. } if exit != Some(0) => Detection::failed(
                 self.id,
-                version,
+                None,
                 shown(env, &program),
                 self.failed(args, Failure::Exit(exit)),
             ),
@@ -152,12 +139,21 @@ impl AgentAdapter for CliAdapter {
                     };
                     return Detection::failed(self.id, None, source, problem);
                 }
+                let validated_version = match self.id {
+                    AgentId::Opencode => version.filter(|line| opencode_version(line)),
+                    _ => version,
+                };
                 let status = if self.status_args.is_some() {
                     Status::Ok
                 } else {
                     Status::SignInUnknown
                 };
-                Detection::found(self.id, status, version, source.unwrap_or_default())
+                Detection::found(
+                    self.id,
+                    status,
+                    validated_version,
+                    source.unwrap_or_default(),
+                )
             }
         }
     }

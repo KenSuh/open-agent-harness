@@ -121,12 +121,15 @@ fn pack_update(probe: &dyn Probe, id: AgentId) -> ResultDto {
         AgentId::Gemini => ("gemini", "extensions", &["gemini", "extensions"], "update"),
         AgentId::Opencode => ("opencode", "plugin", &[], "update"),
         AgentId::Antigravity => ("agy", "plugin", &[], "update"),
+        AgentId::Grok => ("grok", "plugin", &[], "update"),
         AgentId::Copilot | AgentId::Cursor => {
             return result(State::Unavailable, Reason::OperationUnverifiable);
         }
     };
     let program = if id == AgentId::Antigravity {
         crate::agents::antigravity::resolve(probe)
+    } else if id == AgentId::Grok {
+        crate::agents::grok::resolve(probe)
     } else {
         crate::agents::resolve_agent_command(probe, command)
     };
@@ -152,6 +155,25 @@ fn pack_update(probe: &dyn Probe, id: AgentId) -> ResultDto {
 }
 
 fn sign_in(check: &Check, env: &Env, opencode: Option<&OpenCodeDetails>) -> ResultDto {
+    if check.detection.agent == AgentId::Gemini {
+        return match &check.sign_in {
+            SignInCheck::Checked(SignIn::SignedIn) => {
+                result(State::Verified, Reason::WorkspaceSignedIn)
+            }
+            SignInCheck::Checked(SignIn::SignedOut { .. }) => {
+                result(State::Failed, Reason::SignedOut)
+            }
+            SignInCheck::Failed(_) => result(State::Failed, Reason::SignInFailed),
+            SignInCheck::Checked(SignIn::Unknown) | SignInCheck::NotChecked => {
+                let setting = local_setting(env, AgentId::Gemini, CapabilityName::SignIn);
+                match setting.state {
+                    State::Verified => result(State::Unavailable, Reason::AuthMethodConfigured),
+                    State::Failed => setting,
+                    State::Unavailable => result(State::Unavailable, Reason::SignInUnverifiable),
+                }
+            }
+        };
+    }
     match &check.sign_in {
         SignInCheck::Checked(SignIn::SignedIn) => return result(State::Verified, Reason::SignedIn),
         SignInCheck::Checked(SignIn::SignedOut { .. }) => {
@@ -165,14 +187,6 @@ fn sign_in(check: &Check, env: &Env, opencode: Option<&OpenCodeDetails>) -> Resu
             Some(0) => result(State::Unavailable, Reason::NoSavedConnections),
             Some(_) => result(State::Unavailable, Reason::SavedConnections),
             None => result(State::Failed, Reason::SignInFailed),
-        };
-    }
-    if check.detection.agent == AgentId::Gemini {
-        let setting = local_setting(env, AgentId::Gemini, CapabilityName::SignIn);
-        return match setting.state {
-            State::Verified => result(State::Unavailable, Reason::AuthMethodConfigured),
-            State::Failed => setting,
-            State::Unavailable => result(State::Unavailable, Reason::SignInUnconfirmed),
         };
     }
     result(State::Unavailable, Reason::SignInUnconfirmed)

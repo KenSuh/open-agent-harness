@@ -59,12 +59,7 @@ fn entry(names: &[&str]) -> Entry {
     Entry {
         models: names
             .iter()
-            .map(|name| Model {
-                name: (*name).to_owned(),
-                efforts: Vec::new(),
-                default: false,
-                listed: true,
-            })
+            .map(|name| Model::basic((*name).to_owned(), Vec::new(), false, true))
             .collect(),
         ..Entry::default()
     }

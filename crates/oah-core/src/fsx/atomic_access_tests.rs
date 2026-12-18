@@ -47,6 +47,60 @@ fn protected_replace_refuses_an_acl_inherited_by_the_temporary_file() {
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn publish_new_private_refuses_an_acl_inherited_by_the_new_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mcp.json");
+    assert!(
+        Command::new("/bin/chmod")
+            .args(["+a", "group:everyone allow read,file_inherit,only_inherit"])
+            .arg(dir.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let result = publish_new_private(&path, UPDATED);
+
+    assert_eq!(
+        result.unwrap_err().io_error().unwrap().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert!(!path.exists());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn publish_new_private_enforces_private_dacl_despite_inherited_everyone_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let grant = Command::new("icacls.exe")
+        .arg(dir.path())
+        .args(["/grant", "*S-1-1-0:(OI)(CI)(R)"])
+        .output()
+        .unwrap();
+    assert!(grant.status.success(), "icacls: {:?}", grant);
+
+    // An ordinary newly created file inherits Everyone read and fails private verification.
+    let ordinary = dir.path().join("ordinary.json");
+    fs::write(&ordinary, ORIGINAL).unwrap();
+    let (ordinary_handle, _) = open_regular(&ordinary).ok().unwrap();
+    assert_eq!(
+        Access::verify_private(&ordinary_handle, &ordinary)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::PermissionDenied
+    );
+
+    // publish_new_private creates a protected user-only DACL blocking inherited Everyone access.
+    let private_path = dir.path().join("mcp.json");
+    publish_new_private(&private_path, UPDATED).unwrap();
+    assert_eq!(fs::read(&private_path).unwrap(), UPDATED);
+    let (published_handle, _) = open_regular(&private_path).ok().unwrap();
+    Access::verify_private(&published_handle, &private_path).unwrap();
+}
+
 #[cfg(windows)]
 #[test]
 fn protected_replace_refuses_a_different_mandatory_integrity_label() {

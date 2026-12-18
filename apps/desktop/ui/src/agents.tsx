@@ -124,6 +124,11 @@ function evidence(agent: AgentStatusDto, key: keyof Capabilities, t: Translate):
         : t("Found");
     case "sign_in":
       if (!agent.installed) return null;
+      if (agent.id === "gemini") {
+        if (agent.sign_in === "signed-in") return t("Business / Workspace signed in");
+        if (agent.sign_in === "signed-out") return t("Signed out");
+        return t("Unverifiable");
+      }
       if (agent.sign_in === "signed-in") return t("Signed in");
       if (agent.sign_in === "signed-out") return t("Not signed in");
       return agent.opencode ? providerConnections(agent.opencode, t) : t("No live result");
@@ -151,9 +156,11 @@ const CHECK_REASON: Record<CapabilityCheckReason, MessageId> = {
   "not-installed": "The agent was not found on this computer.",
   "detection-failed": "Looking for the agent did not finish.",
   "signed-in": "The agent's own status check reports a sign-in.",
+  "workspace-signed-in": "A Google Workspace or Business session is confirmed for Gemini CLI.",
   "signed-out": "The agent's own status check reports no sign-in.",
   "sign-in-failed": "The sign-in check did not finish.",
   "sign-in-unconfirmed": "The agent gave no clear answer about its sign-in.",
+  "sign-in-unverifiable": "Sign-in could not be verified as a Google Workspace or Business session (for example, a personal consumer account or API key only).",
   "auth-method-configured": "A sign-in method is set in the agent's settings. That alone is not a live sign-in.",
   "saved-connections": "Provider connections were found. Provider credentials or environment connections are not a live sign-in.",
   "no-saved-connections": "No provider connections were found.",
@@ -264,7 +271,19 @@ function statusBadge(
   opencode: AgentStatusDto["opencode"] | undefined,
   signInReason: CapabilityCheckReason | undefined,
   t: Translate,
+  agentId?: AgentId,
 ): { symbol: string; label: string; tone: string } {
+  if (agentId === "gemini") {
+    if (status === "ok" || signInReason === "workspace-signed-in") {
+      return { symbol: "✓", label: t("Business / Workspace signed in"), tone: "good" };
+    }
+    if (status === "not-signed-in") {
+      return { symbol: "✕", label: t("Signed out"), tone: "bad" };
+    }
+    if (status === "sign-in-unknown") {
+      return { symbol: "?", label: t("Unverifiable"), tone: "neutral" };
+    }
+  }
   if (status === "sign-in-unknown" && opencode) {
     if (signInReason === "no-saved-connections") {
       return { symbol: "–", label: t("No provider connections"), tone: "neutral" };
@@ -302,7 +321,13 @@ function shortStatus(
   opencode: AgentStatusDto["opencode"] | undefined,
   signInReason: CapabilityCheckReason | undefined,
   t: Translate,
+  agentId?: AgentId,
 ): string {
+  if (agentId === "gemini") {
+    if (status === "ok" || signInReason === "workspace-signed-in") return t("Workspace");
+    if (status === "not-signed-in") return t("Signed out");
+    if (status === "sign-in-unknown") return t("Unverifiable");
+  }
   if (status === "sign-in-unknown" && opencode) {
     if (signInReason === "no-saved-connections") return t("No connections");
     if (signInReason === "sign-in-failed") return t("Check failed");
@@ -321,17 +346,18 @@ function shortStatus(
 const TONE_ICON: Readonly<Record<string, IconName>> = { good: "check", bad: "x", neutral: "ring" };
 
 /** A sidebar row's state: a small icon and short words, with the full label read out and shown on hover. */
-function RosterStatus({ status, opencode, signInReason }: {
+function RosterStatus({ status, opencode, signInReason, agentId }: {
   status: AgentStatus;
   opencode?: AgentStatusDto["opencode"];
   signInReason?: CapabilityCheckReason;
+  agentId?: AgentId;
 }) {
   const t = useT();
-  const { label, tone } = statusBadge(status, opencode, signInReason, t);
+  const { label, tone } = statusBadge(status, opencode, signInReason, t, agentId);
   return (
     <span className={`roster-status mark-${tone}`} data-status={status} title={label}>
       <span className="sign-in-mark" aria-hidden="true"><Icon name={TONE_ICON[tone] ?? "ring"} size={13} /></span>
-      <span className="status-short" aria-hidden="true">{shortStatus(status, opencode, signInReason, t)}</span>
+      <span className="status-short" aria-hidden="true">{shortStatus(status, opencode, signInReason, t, agentId)}</span>
       <span className="status-words visually-hidden">{label}</span>
     </span>
   );
@@ -341,15 +367,17 @@ function StatusWords({
   status,
   opencode,
   signInReason,
+  agentId,
   className,
 }: {
   status: AgentStatus;
   opencode?: AgentStatusDto["opencode"];
   signInReason?: CapabilityCheckReason;
+  agentId?: AgentId;
   className: string;
 }) {
   const t = useT();
-  const { symbol, label, tone } = statusBadge(status, opencode, signInReason, t);
+  const { symbol, label, tone } = statusBadge(status, opencode, signInReason, t, agentId);
   return (
     <span className={`${className} mark-${tone}`} data-status={status}>
       <span className="sign-in-mark" aria-hidden="true">
@@ -457,7 +485,7 @@ function RosterInstalledRow({
       >
         <AgentMark agent={agent.id} size={20} />
         <span className="roster-name" translate="no">{agent.name}</span>
-        <RosterStatus status={agent.status} opencode={agent.opencode} signInReason={signInReason} />
+        <RosterStatus status={agent.status} opencode={agent.opencode} signInReason={signInReason} agentId={agent.id} />
       </button>
     </li>
   );
@@ -551,6 +579,16 @@ export function AgentRoster(props: RosterProps) {
 /** The sign-in sentence of the detail. A sign-in is stated only from a live result; nothing else stands in for one. */
 function signInText(agent: AgentStatusDto, t: Translate): string {
   if (!agent.installed) return t("Not checked: the agent is not installed.");
+  if (agent.id === "gemini") {
+    switch (agent.sign_in) {
+      case "signed-in":
+        return t("Business / Workspace signed in. A Google Workspace or Business session was confirmed on this computer.");
+      case "signed-out":
+        return t("Signed out. No active Gemini CLI credentials were found on this computer.");
+      case "unknown":
+        return t("Unverifiable. Personal consumer accounts or API keys cannot be confirmed as a Google Workspace / Business session.");
+    }
+  }
   switch (agent.sign_in) {
     case "signed-in":
       return t("Signed in. A live check on this computer confirmed it.");
@@ -765,7 +803,7 @@ function AgentDetail({ agent, single, checking, store, transport, onCheckOpenCod
             {agent.installed ? t("Installed") : t("Not installed")}
           </span>
           {agent.status !== "missing" ? (
-            <StatusWords status={agent.status} opencode={agent.opencode} signInReason={signInReason} className={`agent-status status-${agent.status}`} />
+            <StatusWords status={agent.status} opencode={agent.opencode} signInReason={signInReason} agentId={agent.id} className={`agent-status status-${agent.status}`} />
           ) : null}
         </span>
       </header>
