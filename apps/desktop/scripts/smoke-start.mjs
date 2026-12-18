@@ -67,9 +67,6 @@ function startApp(app, oahHome, isolation) {
     // Keep native-release stdout available for the JSON report.
     stdio: ["ignore", "inherit", "inherit"],
     env: { ...process.env, OAH_HOME: oahHome },
-    // On Unix, isolate Desktop and its WebKitGTK helper children in their own process group so
-    // stopApp can reap the entire tree and nothing holds Xvfb or stderr pipes open after exit.
-    ...(process.platform !== "win32" ? { detached: true } : {}),
     ...isolation,
     shell: false,
   });
@@ -79,38 +76,13 @@ function startApp(app, oahHome, isolation) {
   return { child, state };
 }
 
-function signalProcessTree(child, signal) {
-  if (process.platform !== "win32" && typeof child.pid === "number" && child.pid > 0) {
-    try {
-      process.kill(-child.pid, signal);
-      return;
-    } catch (error) {
-      if (error?.code === "ESRCH") return;
-    }
-  }
-  try {
-    child.kill(signal);
-  } catch (error) {
-    if (error?.code !== "ESRCH") throw error;
-  }
-}
-
 async function stopApp({ child, state }) {
-  if (!state.exited) {
-    signalProcessTree(child, "SIGTERM");
-    if (!await waitFor(() => state.exited, 5000, { state })) {
-      signalProcessTree(child, "SIGKILL");
-      if (!await waitFor(() => state.exited, 5000, { state })) {
-        throw new Error(`the smoke app (pid ${child.pid}) did not stop`);
-      }
-    }
-  }
-  if (process.platform !== "win32" && typeof child.pid === "number" && child.pid > 0) {
-    try {
-      process.kill(-child.pid, "SIGKILL");
-    } catch {
-      // ESRCH once the process group is empty.
-    }
+  if (state.exited) return;
+  child.kill();
+  if (await waitFor(() => state.exited, 5000, { state })) return;
+  child.kill("SIGKILL");
+  if (!await waitFor(() => state.exited, 5000, { state })) {
+    throw new Error(`the smoke app (pid ${child.pid}) did not stop`);
   }
 }
 
@@ -455,7 +427,7 @@ export async function nativeReleaseSmoke(
   } catch (error) {
     summary.error = error.message;
   } finally {
-    if (cli && isolation) {
+    if (cli && isolation && isolation.env.OAH_NO_SUPERVISOR !== "1") {
       await stopSupervisorDaemon(cli, isolation.env, isolation.env.OAH_HOME, isolation.cwd);
     }
     if (root) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 });

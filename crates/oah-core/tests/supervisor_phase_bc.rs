@@ -497,11 +497,26 @@ async fn supervisor_mcp_conformance_all_six_tools_async_notifications_oversize_a
     let home = dir.path().join("home");
     let bin_dir = dir.path().join("bin");
     fs::create_dir_all(&home).unwrap();
+    #[cfg(unix)]
     create_fake_executable(
         &bin_dir,
         "grok",
         "echo worker-started; sleep 0.2; echo worker-done",
     );
+    #[cfg(windows)]
+    {
+        create_fake_executable(
+            &bin_dir,
+            "grok",
+            "echo worker-started\r\nping -n 2 127.0.0.1 >nul\r\necho worker-done",
+        );
+        fs::create_dir_all(repo.join(".oah")).unwrap();
+        fs::write(
+            repo.join(".oah/config.toml"),
+            "[supervisor.engines.grok]\ncommand = \"grok\"\nspawn_args = [\"--non-interactive\", \"--prompt-stdin\"]\neffort_flag = \"--effort\"\n",
+        )
+        .unwrap();
+    }
 
     let env = test_env(&repo, &home, &bin_dir);
     start_test_lease(&env, "TASK-MCP-1", "codex", &["src"]);
@@ -855,14 +870,17 @@ async fn supervisor_checkin_heartbeat_scope_conflict_evidence_and_wakeup_hook() 
 
     // Configure optional `[supervisor.wakeup]` command hook that writes triggered severity/kind to a file.
     let wakeup_log = dir.path().join("wakeup.log");
-    let wakeup_script = create_fake_executable(
-        &bin_dir,
-        "oah-wakeup-test",
-        &format!(
-            "echo \"$OAH_WAKEUP_SEVERITY:$OAH_WAKEUP_KIND:$OAH_WAKEUP_CODE\" >> \"{}\"",
-            wakeup_log.display()
-        ),
+    #[cfg(unix)]
+    let wakeup_body = format!(
+        "echo \"$OAH_WAKEUP_SEVERITY:$OAH_WAKEUP_KIND:$OAH_WAKEUP_CODE\" >> \"{}\"",
+        wakeup_log.display()
     );
+    #[cfg(windows)]
+    let wakeup_body = format!(
+        "echo %OAH_WAKEUP_SEVERITY%:%OAH_WAKEUP_KIND%:%OAH_WAKEUP_CODE%>>\"{}\"",
+        wakeup_log.display()
+    );
+    let wakeup_script = create_fake_executable(&bin_dir, "oah-wakeup-test", &wakeup_body);
     fs::create_dir_all(repo.join(".oah")).unwrap();
     fs::write(
         repo.join(".oah/config.toml"),
