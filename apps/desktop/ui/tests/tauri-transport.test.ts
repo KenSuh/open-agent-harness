@@ -439,4 +439,21 @@ describe("tauri transport: remembered projects and project activity", () => {
     listen.mock.calls[1]![1]({ payload: null });
     expect(seen).toEqual([{ seq: 1 }, "changed"]);
   });
+
+  it("calls skill_plugin_meta_list, skill_plugin_meta_set_labels, and skill_plugin_meta_record_usage under req", async () => {
+    const t = createTauriTransport();
+    invoke.mockResolvedValue({ items: [], palette: ["blue"] });
+    await t.skillPluginMetaList();
+    const setReq = { key: "skill:v1:abc", kind: "skill" as const, labels: [{ text: "Core", color: "blue" }] };
+    invoke.mockResolvedValue({ ...setReq, usage: { count: 0, last_used_at: null } });
+    await t.skillPluginMetaSetLabels(setReq);
+    const usageReq = { key: "plugin:v1:xyz", kind: "plugin" as const };
+    invoke.mockResolvedValue({ ...usageReq, labels: [], usage: { count: 1, last_used_at: "2026-12-18T00:00:00Z" } });
+    await t.skillPluginMetaRecordUsage(usageReq);
+    expect(invoke.mock.calls).toEqual([
+      ["skill_plugin_meta_list", { req: {} }],
+      ["skill_plugin_meta_set_labels", { req: setReq }],
+      ["skill_plugin_meta_record_usage", { req: usageReq }],
+    ]);
+  });
 });

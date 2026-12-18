@@ -20,12 +20,15 @@ pub mod wiki;
 use std::path::Path;
 use std::sync::Arc;
 
-use oah_core::app::{self, Ctx, InstallStarterSkillsReq, Session, StarterSkillGroup};
+use oah_core::app::{
+    self, Ctx, EnrichedInstalledSkillDto, InstallStarterSkillsReq, ItemMetaDto, RecordItemUsageReq,
+    Session, SetItemLabelsReq, SkillPluginMetaListDto, StarterSkillGroup,
+};
 use oah_core::dto::{
     AgentMaintenanceAction, AgentMaintenanceReason, AgentMaintenanceReq, AgentMaintenanceResult,
     AgentMaintenanceState, AgentStatusDto, AgentsChangedDto, AgentsProbeReq, AppInfoDto,
     ApplyProjectSkillDto, ApplyProjectSkillReq, ApplyProjectSkillStatus, ApplyUserSkillReq,
-    BannerDto, DiscoverSkillsReq, Empty, InstalledSkillDto, InstalledSkillManagementDto,
+    BannerDto, DiscoverSkillsReq, Empty, InstalledSkillManagementDto,
     InstalledSkillTarget, LinkedSkillSourceDto, PresetApplyReq, ProjectDto, ProjectToolsApplyDto,
     ProjectToolsApplyReq, ProjectToolsDto, ProjectToolsPlanDto, ProjectToolsPlanReq, RecentProject,
     RecentProjectReq, RefreshDto, RegisterSkillSourceReq, RemoveInstalledSkillReq, RemovedSkillDto,
@@ -375,17 +378,49 @@ pub fn project_current(
 pub async fn skills_installed(
     req: Empty,
     shell: State<'_, Shell>,
-) -> Result<Vec<InstalledSkillDto>, ErrorDto> {
+) -> Result<Vec<EnrichedInstalledSkillDto>, ErrorDto> {
     let shell = Shell {
         session: Arc::clone(&shell.session),
     };
-    tauri::async_runtime::spawn_blocking(move || shell.call(|ctx| app::skills_installed(ctx, req)))
-        .await
-        .map_err(|_| ErrorDto {
-            code: "OAH_SKILL_INVENTORY_INTERRUPTED".to_owned(),
-            message: "The installed skills scan stopped before reporting its result.".to_owned(),
-            hint: Some("Refresh Installed to try again.".to_owned()),
-        })?
+    tauri::async_runtime::spawn_blocking(move || {
+        shell.call(|ctx| app::skills_installed_enriched(ctx, req))
+    })
+    .await
+    .map_err(|_| ErrorDto {
+        code: "OAH_SKILL_INVENTORY_INTERRUPTED".to_owned(),
+        message: "The installed skills scan stopped before reporting its result.".to_owned(),
+        hint: Some("Refresh Installed to try again.".to_owned()),
+    })?
+}
+
+#[tauri::command]
+pub async fn skill_plugin_meta_list(
+    req: Empty,
+    shell: State<'_, Shell>,
+) -> Result<SkillPluginMetaListDto, ErrorDto> {
+    manage_skill(shell, move |ctx| app::skill_plugin_meta_list(ctx, req)).await
+}
+
+#[tauri::command]
+pub async fn skill_plugin_meta_set_labels(
+    req: SetItemLabelsReq,
+    shell: State<'_, Shell>,
+) -> Result<ItemMetaDto, ErrorDto> {
+    manage_skill(shell, move |ctx| {
+        app::skill_plugin_meta_set_labels(ctx, req)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn skill_plugin_meta_record_usage(
+    req: RecordItemUsageReq,
+    shell: State<'_, Shell>,
+) -> Result<ItemMetaDto, ErrorDto> {
+    manage_skill(shell, move |ctx| {
+        app::skill_plugin_meta_record_usage(ctx, req)
+    })
+    .await
 }
 
 async fn manage_skill<R: Send + 'static>(

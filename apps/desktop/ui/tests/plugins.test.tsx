@@ -1,6 +1,7 @@
 // 한국어: 플러그인 관리·플러그인 찾기 동작 테스트 — 일곱 에이전트 필터, 목록 상태 구분, 확인 후 적용과 다시 읽기, 찾기와 관리 사이 이동 (가짜 전송 계층만 사용, 실제 설치본에 명령을 보내지 않음).
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
+import type { ItemMetaDto } from "../src/contract";
 import type { PluginApplyReq, PluginDto, PluginListDto } from "../src/pluginContract";
 import { button, click, emit, mount, unmount } from "./support/dom";
 import { createFakeTransport, deferred, sampleAgents, sampleProject } from "./support/fakeTransport";
@@ -468,5 +469,249 @@ describe("plugin screens follow the open project", () => {
     await emit(() => answer.resolve({ status: "applied", message: null }));
     expect(document.querySelector(".plugin-outcome")).toBeNull();
     expect(confirming()).toBeNull();
+  });
+
+  it("supports DialKit usage insights, unused filtering, and custom color labels for installed plugins", async () => {
+    const t = withAgents();
+    const recentIso = new Date(Date.now() - 2 * 60_000).toISOString();
+    const activePlugin: PluginDto = {
+      ...ponytail,
+      id: "active@market",
+      name: "active-plugin",
+      summary: "Runs live TypeScript diagnostics on save.",
+      labels: [{ text: "Prod", color: "cyan" }],
+      usage: { count: 9, last_used_at: recentIso },
+    };
+    const idlePlugin: PluginDto = {
+      ...ponytail,
+      id: "idle@market",
+      name: "idle-plugin",
+      summary: "Legacy deployment helper.",
+      labels: [],
+      usage: { count: 0, last_used_at: null },
+    };
+    t.override.pluginsInstalled = async (req) => (req.agent === "codex" ? ready([idlePlugin, activePlugin]) : ready([]));
+    await mount(<App transport={t} initialPage="explore" />);
+    await click(button("Plugin Management"));
+
+    const order = () => [...document.querySelectorAll<HTMLElement>(".plugins .installed-list > li")].map((el) => el.dataset.plugin);
+    expect(order()).toEqual(["idle@market", "active@market"]);
+    expect(row("active@market")?.querySelector(".dk-count-badge")?.textContent).toBe("9 calls");
+    expect(row("active@market")?.querySelector(".dk-last-used")?.textContent).toBe("2m ago");
+    expect(row("idle@market")?.querySelector(".dk-count-badge")?.textContent).toBe("0 calls");
+
+    // Most used sorts activePlugin ahead of idlePlugin
+    await click(document.querySelector<HTMLButtonElement>('.plugins [data-usage-filter="most-used"]')!);
+    expect(order()).toEqual(["active@market", "idle@market"]);
+
+    // Unused (0) isolates zero-call plugins for cleanup
+    await click(document.querySelector<HTMLButtonElement>('.plugins [data-usage-filter="unused"]')!);
+    expect(order()).toEqual(["idle@market"]);
+
+    // Label filter isolates labeled plugins
+    await click(document.querySelector<HTMLButtonElement>('.plugins [data-usage-filter="all"]')!);
+    await click(document.querySelector<HTMLButtonElement>('.plugins [data-label-filter="prod"]')!);
+    expect(order()).toEqual(["active@market"]);
+    await click(document.querySelector<HTMLButtonElement>('.plugins [data-label-filter="all"]')!);
+
+    // Inline DialKit label editor saves custom label on idle plugin
+    await click(document.querySelector<HTMLElement>('[data-label-toggle="plugin:codex:idle@market"]')!);
+    await click(row("idle@market")!.querySelector<HTMLButtonElement>('[data-swatch="amber"]')!);
+    const input = row("idle@market")!.querySelector<HTMLInputElement>(".dk-label-form input")!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await emit(() => {
+      setter.call(input, "Retire");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await emit(() => row("idle@market")!.querySelector<HTMLFormElement>(".dk-label-form")!.requestSubmit());
+    expect(t.skillPluginMetaLabelRequests).toEqual([
+      {
+        key: "plugin:codex:idle@market",
+        kind: "plugin",
+        labels: [{ text: "Retire", color: "amber" }],
+      },
+    ]);
+    expect(row("idle@market")?.querySelector('[data-label="Retire"]')?.getAttribute("data-color")).toBe("amber");
+  });
+
+  it("renders unavailable telemetry without a zero meter and excludes OpenCode declarations from Unused (0) (L3-C2)", async () => {
+    const t = withAgents();
+    const opencodeDecl: PluginDto = {
+      id: "configured-0123456789abcdef",
+      name: "profile-inline",
+      source: "OPENCODE_CONFIG_CONTENT",
+      version: null,
+      scope: "profile",
+      enabled: null,
+      description: null,
+      actions: [],
+      installation: "configured",
+      revision: null,
+      meta_key: "plugin:v1:opencode-stable",
+      summary: "Plugin from OPENCODE_CONFIG_CONTENT",
+      labels: [{ text: "Pinned", color: "emerald" }],
+      usage: null,
+    };
+    t.override.pluginsInstalled = async (req) => (req.agent === "opencode" ? ready([opencodeDecl]) : ready([]));
+    await mount(<App transport={t} initialPage="explore" />);
+    await click(button("Plugin Management"));
+    await click(document.querySelector<HTMLButtonElement>('.plugins .agent-picker [data-agent="opencode"]')!);
+
+    const item = row("configured-0123456789abcdef")!;
+    const telemetry = item.querySelector(".dk-telemetry")!;
+    expect(telemetry.getAttribute("data-telemetry")).toBe("unavailable");
+    expect(telemetry.querySelector('[role="meter"]')).toBeNull();
+    expect(telemetry.querySelector("[aria-valuenow]")).toBeNull();
+    expect(telemetry.querySelector(".dk-usage-unavailable")).not.toBeNull();
+    expect(item.querySelector(".dk-count-badge")?.textContent).toBe("Usage unavailable");
+    expect(item.querySelector(".dk-last-used")?.textContent).toBe("Telemetry unavailable");
+    expect(item.querySelector('[data-label="Pinned"]')).not.toBeNull();
+
+    // Unused (0) badge count must be 0 and filtering by Unused (0) must exclude unavailable OpenCode rows
+    const unusedBtn = document.querySelector<HTMLButtonElement>('.plugins [data-usage-filter="unused"]')!;
+    expect(unusedBtn.querySelector(".dk-seg-count")?.textContent).toBe("0");
+    await click(unusedBtn);
+    expect(document.querySelectorAll(".plugins .installed-list > li").length).toBe(0);
+  });
+
+  it("uses opaque plugin meta_key and preserves saved labels across stale refreshes in both orderings (L3-C1, L3-C5, L3-C8)", async () => {
+    const plugin: PluginDto = {
+      ...ponytail,
+      id: "lint@market:project",
+      name: "lint",
+      scope: "project",
+      meta_key: "plugin:v1:proj-a-lint",
+      summary: "Project linter plugin.",
+      labels: [{ text: "Base", color: "slate" }],
+      usage: { count: 1, last_used_at: null },
+    };
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+
+    // Ordering 1: read starts -> save starts -> save resolves FIRST -> stale read resolves LAST
+    {
+      const t = withAgents();
+      let reads = 0;
+      const staleRead = deferred<PluginListDto>();
+      const firstSave = deferred<ItemMetaDto>();
+      t.override.pluginsInstalled = (req) => {
+        if (req.agent !== "codex") return Promise.resolve(ready([]));
+        reads += 1;
+        if (reads === 1) return Promise.resolve(ready([plugin]));
+        return staleRead.promise;
+      };
+      let saves = 0;
+      t.override.skillPluginMetaSetLabels = (req) => {
+        saves += 1;
+        if (saves === 1) return firstSave.promise;
+        return Promise.resolve({ key: req.key, kind: req.kind, labels: [...req.labels], usage: { count: 1, last_used_at: null } });
+      };
+
+      await mount(<App transport={t} initialPage="explore" />);
+      await click(button("Plugin Management"));
+      await click(document.querySelector<HTMLElement>('[data-label-toggle="plugin:v1:proj-a-lint"]')!);
+
+      await click(button("Read again"));
+      const input = row("lint@market:project")!.querySelector<HTMLInputElement>(".dk-label-form input")!;
+      await emit(() => {
+        setter.call(input, "SavedFirst");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await emit(() => row("lint@market:project")!.querySelector<HTMLFormElement>(".dk-label-form")!.requestSubmit());
+
+      await emit(() =>
+        firstSave.resolve({
+          key: "plugin:v1:proj-a-lint",
+          kind: "plugin",
+          labels: [
+            { text: "Base", color: "slate" },
+            { text: "SavedFirst", color: "blue" },
+          ],
+          usage: { count: 1, last_used_at: null },
+        }),
+      );
+      await emit(() => staleRead.resolve(ready([plugin])));
+
+      expect(row("lint@market:project")?.querySelector('[data-label="SavedFirst"]')).not.toBeNull();
+
+      // Next save must carry SavedFirst forward and use the opaque meta_key
+      const input2 = row("lint@market:project")!.querySelector<HTMLInputElement>(".dk-label-form input")!;
+      await emit(() => {
+        setter.call(input2, "Second");
+        input2.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await emit(() => row("lint@market:project")!.querySelector<HTMLFormElement>(".dk-label-form")!.requestSubmit());
+      expect(t.skillPluginMetaLabelRequests[1]).toEqual({
+        key: "plugin:v1:proj-a-lint",
+        kind: "plugin",
+        labels: [
+          { text: "Base", color: "slate" },
+          { text: "SavedFirst", color: "blue" },
+          { text: "Second", color: "blue" },
+        ],
+      });
+      await unmount();
+    }
+
+    // Ordering 2: read starts -> save starts -> stale read resolves FIRST -> save resolves LAST
+    {
+      const t = withAgents();
+      let reads = 0;
+      const staleRead = deferred<PluginListDto>();
+      const lateSave = deferred<ItemMetaDto>();
+      t.override.pluginsInstalled = (req) => {
+        if (req.agent !== "codex") return Promise.resolve(ready([]));
+        reads += 1;
+        if (reads === 1) return Promise.resolve(ready([plugin]));
+        return staleRead.promise;
+      };
+      t.override.skillPluginMetaSetLabels = () => lateSave.promise;
+
+      await mount(<App transport={t} initialPage="explore" />);
+      await click(button("Plugin Management"));
+      await click(document.querySelector<HTMLElement>('[data-label-toggle="plugin:v1:proj-a-lint"]')!);
+
+      await click(button("Read again"));
+      const input = row("lint@market:project")!.querySelector<HTMLInputElement>(".dk-label-form input")!;
+      await emit(() => {
+        setter.call(input, "SavedLast");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await emit(() => row("lint@market:project")!.querySelector<HTMLFormElement>(".dk-label-form")!.requestSubmit());
+
+      await emit(() => staleRead.resolve(ready([plugin])));
+      await emit(() =>
+        lateSave.resolve({
+          key: "plugin:v1:proj-a-lint",
+          kind: "plugin",
+          labels: [
+            { text: "Base", color: "slate" },
+            { text: "SavedLast", color: "blue" },
+          ],
+          usage: { count: 1, last_used_at: null },
+        }),
+      );
+      expect(row("lint@market:project")?.querySelector('[data-label="SavedLast"]')).not.toBeNull();
+      await unmount();
+    }
+
+    // Failed label save preserves draft text on plugins screen
+    {
+      const t = withAgents();
+      t.override.pluginsInstalled = async (req) => (req.agent === "codex" ? ready([plugin]) : ready([]));
+      t.override.skillPluginMetaSetLabels = async () => {
+        throw { code: "OAH_FS_IO", message: "disk full", hint: null };
+      };
+      await mount(<App transport={t} initialPage="explore" />);
+      await click(button("Plugin Management"));
+      await click(document.querySelector<HTMLElement>('[data-label-toggle="plugin:v1:proj-a-lint"]')!);
+      const input = row("lint@market:project")!.querySelector<HTMLInputElement>(".dk-label-form input")!;
+      await emit(() => {
+        setter.call(input, "RetryMe");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await emit(() => row("lint@market:project")!.querySelector<HTMLFormElement>(".dk-label-form")!.requestSubmit());
+      expect(row("lint@market:project")?.querySelector(".error-box")?.textContent).toContain("disk full");
+      expect(input.value).toBe("RetryMe");
+    }
   });
 });

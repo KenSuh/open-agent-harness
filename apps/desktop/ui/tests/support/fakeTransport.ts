@@ -10,6 +10,7 @@ import type {
   CliPathStatusDto,
   DiscoverSkillsReq,
   ErrorDto,
+  ItemMetaDto,
   NoticeDto,
   ProjectDto,
   ProjectToolsApplyReq,
@@ -19,6 +20,9 @@ import type {
   ProjectToolsPlanReq,
   ProjectToolsSettingsDto,
   ProjectWikiDto,
+  RecordItemUsageReq,
+  SetItemLabelsReq,
+  SkillPluginMetaListDto,
   ToolSettingValue,
   RefreshDto,
   ReviewResultDto,
@@ -388,6 +392,12 @@ export interface FakeTransport extends Transport {
   destinationRequests: SkillDestinationsReq[];
   /** Every `apply_user_skill` request, in order. */
   userApplyRequests: ApplyUserSkillReq[];
+  /** Persisted custom labels and usage telemetry held by the fake core, keyed by canonical item key. */
+  skillPluginMeta: Map<string, ItemMetaDto>;
+  /** Every `skill_plugin_meta_set_labels` request, in order. */
+  skillPluginMetaLabelRequests: SetItemLabelsReq[];
+  /** Every `skill_plugin_meta_record_usage` request, in order. */
+  skillPluginMetaUsageRequests: RecordItemUsageReq[];
   /** Every `plugin_apply` request, in order. Without an override each one answers `unavailable`. */
   pluginApplyRequests: PluginApplyReq[];
   /** Every `github_trending` request, in order. */
@@ -595,6 +605,48 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
     async skillsInstalled() {
       fake.calls.push("skills_installed");
       return fake.override.skillsInstalled ? fake.override.skillsInstalled() : [];
+    },
+    skillPluginMeta: new Map<string, ItemMetaDto>(),
+    skillPluginMetaLabelRequests: [],
+    skillPluginMetaUsageRequests: [],
+    async skillPluginMetaList(): Promise<SkillPluginMetaListDto> {
+      fake.calls.push("skill_plugin_meta_list");
+      if (fake.override.skillPluginMetaList) return fake.override.skillPluginMetaList();
+      return {
+        items: Array.from(fake.skillPluginMeta.values()),
+        palette: ["slate", "blue", "emerald", "amber", "rose", "violet", "cyan", "orange"],
+      };
+    },
+    async skillPluginMetaSetLabels(req: SetItemLabelsReq): Promise<ItemMetaDto> {
+      fake.calls.push(`skill_plugin_meta_set_labels:${req.key}`);
+      fake.skillPluginMetaLabelRequests.push(req);
+      if (fake.override.skillPluginMetaSetLabels) return fake.override.skillPluginMetaSetLabels(req);
+      const prev = fake.skillPluginMeta.get(req.key);
+      const next: ItemMetaDto = {
+        key: req.key,
+        kind: req.kind,
+        labels: [...req.labels],
+        usage: prev?.usage ?? { count: 0, last_used_at: null },
+      };
+      fake.skillPluginMeta.set(req.key, next);
+      return next;
+    },
+    async skillPluginMetaRecordUsage(req: RecordItemUsageReq): Promise<ItemMetaDto> {
+      fake.calls.push(`skill_plugin_meta_record_usage:${req.key}`);
+      fake.skillPluginMetaUsageRequests.push(req);
+      if (fake.override.skillPluginMetaRecordUsage) return fake.override.skillPluginMetaRecordUsage(req);
+      const prev = fake.skillPluginMeta.get(req.key);
+      const next: ItemMetaDto = {
+        key: req.key,
+        kind: req.kind,
+        labels: prev?.labels ?? [],
+        usage: {
+          count: (prev?.usage.count ?? 0) + 1,
+          last_used_at: new Date().toISOString(),
+        },
+      };
+      fake.skillPluginMeta.set(req.key, next);
+      return next;
     },
     async inspectInstalledSkill(req) {
       fake.calls.push("inspect_installed_skill");

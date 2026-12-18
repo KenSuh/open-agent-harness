@@ -23,6 +23,7 @@ pub(super) const TIMEOUT: Problem =
 pub(super) struct Location {
     directory: PathBuf,
     selection: Option<u64>,
+    project_id: Option<String>,
 }
 
 pub(super) struct Provider<'a> {
@@ -48,10 +49,12 @@ pub(super) fn with_provider<T>(
         Some(pin) => Location {
             directory: pin.root,
             selection: Some(pin.selection),
+            project_id: Some(pin.project_id),
         },
         None => Location {
             directory: home,
             selection: None,
+            project_id: None,
         },
     };
     let probe = SystemProbe::in_directory(env, &location.directory);
@@ -161,8 +164,34 @@ impl Provider<'_> {
             .map(|_| self.location.directory.as_path())
     }
 
+    pub(super) fn project_context(&self) -> Option<(String, PathBuf)> {
+        self.location
+            .project_id
+            .as_ref()
+            .map(|id| (id.clone(), self.location.directory.clone()))
+    }
+
     pub(super) fn directory(&self) -> &Path {
         &self.location.directory
+    }
+
+    /// Resolves the effective profile/config root for a provider, honoring an environment
+    /// variable override (resolved against `self.directory()` if relative) or falling back
+    /// to `<user_home>/<default_segments...>`.
+    pub(super) fn config_root(&self, env_var: &str, default_segments: &[&str]) -> PathBuf {
+        if !env_var.is_empty()
+            && let Some(value) = self.env().non_empty(env_var)
+        {
+            let path = PathBuf::from(value);
+            return if path.is_absolute() {
+                path
+            } else {
+                self.directory().join(path)
+            };
+        }
+        let mut path = user_home(self.env()).unwrap_or_default();
+        path.extend(default_segments);
+        path
     }
 
     pub(super) fn verify_selection(&self) -> Result<(), Problem> {

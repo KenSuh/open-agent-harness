@@ -8,11 +8,13 @@ use serde::{Deserialize, Deserializer};
 use serde_json::Value as Json;
 use serde_json::value::RawValue;
 
-use super::super::inventory::{SkillRoot, SkillSelector, casefold, real_path, same_path, strip};
+use super::super::inventory::{
+    PluginObservation, SkillRoot, SkillSelector, casefold, real_path, same_path, strip,
+};
 use super::{group_roots, root};
-use crate::config::{SourceConfig, Table, Value};
+use crate::config::{AgentId, SourceConfig, Table, Value};
 use crate::fsx::open_regular;
-use crate::paths::canonical_folder;
+use crate::paths::{canonical_folder, folder_id};
 
 const PROFILE_LIMIT: u64 = 1 << 20;
 const CACHE_ROOT_DEPTH: usize = 4;
@@ -239,17 +241,23 @@ fn absolute_record(field: Option<&Json>) -> Option<&Path> {
     (path.is_absolute() && !text.contains('\0')).then_some(path)
 }
 
-fn claude_install_path(value: &Json, project: &Path) -> Option<PathBuf> {
-    let mut best = None;
+fn claude_install_path(value: &Json, project: &Path) -> Option<(PathBuf, &'static str)> {
+    let mut best: Option<(u8, &Path, &'static str)> = None;
     let mut ambiguous = false;
     for record in records(value) {
-        let rank = match record.get("scope").and_then(Json::as_str) {
-            Some("user") => 0,
-            Some(scope @ ("project" | "local"))
+        let (rank, scope) = match record.get("scope").and_then(Json::as_str) {
+            Some("user") => (0, "user"),
+            Some("project")
                 if absolute_record(record.get("projectPath"))
                     .is_some_and(|target| same_path(&real_path(target), project)) =>
             {
-                if scope == "local" { 2 } else { 1 }
+                (1, "project")
+            }
+            Some("local")
+                if absolute_record(record.get("projectPath"))
+                    .is_some_and(|target| same_path(&real_path(target), project)) =>
+            {
+                (2, "local")
             }
             _ => continue,
         };
@@ -257,19 +265,19 @@ fn claude_install_path(value: &Json, project: &Path) -> Option<PathBuf> {
             continue;
         };
         match best {
-            Some((highest, known)) if rank == highest => ambiguous |= !same_path(path, known),
-            Some((highest, _)) if rank < highest => (),
+            Some((highest, known, _)) if rank == highest => ambiguous |= !same_path(path, known),
+            Some((highest, _, _)) if rank < highest => (),
             _ => {
-                best = Some((rank, path));
+                best = Some((rank, path, scope));
                 ambiguous = false;
             }
         }
     }
-    let (_, path) = best?;
+    let (_, path, scope) = best?;
     if ambiguous || !path.is_dir() {
         return None;
     }
-    canonical_folder(path).ok()
+    Some((canonical_folder(path).ok()?, scope))
 }
 
 pub(super) fn claude_enabled(
@@ -290,13 +298,32 @@ pub(super) fn claude_enabled(
         if !part(name) || enabled.get(&id) != Some(&true) {
             continue;
         }
-        let Some(path) = claude_install_path(&value, &project) else {
+        let Some((path, scope)) = claude_install_path(&value, &project) else {
             continue;
         };
         let Ok(data) = manifest(&path, ".claude-plugin") else {
             continue;
         };
-        append_skills(&mut roots, &path, data.as_ref(), name, label);
+        let is_project_scope = matches!(scope, "project" | "local");
+        let observation = PluginObservation {
+            agent: AgentId::Claude,
+            scope: scope.to_owned(),
+            install_root: if is_project_scope {
+                project.clone()
+            } else {
+                claude.to_path_buf()
+            },
+            project_id: is_project_scope.then(|| folder_id(&project)),
+            plugin_id: id.clone(),
+        };
+        append_skills(
+            &mut roots,
+            &path,
+            data.as_ref(),
+            name,
+            Some(observation),
+            label,
+        );
     }
     roots
 }
@@ -341,7 +368,21 @@ pub(super) fn codex_enabled(
             if let Ok(Some(data)) = data
                 && data.get("name").and_then(Json::as_str) == Some(name)
             {
-                append_skills(&mut roots, &path, Some(&data), name, label);
+                let observation = PluginObservation {
+                    agent: AgentId::Codex,
+                    scope: "user".to_owned(),
+                    install_root: codex.to_path_buf(),
+                    project_id: None,
+                    plugin_id: id.to_owned(),
+                };
+                append_skills(
+                    &mut roots,
+                    &path,
+                    Some(&data),
+                    name,
+                    Some(observation),
+                    label,
+                );
             }
         }
     }
@@ -455,6 +496,7 @@ fn append_skills(
     path: &Path,
     manifest: Option<&Json>,
     name: &str,
+    observation: Option<PluginObservation>,
     label: &impl Fn(&Path) -> String,
 ) {
     let mut found = Vec::new();
@@ -509,5 +551,11 @@ fn append_skills(
         found.sort();
     }
     found.dedup_by(|left, right| same_path(left, right));
-    roots.extend(group_roots(found, "plugin", name, label));
+    let mut grouped = group_roots(found, "plugin", name, label);
+    if let Some(obs) = observation {
+        for root in &mut grouped {
+            root.plugin_observation = Some(obs.clone());
+        }
+    }
+    roots.extend(grouped);
 }

@@ -668,6 +668,10 @@ esac
     let applied = update();
     assert_eq!(applied.status, PluginApplyStatus::Applied, "{applied:?}");
     assert_eq!(fs::read_to_string(&installed_version).unwrap(), "1.1.0");
+    // Maintenance update must not fabricate runtime invocations (L3-C2).
+    let after_update = plugins_installed(&session, PluginsInstalledReq { agent });
+    assert_eq!(after_update.plugins[0].usage.as_ref().unwrap().count, 0);
+    assert!(after_update.plugins[0].usage.as_ref().unwrap().last_used_at.is_none());
     assert_eq!(update().status, PluginApplyStatus::Unchanged);
 
     fs::write(fixture.path().join("unconfirmed"), "").unwrap();
@@ -1419,4 +1423,313 @@ esac
             .is_some_and(|message| message.contains("cannot verify the open project"))
     );
     assert!(!fixture.path().join("applied").exists());
+}
+
+#[test]
+fn claude_config_dir_profiles_isolate_plugin_metadata_keys_labels_and_usage() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path();
+    let oah_home = root.join("oah-home");
+    let env_base = executable(
+        root,
+        "claude",
+        r#"#!/bin/sh
+case "$*" in
+    '--version') printf '2.1.332 (Claude Code)\n' ;;
+    'plugin list --json') /bin/cat "$CLAUDE_CONFIG_DIR/my-list.json" ;;
+    *) exit 2 ;;
+esac
+"#,
+    )
+    .with("OAH_HOME", &oah_home);
+
+    for (profile, version) in [("profile-a", "1.0.0"), ("profile-b", "2.0.0")] {
+        let dir = root.join(profile);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("my-list.json"),
+            format!(
+                r#"[{{"id":"native@fixture","scope":"user","enabled":true,"version":"{version}"}}]"#
+            ),
+        )
+        .unwrap();
+    }
+
+    let agent = AgentIdDto(AgentId::Claude);
+    let session_a = Session::new(env_base.clone().with("CLAUDE_CONFIG_DIR", root.join("profile-a")));
+    let list_a = plugins_installed(&session_a, PluginsInstalledReq { agent });
+    assert_eq!(list_a.plugins.len(), 1);
+    let key_a = list_a.plugins[0]
+        .meta_key
+        .clone()
+        .expect("Claude profile A plugin carries opaque meta_key");
+    assert!(key_a.starts_with("plugin:v1:"));
+    assert_eq!(list_a.plugins[0].usage.as_ref().unwrap().count, 0);
+
+    let cancel = CancelToken::new();
+    let ctx_a = session_a.ctx(&cancel, &NoProgress);
+    oah_core::app::skill_plugin_meta_set_labels(
+        &ctx_a,
+        oah_core::app::SetItemLabelsReq {
+            key: key_a.clone(),
+            kind: oah_core::app::ItemMetaKind::Plugin,
+            labels: vec![oah_core::app::CustomLabelDto {
+                text: "A-only".into(),
+                color: "blue".into(),
+            }],
+        },
+    )
+    .unwrap();
+    oah_core::app::skill_plugin_meta_record_usage(
+        &ctx_a,
+        oah_core::app::RecordItemUsageReq {
+            key: key_a.clone(),
+            kind: oah_core::app::ItemMetaKind::Plugin,
+        },
+    )
+    .unwrap();
+
+    let reread_a = plugins_installed(&session_a, PluginsInstalledReq { agent });
+    assert_eq!(reread_a.plugins[0].labels.len(), 1);
+    assert_eq!(reread_a.plugins[0].labels[0].text, "A-only");
+    assert_eq!(reread_a.plugins[0].usage.as_ref().unwrap().count, 1);
+
+    // Separate CLAUDE_CONFIG_DIR sharing HOME and OAH_HOME must get a completely distinct key,
+    // empty labels, and zero count.
+    let session_b = Session::new(env_base.with("CLAUDE_CONFIG_DIR", root.join("profile-b")));
+    let list_b = plugins_installed(&session_b, PluginsInstalledReq { agent });
+    assert_eq!(list_b.plugins.len(), 1);
+    let key_b = list_b.plugins[0]
+        .meta_key
+        .clone()
+        .expect("Claude profile B plugin carries opaque meta_key");
+    assert!(key_b.starts_with("plugin:v1:"));
+    assert_ne!(key_a, key_b);
+    assert!(list_b.plugins[0].labels.is_empty());
+    assert_eq!(list_b.plugins[0].usage.as_ref().unwrap().count, 0);
+    assert!(list_b.plugins[0].usage.as_ref().unwrap().last_used_at.is_none());
+}
+
+#[test]
+fn opencode_declaration_keeps_stable_metadata_key_and_reports_unavailable_usage_across_sessions() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path();
+    let oah_home = root.join("oah-home");
+    let env = executable(
+        root,
+        "opencode",
+        "#!/bin/sh\nprintf 'opencode v2.4.3\\n'\n",
+    )
+    .with("OAH_HOME", &oah_home)
+    .with("OPENCODE_CONFIG_CONTENT", r#"{"plugin":["profile-inline"]}"#);
+
+    let agent = AgentIdDto(AgentId::Opencode);
+    let session_1 = Session::new(env.clone());
+    let first = plugins_installed(&session_1, PluginsInstalledReq { agent });
+    assert_eq!(first.plugins.len(), 1);
+    let key_1 = first.plugins[0]
+        .meta_key
+        .clone()
+        .expect("OpenCode declaration carries opaque persistent meta_key");
+    assert!(key_1.starts_with("plugin:v1:"));
+    // L3-C2: OpenCode runtime is not observable by OAH, so unobserved usage MUST be None
+    // (unavailable), never 0 / Unused.
+    assert!(
+        first.plugins[0].usage.is_none(),
+        "unobserved OpenCode plugin must report unavailable usage, got {:?}",
+        first.plugins[0].usage
+    );
+
+    // Save a custom label under Session 1.
+    let cancel = CancelToken::new();
+    let ctx_1 = session_1.ctx(&cancel, &NoProgress);
+    oah_core::app::skill_plugin_meta_set_labels(
+        &ctx_1,
+        oah_core::app::SetItemLabelsReq {
+            key: key_1.clone(),
+            kind: oah_core::app::ItemMetaKind::Plugin,
+            labels: vec![oah_core::app::CustomLabelDto {
+                text: "SessionStable".into(),
+                color: "emerald".into(),
+            }],
+        },
+    )
+    .unwrap();
+
+    // Fresh Session 2 gets a new RandomState for agent_update_key, yet MUST produce the exact same
+    // persistent meta_key, retain the saved label, and keep unobserved usage unavailable (None).
+    let session_2 = Session::new(env.clone());
+    let second = plugins_installed(&session_2, PluginsInstalledReq { agent });
+    assert_eq!(second.plugins.len(), 1);
+    assert_eq!(second.plugins[0].meta_key.as_deref(), Some(key_1.as_str()));
+    assert_eq!(second.plugins[0].labels.len(), 1);
+    assert_eq!(second.plugins[0].labels[0].text, "SessionStable");
+    assert!(second.plugins[0].usage.is_none());
+
+    // When an explicit usage event IS recorded, a fresh Session 3 retains both label and count
+    // under the exact same persistent key.
+    let ctx_2 = session_2.ctx(&cancel, &NoProgress);
+    oah_core::app::skill_plugin_meta_record_usage(
+        &ctx_2,
+        oah_core::app::RecordItemUsageReq {
+            key: key_1.clone(),
+            kind: oah_core::app::ItemMetaKind::Plugin,
+        },
+    )
+    .unwrap();
+    let session_3 = Session::new(env);
+    let third = plugins_installed(&session_3, PluginsInstalledReq { agent });
+    assert_eq!(third.plugins.len(), 1);
+    assert_eq!(third.plugins[0].meta_key.as_deref(), Some(key_1.as_str()));
+    assert_eq!(third.plugins[0].labels.len(), 1);
+    assert_eq!(third.plugins[0].labels[0].text, "SessionStable");
+    assert_eq!(third.plugins[0].usage.as_ref().unwrap().count, 1);
+    assert!(third.plugins[0].usage.as_ref().unwrap().last_used_at.is_some());
+}
+
+#[test]
+fn claude_plugin_enable_does_not_increment_usage_and_stage_selection_records_real_execution() {
+    let fixture = TempDir::new().unwrap();
+    let root = oah_core::paths::canonical_folder(fixture.path()).unwrap();
+    let claude_dir = root.join("claude-profile");
+    let oah_home = root.join("oah-home");
+    let repo = root.join("repo");
+    let state = repo.join(".git/oah");
+    fs::create_dir_all(repo.join(".oah")).unwrap();
+    fs::create_dir_all(&state).unwrap();
+
+    // Set up a real Claude plugin install directory with a manifest and a deliverable skill.
+    let plugin_install = claude_dir.join("plugins/cache/fixture/demo/1.0.0");
+    let plugin_skill = plugin_install.join("skills/tdd");
+    fs::create_dir_all(plugin_install.join(".claude-plugin")).unwrap();
+    fs::create_dir_all(&plugin_skill).unwrap();
+    fs::write(
+        plugin_install.join(".claude-plugin/plugin.json"),
+        r#"{"name":"demo","skills":["skills"]}"#,
+    )
+    .unwrap();
+    fs::write(
+        plugin_skill.join("SKILL.md"),
+        "---\nname: tdd\ndescription: Test-first discipline from demo plugin.\n---\nWrite tests first.\n",
+    )
+    .unwrap();
+    fs::write(
+        claude_dir.join("plugins/installed_plugins.json"),
+        serde_json::json!({
+            "version": 2,
+            "plugins": {
+                "demo@fixture": [{
+                    "scope": "user",
+                    "installPath": plugin_install,
+                    "installedAt": "2026-12-18T00:00:00Z"
+                }]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    // Start disabled in both native CLI list and Claude settings.json.
+    fs::write(
+        claude_dir.join("settings.json"),
+        r#"{"enabledPlugins":{"demo@fixture":false}}"#,
+    )
+    .unwrap();
+    fs::write(
+        claude_dir.join("installed.json"),
+        r#"[{"id":"demo@fixture","scope":"user","enabled":false,"version":"1.0.0"}]"#,
+    )
+    .unwrap();
+    fs::write(
+        repo.join(".oah/config.toml"),
+        "[stages]\ninitial = \"claude\"\n\n[skills]\ntelemetry = true\nrules = [{ skill = \"tdd\", kinds = [\"implementation\"], stages = [\"initial\"], reason = \"test-first\" }]\n",
+    )
+    .unwrap();
+
+    let env = executable(
+        &root,
+        "claude",
+        r#"#!/bin/sh
+case "$*" in
+    '--version') printf '2.1.332 (Claude Code)\n' ;;
+    'plugin list --json') /bin/cat "$CLAUDE_CONFIG_DIR/installed.json" ;;
+    'plugin enable --json --scope user demo@fixture')
+        printf '%s\n' '[{"id":"demo@fixture","scope":"user","enabled":true,"version":"1.0.0"}]' > "$CLAUDE_CONFIG_DIR/installed.json"
+        printf '%s\n' '{"enabledPlugins":{"demo@fixture":true}}' > "$CLAUDE_CONFIG_DIR/settings.json"
+        printf '{"command":"enable","outcome":"ok","pluginId":"demo@fixture","scope":"user"}\n'
+        ;;
+    *) exit 2 ;;
+esac
+"#,
+    )
+    .with("CLAUDE_CONFIG_DIR", &claude_dir)
+    .with("OAH_HOME", &oah_home);
+
+    let session = Session::new(env);
+    let agent = AgentIdDto(AgentId::Claude);
+
+    // 1. Before enable: covered zero (0 calls, enabled = false).
+    let before = plugins_installed(&session, PluginsInstalledReq { agent });
+    assert_eq!(before.plugins.len(), 1);
+    let row = &before.plugins[0];
+    assert_eq!(row.enabled, Some(false));
+    assert_eq!(row.usage.as_ref().unwrap().count, 0);
+    assert!(row.usage.as_ref().unwrap().last_used_at.is_none());
+
+    // 2. Enable via plugin_apply MUST NOT increment usage count (L3-C2).
+    let enabled = plugin_apply(
+        &session,
+        PluginApplyReq {
+            agent,
+            id: row.id.clone(),
+            action: PluginAction::Enable,
+            revision: row.revision.clone(),
+            repository: None,
+        },
+    );
+    assert_eq!(enabled.status, PluginApplyStatus::Applied, "{enabled:?}");
+    let after_enable = plugins_installed(&session, PluginsInstalledReq { agent });
+    assert_eq!(after_enable.plugins[0].enabled, Some(true));
+    assert_eq!(after_enable.plugins[0].usage.as_ref().unwrap().count, 0);
+    assert!(
+        after_enable.plugins[0]
+            .usage
+            .as_ref()
+            .unwrap()
+            .last_used_at
+            .is_none()
+    );
+
+    // 3. Real production skill selection via packet_render::stage_plans selects demo:tdd from the
+    // enabled Claude plugin and increments the plugin's usage count end-to-end.
+    let cancel = CancelToken::new();
+    let ctx = session.ctx(&cancel, &NoProgress);
+    let plan = oah_core::packet_render::stage_plans(
+        &ctx,
+        &repo,
+        &state,
+        &["src/lib.rs"],
+        oah_core::packet_render::StagePlanOptions {
+            kind: Some("implementation"),
+            no_rerank: true,
+            ..Default::default()
+        },
+        |_| {},
+    )
+    .unwrap();
+    assert!(
+        plan.stages[0].skills.iter().any(|s| s.id == "demo:tdd"),
+        "expected stage_plans to select plugin skill demo:tdd, got {:?}",
+        plan.stages[0].skills
+    );
+
+    let after_exec = plugins_installed(&session, PluginsInstalledReq { agent });
+    assert_eq!(after_exec.plugins[0].usage.as_ref().unwrap().count, 1);
+    assert!(
+        after_exec.plugins[0]
+            .usage
+            .as_ref()
+            .unwrap()
+            .last_used_at
+            .is_some()
+    );
 }

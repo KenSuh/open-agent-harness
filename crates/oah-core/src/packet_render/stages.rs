@@ -170,6 +170,11 @@ pub fn stage_plans(
         );
         if telemetry {
             record_selection(state, &mut selection);
+            crate::app::skill_plugin_meta::record_selection_observations(
+                ctx.env,
+                Some(root),
+                &selection,
+            );
         }
         let rerank = if options.no_rerank {
             DISABLED.to_owned()

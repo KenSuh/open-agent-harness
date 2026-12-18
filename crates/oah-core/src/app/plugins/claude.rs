@@ -3,7 +3,8 @@ mod marketplaces;
 
 use super::provider::READ_DEADLINE;
 use super::{
-    BAD_DATA, Entries, Entry, Problem, Provider, Read, github_origin, part, qualified, text,
+    BAD_DATA, Entries, Entry, MetaIdentity, Problem, Provider, Read, github_origin, part,
+    qualified, text,
 };
 use crate::dto::PluginAction;
 use crate::net::trending::GitHubRepositoryName;
@@ -237,6 +238,8 @@ pub(super) fn update_outcome(
 fn installed_rows(provider: &Provider<'_>, records: &[Installed]) -> Result<Vec<Entry>, Problem> {
     let mut rows = Vec::new();
     let mut seen = HashSet::new();
+    let claude_root = provider.config_root("CLAUDE_CONFIG_DIR", &[".claude"]);
+    let project_context = provider.project_context();
     for record in records {
         let project_scope = matches!(record.scope.as_str(), "local" | "project");
         if project_scope {
@@ -279,6 +282,23 @@ fn installed_rows(provider: &Provider<'_>, records: &[Installed]) -> Result<Vec<
             }
         }
         entry.row.scope = text(&record.scope, 40);
+        let (install_root, project_id) = if project_scope {
+            let root = record
+                .project_path
+                .clone()
+                .or_else(|| project_context.as_ref().map(|(_, root)| root.clone()))
+                .unwrap_or_else(|| claude_root.clone());
+            (root, project_context.as_ref().map(|(id, _)| id.clone()))
+        } else {
+            (claude_root.clone(), None)
+        };
+        entry.meta_identity = Some(MetaIdentity {
+            scope: entry.row.scope.clone(),
+            install_root,
+            project_id,
+            stable_id: record.id.clone(),
+            usage_observable: true,
+        });
         entry.receipt = provider.session.agent_update_key.hash_one((
             &record.install_path,
             &record.installed_at,
