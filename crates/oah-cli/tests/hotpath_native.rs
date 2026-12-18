@@ -1,8 +1,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
+use std::sync::mpsc;
+use std::time::Duration;
 
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use serde_json::Value;
 #[cfg(any(target_os = "macos", windows))]
 use serde_json::json;
@@ -71,6 +72,8 @@ fn finish_hotpath_runs_natively_and_bypasses_source_compat() {
 
     let oah = |args: &[&str], with_compat: bool| {
         let mut cmd = command(env!("CARGO_BIN_EXE_oah"), &home, &repo);
+        // Keep this non-supervisor hotpath unit test from leaving a background daemon in its temp OAH_HOME.
+        cmd.env("OAH_NO_SUPERVISOR", "1");
         if with_compat {
             cmd.env("OPEN_AGENT_HARNESS_PYTHON", "must-not-be-called");
         }
@@ -276,4 +279,98 @@ fn design_task_hotpath_runs_natively_and_bypasses_source_compat() {
         assert_eq!(chunk["encoding"], "utf-8");
         assert_eq!(chunk["data"], "native design blob\n");
     }
+}
+
+fn output_with_timeout(mut cmd: Command, timeout: Duration, label: &str) -> Output {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(cmd.output());
+    });
+    rx.recv_timeout(timeout)
+        .unwrap_or_else(|_| {
+            panic!(
+                "{label} did not finish within {}s (possible inherited stdio pipe hang from background Supervisor daemon)",
+                timeout.as_secs()
+            )
+        })
+        .expect("spawn oah")
+}
+
+#[test]
+fn start_and_finish_with_auto_supervisor_return_promptly_over_piped_output() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let repo = root.join("work");
+    init_repo(&home, &repo);
+
+    struct StopDaemonGuard {
+        home: PathBuf,
+        repo: PathBuf,
+    }
+    impl Drop for StopDaemonGuard {
+        fn drop(&mut self) {
+            let mut stop = command(env!("CARGO_BIN_EXE_oah"), &self.home, &self.repo);
+            stop.args(["supervisor", "stop", "--force", "--json"]);
+            let _ = stop.output();
+            // Wait briefly for the daemon to release daemon.lock before TempDir drops (important on Windows).
+            let lock_path = self
+                .home
+                .join(".oah")
+                .join("supervisor")
+                .join("daemon.lock");
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while lock_path.exists() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+    }
+    let _guard = StopDaemonGuard {
+        home: home.clone(),
+        repo: repo.clone(),
+    };
+
+    let run_oah = |args: &[&str], label: &str| {
+        let mut cmd = command(env!("CARGO_BIN_EXE_oah"), &home, &repo);
+        cmd.args(args);
+        output_with_timeout(cmd, Duration::from_secs(15), label)
+    };
+
+    let started = run_oah(
+        &[
+            "start", "--task", "t-sup", "--agent", "codex", "--scope", "src",
+        ],
+        "oah start with auto-supervisor",
+    );
+    assert!(started.status.success(), "{started:?}");
+
+    let status = run_oah(&["supervisor", "status", "--json"], "oah supervisor status");
+    assert!(status.status.success(), "{status:?}");
+    let parsed: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(
+        parsed["running"], true,
+        "expected auto-started Supervisor daemon to be running: {parsed}"
+    );
+
+    fs::write(repo.join("src/main.txt"), "updated-with-supervisor\n").unwrap();
+
+    let finished = run_oah(
+        &[
+            "finish",
+            "--task",
+            "t-sup",
+            "--agent",
+            "codex",
+            "--summary",
+            "auto-supervisor finish",
+        ],
+        "oah finish with auto-supervisor",
+    );
+    assert!(finished.status.success(), "{finished:?}");
+    let stdout = String::from_utf8(finished.stdout).unwrap();
+    assert!(
+        stdout.contains("OAH_LEASE_FINISHED task=t-sup agent=codex changed=1 gates=none"),
+        "{stdout}"
+    );
+    assert!(finished.stderr.is_empty());
 }

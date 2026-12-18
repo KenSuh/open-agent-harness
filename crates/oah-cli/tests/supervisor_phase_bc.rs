@@ -1,0 +1,510 @@
+// `oah mcp serve`, `oah checkin`, `oah checkin heartbeat`, `oah hook pre-commit`, `oah start`/`oah finish`
+// Phase B + C 실제 CLI 바이너리 E2E 통합 시험.
+
+use serde_json::{Value, json};
+use std::ffi::OsStr;
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+fn init_git_repo(repo: &Path) {
+    let init = Command::new("git")
+        .current_dir(repo)
+        .args(["init", "--quiet"])
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", repo.join("no-git-config"))
+        .status()
+        .expect("git init");
+    assert!(init.success());
+    let _ = Command::new("git")
+        .current_dir(repo)
+        .args(["config", "user.email", "test@example.com"])
+        .status();
+    let _ = Command::new("git")
+        .current_dir(repo)
+        .args(["config", "user.name", "OAH Test"])
+        .status();
+    fs::create_dir_all(repo.join("src")).unwrap();
+    fs::write(repo.join("src/main.rs"), "fn main() {}\n").unwrap();
+    let _ = Command::new("git")
+        .current_dir(repo)
+        .args(["add", "."])
+        .status();
+    let _ = Command::new("git")
+        .current_dir(repo)
+        .args(["commit", "-m", "initial", "--quiet"])
+        .status();
+}
+
+fn oah_in(dir: &Path, oah_home: &Path, args: &[impl AsRef<OsStr>]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_oah"))
+        .current_dir(dir)
+        .env_remove("OPEN_AGENT_HARNESS_PYTHON")
+        .env_remove("_OAH_PYTHON_HANDOFF")
+        .env_remove("OAH_NO_SUPERVISOR")
+        .env_remove("OAH_SUPERVISOR")
+        .env("HOME", dir)
+        .env("USERPROFILE", dir)
+        .env("OAH_HOME", oah_home)
+        .env("OAH_SUPERVISOR_SCOPE", "project")
+        .args(args)
+        .output()
+        .expect("run oah")
+}
+
+#[test]
+fn cli_mcp_serve_stdio_conformance_and_clean_eof() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let oah_home = dir.path().join("oah-home");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(&oah_home).unwrap();
+    init_git_repo(&repo);
+
+    // Start a lease with --no-supervisor first so daemon isn't needed for read-only MCP calls.
+    let start_out = oah_in(
+        &repo,
+        &oah_home,
+        &[
+            "start",
+            "--task",
+            "CLI-MCP-1",
+            "--agent",
+            "codex",
+            "--scope",
+            "src",
+            "--no-supervisor",
+        ],
+    );
+    assert!(
+        start_out.status.success(),
+        "start failed: {}",
+        String::from_utf8_lossy(&start_out.stderr)
+    );
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oah"))
+        .current_dir(&repo)
+        .env_remove("OPEN_AGENT_HARNESS_PYTHON")
+        .env_remove("_OAH_PYTHON_HANDOFF")
+        .env_remove("OAH_NO_SUPERVISOR")
+        .env_remove("OAH_SUPERVISOR")
+        .env("HOME", dir.path())
+        .env("USERPROFILE", dir.path())
+        .env("OAH_HOME", &oah_home)
+        .env("OAH_SUPERVISOR_SCOPE", "project")
+        .args(["mcp", "serve", "--no-auto-start", "--isolated"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn oah mcp serve");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    let mut call = |msg: Value| -> Value {
+        let line = serde_json::to_string(&msg).unwrap();
+        writeln!(stdin, "{line}").unwrap();
+        stdin.flush().unwrap();
+        let mut resp = String::new();
+        stdout.read_line(&mut resp).unwrap();
+        serde_json::from_str(&resp).unwrap()
+    };
+
+    let init = call(json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": { "protocolVersion": "2025-11-25" }
+    }));
+    assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
+    assert_eq!(init["result"]["serverInfo"]["name"], "oah-supervisor");
+
+    let list = call(json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/list"
+    }));
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 6);
+
+    let bundle = call(json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {
+            "name": "oah_rule_bundle",
+            "arguments": { "engine": "claude", "task": "CLI-MCP-1" }
+        }
+    }));
+    assert_eq!(bundle["result"]["isError"], false);
+    let b_json: Value =
+        serde_json::from_str(bundle["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(b_json["effective_effort_cap"], "high");
+
+    let leases = call(json!({
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "tools/call",
+        "params": {
+            "name": "oah_lease_status",
+            "arguments": { "task": "CLI-MCP-1" }
+        }
+    }));
+    assert_eq!(leases["result"]["isError"], false);
+    let l_json: Value =
+        serde_json::from_str(leases["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(l_json["leases"][0]["task"], "CLI-MCP-1");
+
+    // Close stdin -> clean EOF exit 0.
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert!(status.success(), "oah mcp serve did not exit 0 on EOF");
+}
+
+#[test]
+fn cli_checkin_heartbeat_precommit_guard_and_finish_lifecycle() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let oah_home = dir.path().join("oah-home");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(&oah_home).unwrap();
+    init_git_repo(&repo);
+
+    // 1. Start a lease (`oah start` auto-starts Supervisor daemon in isolated project scope).
+    let start_out = oah_in(
+        &repo,
+        &oah_home,
+        &[
+            "start", "--task", "EXT-1", "--agent", "codex", "--scope", "src",
+        ],
+    );
+    assert!(
+        start_out.status.success(),
+        "start failed: {}",
+        String::from_utf8_lossy(&start_out.stderr)
+    );
+
+    // 2. External worker checks in with `oah checkin`.
+    let ci_out = oah_in(
+        &repo,
+        &oah_home,
+        &[
+            "checkin",
+            "--task",
+            "EXT-1",
+            "--engine",
+            "codex",
+            "--multiplexer",
+            "orca",
+            "--scope",
+            "src",
+            "--effort",
+            "max",
+            "--emit-bundle",
+            "--isolated",
+            "--json",
+        ],
+    );
+    assert!(
+        ci_out.status.success(),
+        "checkin failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&ci_out.stdout),
+        String::from_utf8_lossy(&ci_out.stderr)
+    );
+    let ci_val: Value = serde_json::from_slice(&ci_out.stdout).unwrap();
+    let worker_id = ci_val["worker"]["worker_id"].as_str().unwrap().to_string();
+    assert_eq!(ci_val["worker"]["multiplexer"], "orca");
+    assert_eq!(ci_val["worker"]["effort"], "high");
+    assert!(
+        ci_val["bundle"]["bundle_digest"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:")
+    );
+    assert!(ci_val["bundle_header"].as_str().is_some());
+
+    // 3. Heartbeat via `oah checkin heartbeat --worker <id> --json`.
+    let hb_out = oah_in(
+        &repo,
+        &oah_home,
+        &[
+            "checkin",
+            "heartbeat",
+            "--worker",
+            &worker_id,
+            "--note",
+            "running tests",
+            "--isolated",
+            "--json",
+        ],
+    );
+    assert!(
+        hb_out.status.success(),
+        "heartbeat failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&hb_out.stdout),
+        String::from_utf8_lossy(&hb_out.stderr)
+    );
+    let hb_val: Value = serde_json::from_slice(&hb_out.stdout).unwrap();
+    assert_eq!(hb_val["worker_id"], worker_id);
+
+    // 4. Stage an out-of-scope file and verify `oah hook pre-commit` blocks with OAH_SUP_SCOPE_VIOLATION.
+    fs::write(repo.join("FORBIDDEN.txt"), "bad edit\n").unwrap();
+    let _ = Command::new("git")
+        .current_dir(&repo)
+        .args(["add", "FORBIDDEN.txt"])
+        .status();
+    let pre_out = oah_in(&repo, &oah_home, &["hook", "pre-commit"]);
+    assert!(
+        !pre_out.status.success(),
+        "pre-commit should block out-of-scope file"
+    );
+    let pre_err = String::from_utf8_lossy(&pre_out.stderr);
+    assert!(
+        pre_err.contains("OAH_SUP_SCOPE_VIOLATION"),
+        "expected OAH_SUP_SCOPE_VIOLATION, got: {pre_err}"
+    );
+
+    // Unstage and remove out-of-scope file.
+    let _ = Command::new("git")
+        .current_dir(&repo)
+        .args(["reset", "HEAD", "FORBIDDEN.txt"])
+        .status();
+    fs::remove_file(repo.join("FORBIDDEN.txt")).unwrap();
+
+    // 5. `oah finish` completes the lease and marks the bound external worker Succeeded!
+    let fin_out = oah_in(
+        &repo,
+        &oah_home,
+        &[
+            "finish",
+            "--task",
+            "EXT-1",
+            "--agent",
+            "codex",
+            "--summary",
+            "completed cleanly",
+            "--allow-structural",
+        ],
+    );
+    assert!(
+        fin_out.status.success(),
+        "finish failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&fin_out.stdout),
+        String::from_utf8_lossy(&fin_out.stderr)
+    );
+
+    let inspect_out = oah_in(
+        &repo,
+        &oah_home,
+        &["supervisor", "inspect", &worker_id, "--isolated", "--json"],
+    );
+    assert!(inspect_out.status.success());
+    let detail: Value = serde_json::from_slice(&inspect_out.stdout).unwrap();
+    assert_eq!(detail["summary"]["state"], "succeeded");
+
+    // 6. Clean up daemon.
+    let _ = oah_in(
+        &repo,
+        &oah_home,
+        &["supervisor", "stop", "--force", "--isolated", "--json"],
+    );
+}
+
+#[test]
+fn cli_oah_finish_inside_managed_worker_does_not_trigger_premature_drop_kill() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let oah_home = dir.path().join("oah-home");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(&oah_home).unwrap();
+    init_git_repo(&repo);
+
+    // 1. Start a lease (`oah start` auto-starts the project-scoped Supervisor daemon).
+    let start_out = oah_in(
+        &repo,
+        &oah_home,
+        &[
+            "start",
+            "--task",
+            "MGD-FIN-1",
+            "--agent",
+            "codex",
+            "--scope",
+            "src",
+        ],
+    );
+    assert!(
+        start_out.status.success(),
+        "start failed: {}",
+        String::from_utf8_lossy(&start_out.stderr)
+    );
+
+    // Ensure the isolated project-scoped Supervisor daemon is explicitly started and ready.
+    let sup_start_out = oah_in(
+        &repo,
+        &oah_home,
+        &["supervisor", "start", "--isolated", "--json"],
+    );
+    assert!(
+        sup_start_out.status.success(),
+        "supervisor start failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&sup_start_out.stdout),
+        String::from_utf8_lossy(&sup_start_out.stderr)
+    );
+
+    // 2. Spawn a real managed worker whose process runs `oah finish` for the active lease,
+    //    then sleeps briefly and prints `POST_FINISH_ALIVE` before exiting 0.
+    //    If `CompleteWorker` prematurely dropped `ManagedProcess`, `Drop` would SIGKILL /
+    //    TerminateJobObject the process group mid-`oah finish` before `OAH_LEASE_FINISHED`
+    //    or `POST_FINISH_ALIVE` is printed.
+    let oah_exe = env!("CARGO_BIN_EXE_oah");
+    let mut env = oah_core::paths::Env::new(&repo).unwrap();
+    for (k, v) in std::env::vars_os() {
+        env.set(k, v);
+    }
+    let env = env
+        .without("OPEN_AGENT_HARNESS_PYTHON")
+        .without("_OAH_PYTHON_HANDOFF")
+        .without("OAH_NO_SUPERVISOR")
+        .without("OAH_SUPERVISOR")
+        .with("HOME", &repo)
+        .with("USERPROFILE", &repo)
+        .with("OAH_HOME", &oah_home)
+        .with("OAH_SUPERVISOR_SCOPE", "project");
+    let canonical_repo = fs::canonicalize(&repo).unwrap();
+    let project_id = oah_core::paths::folder_id(&canonical_repo);
+
+    let mut env_overrides = std::collections::BTreeMap::new();
+    env_overrides.insert("HOME".into(), repo.display().to_string());
+    env_overrides.insert("USERPROFILE".into(), repo.display().to_string());
+    env_overrides.insert("OAH_HOME".into(), oah_home.display().to_string());
+    env_overrides.insert("OAH_SUPERVISOR_SCOPE".into(), "project".into());
+    env_overrides.insert("OAH_BIN".into(), oah_exe.to_string());
+
+    #[cfg(unix)]
+    let (program, args) = (
+        "/bin/sh".to_string(),
+        vec![
+            "-c".to_string(),
+            "\"$OAH_BIN\" finish --task MGD-FIN-1 --agent codex --summary 'managed finish ok' --allow-structural && sleep 0.15 && echo POST_FINISH_ALIVE".to_string(),
+        ],
+    );
+    #[cfg(windows)]
+    let (program, args) = {
+        let system_root = std::env::var_os("SystemRoot")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+        env_overrides.insert("SystemRoot".into(), system_root.display().to_string());
+        // Write a tiny `.cmd` helper outside `repo` so `git status` stays clean (`changed=0`)
+        // while avoiding PowerShell 5.1 CLR/stdin/module hangs under stripped daemon environments
+        // and `CreateProcessW` quote-escaping mismatches with inline `cmd.exe /C` strings.
+        let script = dir.path().join("managed_finish.cmd");
+        fs::write(
+            &script,
+            "@echo off\r\n\"%OAH_BIN%\" finish --task MGD-FIN-1 --agent codex --summary \"managed finish ok\" --allow-structural || exit /B %ERRORLEVEL%\r\n\"%SystemRoot%\\System32\\PING.EXE\" -n 2 127.0.0.1 >NUL\r\necho POST_FINISH_ALIVE\r\n",
+        )
+        .unwrap();
+        (
+            system_root
+                .join(r"System32\cmd.exe")
+                .to_string_lossy()
+                .into_owned(),
+            vec![
+                "/D".to_string(),
+                "/C".to_string(),
+                script.to_string_lossy().into_owned(),
+            ],
+        )
+    };
+
+    let sup_opts = oah_core::supervisor::ClientOptions {
+        project_root: Some(repo.clone()),
+        isolated: true,
+        daemon_bin: Some(std::path::PathBuf::from(oah_exe)),
+        ..Default::default()
+    };
+    let spawned = oah_core::supervisor::spawn_worker(
+        &env,
+        oah_core::supervisor::protocol::SpawnParams {
+            program,
+            args,
+            cwd: repo.display().to_string(),
+            env_overrides,
+            project_id: Some(project_id),
+            task: "MGD-FIN-1".into(),
+            engine: "codex".into(),
+            role: "implementation".into(),
+            effort: Some("high".into()),
+            worktree: None,
+            lease_id: None,
+            lease_expires_at: None,
+            scope: vec!["src".into()],
+            bundle_digest: None,
+            timeout_secs: Some(30),
+            stall_warn_secs: Some(0),
+            stall_timeout_secs: Some(0),
+        },
+        &sup_opts,
+    )
+    .expect("spawn managed worker");
+
+    // 3. Wait for managed worker to finish naturally and verify both markers were captured.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let final_detail = loop {
+        let inspect_out = oah_in(
+            &repo,
+            &oah_home,
+            &[
+                "supervisor",
+                "inspect",
+                &spawned.worker_id,
+                "--tail",
+                "100",
+                "--isolated",
+                "--json",
+            ],
+        );
+        assert!(
+            inspect_out.status.success(),
+            "inspect failed: {}",
+            String::from_utf8_lossy(&inspect_out.stderr)
+        );
+        let detail: Value = serde_json::from_slice(&inspect_out.stdout).unwrap();
+        let state = detail["summary"]["state"].as_str().unwrap_or("");
+        if matches!(state, "succeeded" | "failed" | "killed" | "timed_out") {
+            break detail;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for managed worker to finish: {detail}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+
+    assert_eq!(
+        final_detail["summary"]["state"], "succeeded",
+        "managed worker should exit succeeded, detail={final_detail}"
+    );
+    assert_eq!(final_detail["summary"]["exit_code"], 0);
+    let tail_lines: Vec<&str> = final_detail["summary"]["tail"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|l| l["text"].as_str())
+        .collect();
+    assert!(
+        tail_lines.iter().any(|l| l.contains("OAH_LEASE_FINISHED")),
+        "expected OAH_LEASE_FINISHED in managed worker tail, got {tail_lines:?}"
+    );
+    assert!(
+        tail_lines.iter().any(|l| l.contains("POST_FINISH_ALIVE")),
+        "expected POST_FINISH_ALIVE after oah finish (no premature Drop kill), got {tail_lines:?}"
+    );
+
+    let _ = oah_in(
+        &repo,
+        &oah_home,
+        &["supervisor", "stop", "--force", "--isolated", "--json"],
+    );
+}

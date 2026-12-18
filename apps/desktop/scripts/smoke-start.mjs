@@ -96,6 +96,94 @@ async function waitFor(predicate, timeoutMs, running) {
   return predicate();
 }
 
+function readSupervisorPid(daemonJson) {
+  try {
+    const parsed = JSON.parse(readFileSync(daemonJson, "utf8"));
+    const pid = Number(parsed?.pid);
+    if (Number.isInteger(pid) && pid > 1 && pid !== process.pid) {
+      return pid;
+    }
+  } catch {
+    // Missing or unreadable daemon.json means no recorded daemon PID.
+  }
+  return null;
+}
+
+function isPidAlive(pid) {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+
+async function terminatePid(pid) {
+  if (!isPidAlive(pid)) return;
+  try {
+    process.kill(pid, "SIGTERM");
+  } catch (error) {
+    if (error?.code === "ESRCH") return;
+  }
+  const termDeadline = Date.now() + 1_500;
+  while (isPidAlive(pid) && Date.now() < termDeadline) {
+    await sleep(50);
+  }
+  if (isPidAlive(pid)) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // Ignore ESRCH if the process exited between check and signal.
+    }
+    const killDeadline = Date.now() + 500;
+    while (isPidAlive(pid) && Date.now() < killDeadline) {
+      await sleep(50);
+    }
+  }
+}
+
+export async function stopSupervisorDaemon(cli, env, oahHome, cwd, { stopTimeoutMs = 5_000 } = {}) {
+  if (!oahHome || !existsSync(oahHome)) return;
+  const supervisorDir = join(oahHome, "supervisor");
+  const daemonJson = join(supervisorDir, "daemon.json");
+  const lockFile = join(supervisorDir, "daemon.lock");
+  let daemonPid = readSupervisorPid(daemonJson);
+  let stoppedCleanly = false;
+  if (cli && existsSync(cli)) {
+    try {
+      const result = spawnSync(cli, ["supervisor", "stop", "--force"], {
+        ...(cwd ? { cwd } : {}),
+        env: { ...env, OAH_HOME: oahHome },
+        stdio: ["ignore", "pipe", "pipe"],
+        encoding: "utf8",
+        timeout: stopTimeoutMs,
+        shell: false,
+      });
+      stoppedCleanly = result.status === 0 && !result.error && !result.signal;
+    } catch {
+      // Best-effort cleanup: fall back to daemon.json PID termination below.
+    }
+  }
+  if (stoppedCleanly) {
+    const deadline = Date.now() + 3_000;
+    while ((existsSync(lockFile) || existsSync(daemonJson) || isPidAlive(daemonPid)) && Date.now() < deadline) {
+      daemonPid = readSupervisorPid(daemonJson) ?? daemonPid;
+      await sleep(50);
+    }
+  }
+  daemonPid = readSupervisorPid(daemonJson) ?? daemonPid;
+  if (daemonPid && isPidAlive(daemonPid)) {
+    await terminatePid(daemonPid);
+  }
+  if (existsSync(lockFile)) {
+    const deadline = Date.now() + 1_000;
+    while (existsSync(lockFile) && Date.now() < deadline) {
+      await sleep(50);
+    }
+  }
+}
+
 export async function smoke({ app, timeout }) {
   const oahHome = mkdtempSync(join(tmpdir(), "oah-smoke-home-"));
   const cli = join(oahHome, "bin", process.platform === "win32" ? "oah.exe" : "oah");
@@ -136,7 +224,8 @@ export async function smoke({ app, timeout }) {
     summary.error = error.message;
     return summary;
   } finally {
-    rmSync(oahHome, { recursive: true, force: true });
+    await stopSupervisorDaemon(cli, process.env, oahHome);
+    rmSync(oahHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 });
   }
 }
 
@@ -188,7 +277,7 @@ export function releaseEnvironment(root, platform = process.platform) {
   const state = join(root, "lease-state");
   for (const dir of [home, temp, cwd, oahHome]) mkdirSync(dir);
   const linuxDisplay = platform === "linux"
-    ? /^(DISPLAY|XAUTHORITY|WAYLAND_DISPLAY|XDG_RUNTIME_DIR|DBUS_SESSION_BUS_ADDRESS|WEBKIT_DISABLE_DMABUF_RENDERER)$/
+    ? /^(DISPLAY|XAUTHORITY|WAYLAND_DISPLAY|XDG_RUNTIME_DIR|DBUS_SESSION_BUS_ADDRESS|WEBKIT_DISABLE_DMABUF_RENDERER|OAH_NO_SUPERVISOR)$/
     : null;
   const env = {
     // Forward only system and command-discovery settings (plus display session variables on Linux).
@@ -279,6 +368,8 @@ export async function nativeReleaseSmoke(
   const summary = { mode: "native-release", app, first: {}, second: {}, ok: false };
   const platform = `${process.platform}/${process.arch}`;
   let root;
+  let cli;
+  let isolation;
   try {
     if (!["darwin/arm64", "win32/x64", "linux/x64"].includes(platform)) {
       throw new Error(`native release smoke requires macOS arm64, Windows x64 or Linux x64, found ${platform}`);
@@ -305,8 +396,8 @@ export async function nativeReleaseSmoke(
     summary.candidate.expected_version = expectedVersion ?? workspaceVersion();
     checkDesktopIdle();
     root = mkdtempSync(join(realpathSync(tmpdir()), "oah-native-smoke-"));
-    const isolation = releaseEnvironment(root);
-    const cli = join(isolation.env.OAH_HOME, "bin", basename(summary.candidate.bundled_cli));
+    isolation = releaseEnvironment(root);
+    cli = join(isolation.env.OAH_HOME, "bin", basename(summary.candidate.bundled_cli));
     summary.oah_home_was_empty = true;
     summary.cli_path = cli;
     summary.python_override = "unset";
@@ -336,7 +427,10 @@ export async function nativeReleaseSmoke(
   } catch (error) {
     summary.error = error.message;
   } finally {
-    if (root) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    if (cli && isolation && isolation.env.OAH_NO_SUPERVISOR !== "1") {
+      await stopSupervisorDaemon(cli, isolation.env, isolation.env.OAH_HOME, isolation.cwd);
+    }
+    if (root) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 });
   }
   return summary;
 }

@@ -988,7 +988,10 @@ class BannerTest(unittest.TestCase):
         text_elements = {f"{SVG}{name}" for name in ("title", "desc", "text")}
         stems = {stem for stems in DIAGRAM_PAGES.values() for stem in stems if stem.startswith("how-it-works")}
         for stem in sorted(stems):
-            label, cli = ("프로젝트 문답형 설계", "Python 소스 CLI") if stem.endswith("-ko") else ("PROJECT GUIDED DESIGN", "Python source CLI")
+            if stem.startswith("how-it-works-v1"):
+                label, cli = ("프로젝트 문답형 설계", "Pure Rust oah design CLI") if stem.endswith("-ko") else ("PROJECT GUIDED DESIGN", "Pure Rust oah design CLI")
+            else:
+                label, cli = ("프로젝트 문답형 설계", "Python 소스 CLI") if stem.endswith("-ko") else ("PROJECT GUIDED DESIGN", "Python source CLI")
             for theme in ("light", "dark"):
                 name = f"{stem}-{theme}"
                 with self.subTest(asset=name):

@@ -1,0 +1,409 @@
+// 한국어: Supervisor 실시간 UI 컴포넌트 테스트 — 모의 SupervisorTransport 로 데몬 상태, 실시간 알림, 지연 배지, 알림 확인, 워커 점검 및 강제 종료 확인 흐름을 검증한다.
+import { useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { I18nProvider } from "../src/i18n";
+import { SupervisorView } from "../src/supervisor";
+import type {
+  SupervisorEvent,
+  SupervisorKillReq,
+  SupervisorStatusDto,
+  WorkerDetail,
+  WorkerSummary,
+} from "../src/supervisorContract";
+import type { SupervisorTransport } from "../src/transport/types";
+import { click, emit, flush, mount, unmount } from "./support/dom";
+
+afterEach(async () => {
+  await unmount();
+});
+
+function sampleWorker(overrides: Partial<WorkerSummary> = {}): WorkerSummary {
+  return {
+    worker_id: "wrk_01abc",
+    origin: "managed",
+    multiplexer: "standalone",
+    external_id: null,
+    project_id: "proj-1",
+    task: "FEAT-AUTH-01",
+    engine: "codex",
+    role: "implementation",
+    state: "running",
+    health: "healthy",
+    pid: 48210,
+    started_at: "2026-12-18T00:00:00Z",
+    last_activity_at: "2026-12-18T00:01:00Z",
+    finished_at: null,
+    exit_code: null,
+    lease_id: "lease-1",
+    lease_expires_at: "2026-12-18T01:00:00Z",
+    bundle_digest: "sha256:deadbeef",
+    effort: "high",
+    effort_clamped_from: null,
+    alerts_count: 0,
+    tail: [],
+    ...overrides,
+  };
+}
+
+function sampleAlert(overrides: Partial<SupervisorEvent> = {}): SupervisorEvent {
+  return {
+    seq: 42,
+    ts: "2026-12-18T00:05:00Z",
+    project_id: "proj-1",
+    worker_id: "wrk_01abc",
+    task: "FEAT-AUTH-01",
+    severity: "warn",
+    kind: "worker_stalled",
+    code: "OAH_SUP_WORKER_STALLED",
+    summary: "Worker wrk_01abc produced no output for 300s.",
+    recommended_action: "Inspect tail or stop the worker.",
+    details: { silent_secs: 300 },
+    acked: false,
+    ...overrides,
+  };
+}
+
+function runningStatus(
+  workers: WorkerSummary[] = [],
+  recent_alerts: SupervisorEvent[] = [],
+): SupervisorStatusDto {
+  return {
+    state: "running",
+    disabled_code: null,
+    disabled_reason: null,
+    auto_start: true,
+    idle_shutdown_secs: 1800,
+    daemon: {
+      pid: 9123,
+      pid_started_at: 1700000000,
+      started_at: "2026-12-18T00:00:00Z",
+      uptime_secs: 3660,
+      oah_version: "1.9.0",
+      binary_sha256: "abc123",
+      generation: 1,
+      endpoint: "~/.oah/supervisor/supervisor.sock",
+      protocol_version: 1,
+      scope_key: "v1-test",
+      active_managed_workers: workers.filter((w) => w.origin === "managed").length,
+      active_checked_in_workers: workers.filter((w) => w.origin === "external").length,
+      active_subscribers: 1,
+      idle_shutdown_secs: 1800,
+      version_drift: false,
+    },
+    workers,
+    recent_alerts,
+  };
+}
+
+interface MockSupervisor {
+  transport: SupervisorTransport;
+  emitEvent(event: SupervisorEvent): void;
+  emitChanged(): void;
+  setStatus(next: SupervisorStatusDto): void;
+  killCalls: SupervisorKillReq[];
+  ackCalls: number[];
+  startCalls: number;
+  stopCalls: number;
+}
+
+function createMockSupervisor(
+  initial: SupervisorStatusDto,
+  detailsById: Record<string, WorkerDetail> = {},
+): MockSupervisor {
+  let current = initial;
+  const eventListeners = new Set<(event: SupervisorEvent) => void>();
+  const changedListeners = new Set<() => void>();
+  const killCalls: SupervisorKillReq[] = [];
+  const ackCalls: number[] = [];
+  const mock: MockSupervisor = {
+    killCalls,
+    ackCalls,
+    startCalls: 0,
+    stopCalls: 0,
+    setStatus(next) {
+      current = next;
+    },
+    emitEvent(event) {
+      for (const fn of eventListeners) fn(event);
+    },
+    emitChanged() {
+      for (const fn of changedListeners) fn();
+    },
+    transport: {
+      supervisorStatus: vi.fn(async () => current),
+      supervisorEvents: vi.fn(async () => ({ next_seq: 0, timed_out: false, events: [] })),
+      supervisorInspectWorker: vi.fn(async (req) => {
+        const found = detailsById[req.worker_id];
+        if (!found) {
+          throw { code: "OAH_SUP_WORKER_NOT_FOUND", message: "Worker not found", hint: null };
+        }
+        return found;
+      }),
+      supervisorKillWorker: vi.fn(async (req) => {
+        killCalls.push(req);
+        const target = current.workers.find((w) => w.worker_id === req.worker_id) ?? sampleWorker({ worker_id: req.worker_id });
+        const killed: WorkerSummary = { ...target, state: "killed", health: "finished" };
+        current = {
+          ...current,
+          workers: current.workers.map((w) => (w.worker_id === req.worker_id ? killed : w)),
+        };
+        return killed;
+      }),
+      supervisorAckAlert: vi.fn(async (req) => {
+        ackCalls.push(req.seq);
+        current = {
+          ...current,
+          recent_alerts: current.recent_alerts.map((a) => (a.seq === req.seq ? { ...a, acked: true } : a)),
+        };
+        return { seq: req.seq, acked: true };
+      }),
+      supervisorStart: vi.fn(async () => {
+        mock.startCalls += 1;
+        current = runningStatus();
+        return current;
+      }),
+      supervisorStop: vi.fn(async () => {
+        mock.stopCalls += 1;
+        current = {
+          ...current,
+          state: "stopped",
+          daemon: null,
+        };
+        return { stopped: true, draining: true, active_workers: 0 };
+      }),
+      onSupervisorEvent: vi.fn(async (handler) => {
+        eventListeners.add(handler);
+        return () => {
+          eventListeners.delete(handler);
+        };
+      }),
+      onSupervisorChanged: vi.fn(async (handler) => {
+        changedListeners.add(handler);
+        return () => {
+          changedListeners.delete(handler);
+        };
+      }),
+    },
+  };
+  return mock;
+}
+
+describe("SupervisorView", () => {
+  it("renders daemon status pill, PID, version, idle timeout, and start/stop controls", async () => {
+    const mock = createMockSupervisor(runningStatus());
+    const host = await mount(<SupervisorView transport={mock.transport} />);
+    await flush();
+
+    const pill = host.querySelector("[data-supervisor-pill]")!;
+    expect(pill.getAttribute("data-supervisor-pill")).toBe("running");
+    expect(pill.textContent).toBe("Running");
+    expect(host.textContent).toContain("9123");
+    expect(host.textContent).toContain("1.9.0");
+    expect(host.textContent).toContain("30m");
+
+    await click(host.querySelector<HTMLElement>("[data-supervisor-stop]")!);
+    await flush();
+    expect(mock.stopCalls).toBe(1);
+    expect(host.querySelector("[data-supervisor-pill]")!.getAttribute("data-supervisor-pill")).toBe("stopped");
+
+    await click(host.querySelector<HTMLElement>("[data-supervisor-start]")!);
+    await flush();
+    expect(mock.startCalls).toBe(1);
+    expect(host.querySelector("[data-supervisor-pill]")!.getAttribute("data-supervisor-pill")).toBe("running");
+  });
+
+  it("renders disabled state cleanly with OAH_SUP_DISABLED and disables Start button", async () => {
+    const mock = createMockSupervisor({
+      state: "disabled",
+      disabled_code: "OAH_SUP_DISABLED",
+      disabled_reason: "disabled by OAH_NO_SUPERVISOR / OAH_SUPERVISOR environment variable",
+      auto_start: true,
+      idle_shutdown_secs: 1800,
+      daemon: null,
+      workers: [],
+      recent_alerts: [],
+    });
+    const host = await mount(<SupervisorView transport={mock.transport} />);
+    await flush();
+
+    expect(host.querySelector("[data-supervisor-pill]")!.getAttribute("data-supervisor-pill")).toBe("disabled");
+    const banner = host.querySelector("[data-supervisor-disabled]")!;
+    expect(banner.textContent).toContain("OAH_SUP_DISABLED");
+    const startBtn = host.querySelector<HTMLButtonElement>("[data-supervisor-start]")!;
+    expect(startBtn.disabled).toBe(true);
+  });
+
+  it("shows managed and external workers, stalled badge, live alert stream, and alert acknowledgement", async () => {
+    const managed = sampleWorker({
+      worker_id: "wrk_managed",
+      task: "TASK-A",
+      engine: "codex",
+      origin: "managed",
+      health: "healthy",
+      effort: "high",
+      effort_clamped_from: "xhigh",
+    });
+    const external = sampleWorker({
+      worker_id: "wrk_orca",
+      task: "TASK-B",
+      engine: "claude",
+      origin: "external",
+      multiplexer: "orca",
+      health: "stalled",
+    });
+    const mock = createMockSupervisor(runningStatus([managed, external], []));
+    const host = await mount(<SupervisorView transport={mock.transport} />);
+    await flush();
+
+    // Verify both managed & external rows and stalled badge.
+    expect(host.textContent).toContain("TASK-A");
+    expect(host.textContent).toContain("TASK-B");
+    expect(host.textContent).toContain("Orca");
+    expect(host.textContent).toContain("Capped");
+    const stalledBadge = host.querySelector('[data-worker-id="wrk_orca"] [data-worker-health="stalled"]')!;
+    expect(stalledBadge.textContent).toBe("Stalled");
+
+    // Push a live watchdog stall event for wrk_managed.
+    const liveAlert = sampleAlert({ seq: 99, worker_id: "wrk_managed", task: "TASK-A", severity: "error" });
+    mock.setStatus(
+      runningStatus(
+        [{ ...managed, health: "stalled", alerts_count: 1 }, external],
+        [liveAlert],
+      ),
+    );
+    await emit(() => mock.emitEvent(liveAlert));
+
+    expect(host.querySelector('[data-worker-id="wrk_managed"] [data-worker-health="stalled"]')!.textContent).toBe("Stalled");
+    const alertCard = host.querySelector('[data-alert-seq="99"]')!;
+    expect(alertCard.textContent).toContain("OAH_SUP_WORKER_STALLED");
+    expect(alertCard.getAttribute("data-acked")).toBe("false");
+
+    // Acknowledge the alert.
+    await click(host.querySelector<HTMLElement>('[data-ack-alert="99"]')!);
+    await flush();
+
+    expect(mock.ackCalls).toEqual([99]);
+    expect(host.querySelector('[data-alert-seq="99"]')!.getAttribute("data-acked")).toBe("true");
+    expect(host.querySelector('[data-alert-acked="99"]')!.textContent).toBe("Acknowledged");
+  });
+
+  it("opens inspect drawer and requires confirmation before killing a worker", async () => {
+    const worker = sampleWorker({ worker_id: "wrk_kill_me", task: "TASK-KILL" });
+    const detail: WorkerDetail = {
+      summary: {
+        ...worker,
+        tail: [
+          { stream: "stdout", ts: "2026-12-18T00:01:00Z", text: "running tests..." },
+          { stream: "stderr", ts: "2026-12-18T00:01:01Z", text: "warning: slow step" },
+        ],
+      },
+      cwd: "~/repo/oah",
+      worktree: "~/repo/oah-wt",
+      scope: ["apps/desktop/**"],
+      last_note: null,
+      alerts: [],
+    };
+    const mock = createMockSupervisor(runningStatus([worker]), { wrk_kill_me: detail });
+    const host = await mount(<SupervisorView transport={mock.transport} />);
+    await flush();
+
+    // Inspect drawer opens and shows tail + scope.
+    await click(host.querySelector<HTMLElement>('[data-inspect-worker="wrk_kill_me"]')!);
+    await flush();
+    const drawer = host.querySelector('[data-supervisor-drawer="wrk_kill_me"]')!;
+    expect(drawer.textContent).toContain("running tests...");
+    expect(drawer.textContent).toContain("apps/desktop/**");
+
+    // Clicking Kill opens confirmation dialog; cancelling does NOT kill.
+    await click(host.querySelector<HTMLElement>('[data-kill-worker="wrk_kill_me"]')!);
+    await flush();
+    const dialog = host.querySelector<HTMLDialogElement>("[data-supervisor-kill-dialog]")!;
+    expect(dialog.hasAttribute("open")).toBe(true);
+
+    await click(host.querySelector<HTMLElement>("[data-kill-cancel]")!);
+    await flush();
+    expect(mock.killCalls).toHaveLength(0);
+    expect(dialog.hasAttribute("open")).toBe(false);
+
+    // Clicking Kill then Confirm calls supervisorKillWorker.
+    await click(host.querySelector<HTMLElement>('[data-kill-worker="wrk_kill_me"]')!);
+    await flush();
+    await click(host.querySelector<HTMLElement>("[data-kill-confirm]")!);
+    await flush();
+
+    expect(mock.killCalls).toHaveLength(1);
+    expect(mock.killCalls[0]!.worker_id).toBe("wrk_kill_me");
+    expect(mock.killCalls[0]!.force).toBe(true);
+    expect(host.querySelector('[data-worker-id="wrk_kill_me"] [data-worker-state="killed"]')!.textContent).toBe("Killed");
+  });
+
+  it("renders Korean translations when locale is ko", async () => {
+    const worker = sampleWorker({ worker_id: "wrk_ko", task: "TASK-KO", health: "stalled" });
+    const mock = createMockSupervisor(runningStatus([worker], [sampleAlert({ seq: 7 })]));
+    const host = await mount(
+      <I18nProvider locale="ko">
+        <SupervisorView transport={mock.transport} />
+      </I18nProvider>,
+    );
+    await flush();
+
+    expect(host.querySelector("[data-supervisor-pill]")!.textContent).toBe("실행 중");
+    expect(host.querySelector('[data-worker-health="stalled"]')!.textContent).toBe("응답 없음");
+    expect(host.querySelector('[data-ack-alert="7"]')!.textContent).toBe("확인");
+  });
+
+  it("debounces event-triggered status refreshes and filters/resets alerts per projectId", async () => {
+    vi.useFakeTimers();
+    try {
+      const alertA = sampleAlert({ seq: 10, project_id: "proj-a", worker_id: "wrk_a", summary: "Alert for proj-a" });
+      const alertB = sampleAlert({ seq: 20, project_id: "proj-b", worker_id: "wrk_b", summary: "Alert for proj-b" });
+      const mock = createMockSupervisor(
+        runningStatus([sampleWorker({ worker_id: "wrk_a", project_id: "proj-a" })], [alertA]),
+      );
+
+      let setProjectExternal: ((p: string | null) => void) | null = null;
+      function Harness() {
+        const [projectId, setProjectId] = useState<string | null>("proj-a");
+        setProjectExternal = setProjectId;
+        return <SupervisorView transport={mock.transport} projectId={projectId} />;
+      }
+
+      const host = await mount(<Harness />);
+      await flush();
+
+      expect(host.querySelector('[data-alert-seq="10"]')).not.toBeNull();
+      const initialCalls = vi.mocked(mock.transport.supervisorStatus).mock.calls.length;
+
+      // Incoming alert from a different project must be ignored and not trigger refresh.
+      await emit(() => mock.emitEvent(alertB));
+      expect(host.querySelector('[data-alert-seq="20"]')).toBeNull();
+      await emit(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(vi.mocked(mock.transport.supervisorStatus).mock.calls.length).toBe(initialCalls);
+
+      // Burst of matching events should debounce into a single supervisorStatus call.
+      await emit(() => {
+        mock.emitEvent(sampleAlert({ seq: 11, project_id: "proj-a", worker_id: "wrk_a" }));
+        mock.emitEvent(sampleAlert({ seq: 12, project_id: "proj-a", worker_id: "wrk_a" }));
+        mock.emitEvent(sampleAlert({ seq: 13, project_id: "proj-a", worker_id: "wrk_a" }));
+      });
+      expect(vi.mocked(mock.transport.supervisorStatus).mock.calls.length).toBe(initialCalls);
+      await emit(() => {
+        vi.advanceTimersByTime(200);
+      });
+      expect(vi.mocked(mock.transport.supervisorStatus).mock.calls.length).toBe(initialCalls + 1);
+
+      // Switching projectId resets previous alerts and loads the new project's alerts.
+      mock.setStatus(
+        runningStatus([sampleWorker({ worker_id: "wrk_b", project_id: "proj-b" })], [alertB]),
+      );
+      await emit(() => setProjectExternal!("proj-b"));
+      expect(host.querySelector('[data-alert-seq="10"]')).toBeNull();
+      expect(host.querySelector('[data-alert-seq="11"]')).toBeNull();
+      expect(host.querySelector('[data-alert-seq="20"]')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

@@ -39,6 +39,7 @@ pub fn run() {
             let bundled = bundled::cli_source(&env);
             let shell = commands::Shell::start(env, &bundled);
             shell.restore_recent(app.handle().clone());
+            commands::supervisor::ensure_started_on_launch(&shell, app.handle().clone());
             app.manage(shell);
             Ok(())
         })
@@ -136,6 +137,13 @@ pub fn run() {
             commands::register_skill_source,
             commands::remove_installed_skill,
             commands::apply_project_skill,
+            commands::supervisor::supervisor_status,
+            commands::supervisor::supervisor_events,
+            commands::supervisor::supervisor_inspect_worker,
+            commands::supervisor::supervisor_kill_worker,
+            commands::supervisor::supervisor_ack_alert,
+            commands::supervisor::supervisor_start,
+            commands::supervisor::supervisor_stop,
         ]))
         .build(tauri::generate_context!())
         .expect("the OAH desktop app could not start");

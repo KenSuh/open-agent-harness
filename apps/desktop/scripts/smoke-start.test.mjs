@@ -1,6 +1,6 @@
 // Run with node --test apps/desktop/scripts/smoke-start.test.mjs. The app fixtures need no Desktop build.
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { appLaunchOptions, nativeAppLayout, nativeReleaseSmoke, releaseEnvironment } from "./smoke-start.mjs";
+import { appLaunchOptions, nativeAppLayout, nativeReleaseSmoke, releaseEnvironment, stopSupervisorDaemon } from "./smoke-start.mjs";
 import { workspaceVersion } from "./stage-cli.mjs";
 
 const smokeCommand = fileURLToPath(new URL("./smoke-start.mjs", import.meta.url));
@@ -16,7 +16,7 @@ const run = promisify(execFile);
 const mac = { skip: process.platform !== "darwin" || process.arch !== "arm64" };
 const linux = { skip: process.platform !== "linux" || process.arch !== "x64" };
 const previousVersion = "1.7.14";
-const candidateVersion = "1.8.1";
+const candidateVersion = "1.9.0";
 
 function tempDir(t) {
   const root = mkdtempSync(join(realpathSync(tmpdir()), "oah-smoke-fixture-"));
@@ -341,4 +341,124 @@ test("the original command still emits its original startup JSON", { skip: proce
   });
   assert.equal(readFileSync(candidate.launches, "utf8"), "started\nstarted\n");
   assert.equal(existsSync(summary.cli_path), false);
+});
+
+test("smoke cleanup stops the Supervisor daemon before deleting disposable OAH_HOME", mac, async (t) => {
+  const root = tempDir(t);
+  const stopLog = join(root, "supervisor-stop-calls");
+  const bundle = join(root, "SupervisorCleanup.app");
+  const macos = join(bundle, "Contents", "MacOS");
+  const app = join(macos, "oah-desktop");
+  const cli = join(macos, "oah");
+  mkdirSync(macos, { recursive: true });
+  executable(cli, `
+    const assert = require("node:assert/strict");
+    const fs = require("node:fs");
+    const path = require("node:path");
+    ${assertIsolation}
+    if (process.argv[1] === "--version") {
+      console.log(${JSON.stringify(`oah ${candidateVersion}`)});
+    } else if (process.argv[1] === "supervisor") {
+      assert.deepEqual(process.argv.slice(1), ["supervisor", "stop", "--force"]);
+      fs.appendFileSync(${JSON.stringify(stopLog)}, process.env.OAH_HOME + "\\n");
+      const lock = path.join(process.env.OAH_HOME, "supervisor", "daemon.lock");
+      if (fs.existsSync(lock)) fs.unlinkSync(lock);
+    } else {
+      assert.deepEqual(process.argv.slice(1), ["status", "--json"]);
+      console.log(JSON.stringify({ leases: [] }));
+    }
+  `);
+  executable(app, `
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const home = process.env.OAH_HOME;
+    const installed = path.join(home, "bin", "oah");
+    const source = ${JSON.stringify(cli)};
+    if (!fs.existsSync(installed) || !fs.readFileSync(installed).equals(fs.readFileSync(source))) {
+      fs.mkdirSync(path.dirname(installed), { recursive: true });
+      fs.copyFileSync(source, installed);
+      fs.chmodSync(installed, 0o755);
+    }
+    const supDir = path.join(home, "supervisor");
+    fs.mkdirSync(supDir, { recursive: true });
+    fs.writeFileSync(path.join(supDir, "daemon.lock"), "locked");
+    setInterval(() => {}, 1000);
+  `);
+  const summary = await runNative(bundle);
+  assertCandidate(summary);
+  assert.equal(existsSync(stopLog), true, "expected cleanup to invoke oah supervisor stop --force");
+  const recorded = readFileSync(stopLog, "utf8").trim().split("\n");
+  assert.equal(recorded.length, 1);
+  assert.equal(recorded[0], dirname(dirname(summary.cli_path)));
+});
+
+test("stopSupervisorDaemon forwards exact env and kills lingering daemon.json PID when stop fails", { skip: process.platform === "win32" }, async (t) => {
+  const root = tempDir(t);
+  const oahHome = join(root, "oah");
+  const supDir = join(oahHome, "supervisor");
+  const cli = join(oahHome, "bin", "oah");
+  const envLog = join(root, "stop-env.json");
+  mkdirSync(dirname(cli), { recursive: true });
+  mkdirSync(supDir, { recursive: true });
+
+  const daemon = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    detached: true,
+    stdio: "ignore",
+  });
+  t.after(() => {
+    try { process.kill(daemon.pid, "SIGKILL"); } catch {}
+  });
+  writeFileSync(join(supDir, "daemon.json"), JSON.stringify({ pid: daemon.pid }));
+  writeFileSync(join(supDir, "daemon.lock"), "locked");
+
+  executable(cli, `
+    const fs = require("node:fs");
+    fs.writeFileSync(${JSON.stringify(envLog)}, JSON.stringify({
+      OAH_HOME: process.env.OAH_HOME,
+      HOME: process.env.HOME,
+      XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+    }));
+    process.exit(1);
+  `);
+
+  const env = {
+    PATH: process.env.PATH,
+    HOME: join(root, "user"),
+    XDG_RUNTIME_DIR: join(root, "runtime"),
+    OAH_HOME: oahHome,
+  };
+  await stopSupervisorDaemon(cli, env, oahHome, root);
+
+  const recorded = JSON.parse(readFileSync(envLog, "utf8"));
+  assert.deepEqual(recorded, {
+    OAH_HOME: oahHome,
+    HOME: env.HOME,
+    XDG_RUNTIME_DIR: env.XDG_RUNTIME_DIR,
+  });
+  assert.throws(() => process.kill(daemon.pid, 0), { code: "ESRCH" });
+});
+
+test("stopSupervisorDaemon enforces timeout and kills lingering daemon.json PID when stop hangs", { skip: process.platform === "win32" }, async (t) => {
+  const root = tempDir(t);
+  const oahHome = join(root, "oah");
+  const supDir = join(oahHome, "supervisor");
+  const cli = join(oahHome, "bin", "oah");
+  mkdirSync(dirname(cli), { recursive: true });
+  mkdirSync(supDir, { recursive: true });
+
+  const daemon = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    detached: true,
+    stdio: "ignore",
+  });
+  t.after(() => {
+    try { process.kill(daemon.pid, "SIGKILL"); } catch {}
+  });
+  writeFileSync(join(supDir, "daemon.json"), JSON.stringify({ pid: daemon.pid }));
+
+  executable(cli, "setInterval(() => {}, 1000);");
+
+  const started = Date.now();
+  await stopSupervisorDaemon(cli, { PATH: process.env.PATH, OAH_HOME: oahHome }, oahHome, root, { stopTimeoutMs: 250 });
+  assert.ok(Date.now() - started < 5_000, "hanging supervisor stop must time out promptly");
+  assert.throws(() => process.kill(daemon.pid, 0), { code: "ESRCH" });
 });

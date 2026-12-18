@@ -53,6 +53,15 @@ import {
 import { badStarterReply, parseStarterInstall, parseStarterStatus } from "../starterSkills";
 import type { JevDeviceReply, JevReply } from "../jevContract";
 import type { GithubTrendingDto, PluginApplyDto, PluginListDto } from "../pluginContract";
+import type {
+  EventsBatch,
+  SupervisorAckDto,
+  SupervisorEvent,
+  SupervisorStatusDto,
+  SupervisorStopDto,
+  WorkerDetail,
+  WorkerSummary,
+} from "../supervisorContract";
 import { toErrorDto, type ScanChanged, type Transport } from "./types";
 
 const CLI_PATH_STATES: ReadonlySet<unknown> = new Set(["not-installed", "installed", "needs-shell-setup", "conflict", "unavailable"]);
@@ -223,6 +232,16 @@ export function createTauriTransport(): Transport {
       if (!group) throw badStarterReply();
       return group;
     },
+    supervisorStatus: (req = {}) => call<SupervisorStatusDto>("supervisor_status", req),
+    supervisorEvents: (req = {}) => call<EventsBatch>("supervisor_events", req),
+    supervisorInspectWorker: (req) => call<WorkerDetail>("supervisor_inspect_worker", req),
+    supervisorKillWorker: (req) => call<WorkerSummary>("supervisor_kill_worker", req),
+    supervisorAckAlert: (req) => call<SupervisorAckDto>("supervisor_ack_alert", req),
+    supervisorStart: () => call<SupervisorStatusDto>("supervisor_start"),
+    supervisorStop: (req = {}) => call<SupervisorStopDto>("supervisor_stop", req),
+    onSupervisorEvent: (handler) =>
+      listen<SupervisorEvent>("supervisor-event", (event) => handler(event.payload)),
+    onSupervisorChanged: (handler) => listen<unknown>("supervisor-changed", () => handler()),
     onNotice: (handler) => listen<NoticeDto>("notice", (event) => handler(event.payload)),
     onScanChanged: (handler) =>
       listen<ScanChanged>("scan-changed", (event) => handler(event.payload)),

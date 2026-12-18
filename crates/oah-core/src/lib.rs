@@ -78,6 +78,7 @@ pub mod saved_runs;
 pub mod scope;
 pub mod skills;
 pub mod stored_models;
+pub mod supervisor;
 pub mod tasks;
 pub mod toolupdate;
 pub mod wiki;

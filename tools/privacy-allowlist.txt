@@ -43,3 +43,4 @@ email tests/test_init_native.py \A\+\x40AGENTS\.md\Z # unified diff addition mar
 env-secret tools/conformance/jev_probe_oracle.py \AENV_KEY\x20\x3d\x20"fixture-environment-key"\Z # dummy environment value in the offline probe oracle
 env-secret tools/conformance/jev_probe_oracle.py \ADEVICE_KEY\x20\x3d\x20"fixture-device-key"\Z # dummy device value supplied by the probe oracle fake store
 home-path crates/oah-cli/tests/doctor_scratch.rs \AC\x3a\\\\Users\\\\fixture\Z # historical Windows doctor test supplies a fake profile to its child
+home-path crates/oah-core/src/supervisor/daemon.rs \AC\x3a\\Users\\(?:Test|test)\Z # historical Windows detached-spawn encoding test paths replaced by synthetic paths in follow-up commit
