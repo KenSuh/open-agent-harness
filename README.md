@@ -26,7 +26,7 @@
   <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.1/OAH_1.9.1_amd64.AppImage"><img src="docs/assets/badge-download-linux.png" width="208" alt="Download OAH for Linux x86_64 AppImage"></a>
 </p>
 
-[Quick Install](#desktop-app) · [1-Shot Setup Prompt](#desktop-app-path-set-up-your-team) · [Auto-Supervisor](#how-auto-supervisor-works) · [Save 80% Tokens](#how-oah-saves-up-to-80-tokens--time) · [Workflow Swimlane](#how-it-works) · [Docs](#documentation) · [Release Notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.1) · [SHA256SUMS](https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.1/SHA256SUMS)
+[Quick Install](#desktop-app) · [1-Shot Setup Prompt](#desktop-app-path-set-up-your-team) · [Auto-Supervisor](#how-auto-supervisor-works) · [Save 80% Tokens](#how-oah-saves-up-to-80-tokens--time) · [Workflow Swimlane](#how-it-works) · [Docs](#documentation) · [Release Notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.1) · [SHA256SUMS](https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.1/SHA256SUMS) · [♡ Sponsor](https://github.com/sponsors/KenSuh)
 
 ---
 
@@ -69,7 +69,10 @@ Read this project's OAH rules and AGENTS.md. Run `oah init` if the project is no
 
 ## How Auto-Supervisor Works
 
-![OAH v1.9.0 2-Layer Auto-Supervisor and Any-Agent Root](docs/assets/readme-v1.9.0/supervisor-2layer-en.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-v1.9.0/supervisor-2layer-en-dark.svg">
+  <img src="docs/assets/readme-v1.9.0/supervisor-2layer-en-light.svg" alt="Pick any signed-in coding agent as Root; the built-in Pure Rust daemon handles rule injection, leases, and watchdog alerts at zero token cost." width="100%">
+</picture>
 
 - **Does the supervisor auto-connect?** Yes. **Path A (CLI & hooks)** auto-connects whenever `oah start`, `oah checkin`, or `oah finish` runs in Orca, tmux, VS Code, Cursor, or any terminal. **Path B (MCP direct control)** exposes 6 canonical tools (`oah_worker_spawn`, `oah_worker_status`, `oah_worker_watch`, `oah_lease_status`, `oah_rule_bundle`, `oah_evidence_check`) plus live alerts via `oah mcp serve` — registered automatically by the one-shot setup prompt above.
 - **Can I pick any agent as Root / Supervisor?** Yes. **Layer 2** is a 0-token Pure Rust daemon handling mechanical supervision; **Layer 1** is any signed-in agent you choose (`Claude`, `Codex`, `Antigravity`, `Gemini`, `Cursor`, `Copilot`, `OpenCode`, `Grok`, or custom). Run with a **single signed-in agent** (acts as both Root & Worker) or route build/review/fix across multiple agents with `oah_worker_spawn(engine: "...")`.
@@ -80,7 +83,10 @@ Read this project's OAH rules and AGENTS.md. Run `oah init` if the project is no
 
 ## How OAH Saves Up to 80% Tokens & Time
 
-![Standard File Search vs. OAH Layered Search](docs/assets/readme-v1.9.0/search-methods-en.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-v1.9.0/search-methods-en-dark.svg">
+  <img src="docs/assets/readme-v1.9.0/search-methods-en-light.svg" alt="Replace noisy grep and full-repo reads with OAH's 3-layer wiki and code impact lookup to save up to 80% tokens and time." width="100%">
+</picture>
 
 | Pipeline | OAH 3-Layer Lookup | Advantage Over Plain `grep` / Full-Repo Read |
 |---|---|---|

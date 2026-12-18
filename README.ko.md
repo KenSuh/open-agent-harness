@@ -26,7 +26,7 @@
   <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.1/OAH_1.9.1_amd64.AppImage"><img src="docs/assets/badge-download-linux.png" width="208" alt="Linux x86_64 AppImage용 OAH 다운로드"></a>
 </p>
 
-[빠른 설치](#데스크톱-앱) · [원샷 설정 프롬프트](#데스크톱-앱-경로-팀-구성하기) · [자동 Supervisor](#자동-supervisor-동작-원리) · [토큰 80% 절감](#oah가-토큰과-시간을-최대-80-줄이는-방법) · [작업 흐름](#어떻게-동작하는가) · [문서](#문서) · [릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.1) · [SHA256SUMS](https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.1/SHA256SUMS)
+[빠른 설치](#데스크톱-앱) · [원샷 설정 프롬프트](#데스크톱-앱-경로-팀-구성하기) · [자동 Supervisor](#자동-supervisor-동작-원리) · [토큰 80% 절감](#oah가-토큰과-시간을-최대-80-줄이는-방법) · [작업 흐름](#어떻게-동작하는가) · [문서](#문서) · [릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.1) · [SHA256SUMS](https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.1/SHA256SUMS) · [♡ GitHub Sponsors 후원](https://github.com/sponsors/KenSuh)
 
 ---
 
@@ -69,7 +69,10 @@
 
 ## 자동 Supervisor 동작 원리
 
-![OAH v1.9.0 2계층 자동 Supervisor 및 어떤 에이전트든 Root](docs/assets/readme-v1.9.0/supervisor-2layer-ko.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-v1.9.0/supervisor-2layer-ko-dark.svg">
+  <img src="docs/assets/readme-v1.9.0/supervisor-2layer-ko-light.svg" alt="로그인된 아무 에이전트나 Root로 쓰면 내장 Rust 데몬이 토큰 0원으로 규칙 주입·리스·무인 감시를 맡는다." width="100%">
+</picture>
 
 - **Supervisor가 자동으로 연결되나요?** 네. **경로 A(CLI·훅)**는 Orca, tmux, VS Code, Cursor, 단독 터미널에서 `oah start`, `oah checkin`, `oah finish` 실행 시 자동 연결됩니다. **경로 B(MCP 직접 제어)**는 `oah mcp serve`로 6개 정본 도구(`oah_worker_spawn`, `oah_worker_status`, `oah_worker_watch`, `oah_lease_status`, `oah_rule_bundle`, `oah_evidence_check`)와 실시간 알림을 제공하며 위 원샷 프롬프트로 한 번에 등록됩니다.
 - **어떤 에이전트든 Root / Supervisor로 고를 수 있나요?** 네. **2계층**은 토큰 비용 0의 Pure Rust 데몬이 기계적 감독을 맡고, **1계층**은 로그인된 아무 에이전트(`Claude`, `Codex`, `Antigravity`, `Gemini`, `Cursor`, `Copilot`, `OpenCode`, `Grok` 또는 커스텀)를 Root로 선택합니다. **에이전트 1개만 있어도** Root·Worker를 겸임하며, 여러 에이전트가 있으면 `oah_worker_spawn(engine: "...")`로 구현·리뷰·수정을 분산합니다.
@@ -80,7 +83,10 @@
 
 ## OAH가 토큰과 시간을 최대 80% 줄이는 방법
 
-![일반 파일 탐색 vs. OAH 3계층 정밀 탐색](docs/assets/readme-v1.9.0/search-methods-ko.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-v1.9.0/search-methods-ko-dark.svg">
+  <img src="docs/assets/readme-v1.9.0/search-methods-ko-light.svg" alt="단순 grep과 전체 파일 읽기 대신 gbrain·Graphify·oah impact 3계층 탐색으로 토큰과 시간을 최대 80% 줄인다." width="100%">
+</picture>
 
 | 파이프라인 | OAH 3계층 탐색 | 단순 `grep`·전체 읽기 대비 장점 |
 |---|---|---|
