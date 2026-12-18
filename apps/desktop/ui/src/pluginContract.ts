@@ -1,5 +1,5 @@
 // 한국어: 플러그인 목록·검색·적용과 GitHub 오늘의 인기 저장소 순위의 전송 계약 — Rust 쪽 snake_case 필드를 그대로 따르고 모르는 값은 null 로 둔다.
-import type { AgentId } from "./contract";
+import type { AgentId, CustomLabelDto, UsageStatsDto } from "./contract";
 
 /** What OAH may ask an agent to do with one plugin, through that agent's own supported mechanism. */
 export type PluginAction = "install" | "enable" | "disable" | "update" | "remove";
@@ -22,6 +22,9 @@ export interface PluginDto {
    * `installed`: in a repository-scoped search, the agent already has this exact source installed. Absent for ordinary rows.
    */
   readonly installation?: "configured" | "installed";
+  readonly summary?: string | null;
+  readonly labels?: readonly CustomLabelDto[];
+  readonly usage?: UsageStatsDto | null;
 }
 
 /**

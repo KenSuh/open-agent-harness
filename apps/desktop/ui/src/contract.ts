@@ -119,6 +119,43 @@ export interface ManagedSkillDto {
   readonly path: string;
 }
 
+export type LabelColorToken = "slate" | "blue" | "emerald" | "amber" | "rose" | "violet" | "cyan" | "orange";
+
+export interface CustomLabelDto {
+  readonly text: string;
+  readonly color: string;
+}
+
+export interface UsageStatsDto {
+  readonly count: number;
+  readonly last_used_at?: string | null;
+}
+
+export type ItemMetaKind = "skill" | "plugin";
+
+export interface ItemMetaDto {
+  readonly key: string;
+  readonly kind: ItemMetaKind;
+  readonly labels: readonly CustomLabelDto[];
+  readonly usage: UsageStatsDto;
+}
+
+export interface SkillPluginMetaListDto {
+  readonly items: readonly ItemMetaDto[];
+  readonly palette: readonly string[];
+}
+
+export interface SetItemLabelsReq {
+  readonly key: string;
+  readonly kind: ItemMetaKind;
+  readonly labels: readonly CustomLabelDto[];
+}
+
+export interface RecordItemUsageReq {
+  readonly key: string;
+  readonly kind: ItemMetaKind;
+}
+
 export interface InstalledSkillDto {
   readonly name: string;
   readonly engine: AgentId;
@@ -126,6 +163,10 @@ export interface InstalledSkillDto {
   readonly scope: "project" | "user";
   readonly location: string;
   readonly managed?: ManagedSkillDto;
+  readonly meta_key?: string;
+  readonly summary?: string | null;
+  readonly labels?: readonly CustomLabelDto[];
+  readonly usage?: UsageStatsDto | null;
 }
 
 export interface InstalledSkillTarget {

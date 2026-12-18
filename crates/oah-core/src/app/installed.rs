@@ -1,5 +1,8 @@
 use super::agent_checks::{config_home, gemini_home};
 use super::skill_apply::{Root, stored_binding};
+use super::skill_plugin_meta::{
+    EnrichedInstalledSkillDto, extract_skill_summary, lookup_table, skill_meta_key,
+};
 use super::{Ctx, ProjectSelection, lock};
 use crate::config::AgentId::{self, Antigravity, Claude, Codex, Copilot, Cursor, Gemini, Opencode};
 use crate::dto::{
@@ -96,6 +99,32 @@ pub fn skills_installed(ctx: &Ctx<'_>, _req: Empty) -> Result<Vec<InstalledSkill
     Ok(scan(ctx, slot.held.as_ref())?
         .into_iter()
         .map(|skill| skill.dto)
+        .collect())
+}
+
+/// Lists local project and user skills enriched with 1-line role summaries, custom color labels,
+/// and local invocation telemetry from `$OAH_HOME/skill-plugin-meta.json`.
+pub fn skills_installed_enriched(
+    ctx: &Ctx<'_>,
+    _req: Empty,
+) -> Result<Vec<EnrichedInstalledSkillDto>, Error> {
+    let slot = lock(&ctx.session.project);
+    let rows = scan(ctx, slot.held.as_ref())?;
+    let meta = lookup_table(ctx.env);
+    Ok(rows
+        .into_iter()
+        .map(|item| {
+            let meta_key = skill_meta_key(item.dto.scope, item.dto.engine.0, &item.dto.name);
+            let summary = extract_skill_summary(&item.folder, &item.dto.name);
+            let (labels, usage) = meta.get(&meta_key).cloned().unwrap_or_default();
+            EnrichedInstalledSkillDto {
+                skill: item.dto,
+                meta_key,
+                summary,
+                labels,
+                usage,
+            }
+        })
         .collect())
 }
 

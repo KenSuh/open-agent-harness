@@ -469,4 +469,67 @@ describe("plugin screens follow the open project", () => {
     expect(document.querySelector(".plugin-outcome")).toBeNull();
     expect(confirming()).toBeNull();
   });
+
+  it("supports DialKit usage insights, unused filtering, and custom color labels for installed plugins", async () => {
+    const t = withAgents();
+    const recentIso = new Date(Date.now() - 2 * 60_000).toISOString();
+    const activePlugin: PluginDto = {
+      ...ponytail,
+      id: "active@market",
+      name: "active-plugin",
+      summary: "Runs live TypeScript diagnostics on save.",
+      labels: [{ text: "Prod", color: "cyan" }],
+      usage: { count: 9, last_used_at: recentIso },
+    };
+    const idlePlugin: PluginDto = {
+      ...ponytail,
+      id: "idle@market",
+      name: "idle-plugin",
+      summary: "Legacy deployment helper.",
+      labels: [],
+      usage: { count: 0, last_used_at: null },
+    };
+    t.override.pluginsInstalled = async (req) => (req.agent === "codex" ? ready([idlePlugin, activePlugin]) : ready([]));
+    await mount(<App transport={t} initialPage="explore" />);
+    await click(button("Plugin Management"));
+
+    const order = () => [...document.querySelectorAll<HTMLElement>(".plugins .installed-list > li")].map((el) => el.dataset.plugin);
+    expect(order()).toEqual(["idle@market", "active@market"]);
+    expect(row("active@market")?.querySelector(".dk-count-badge")?.textContent).toBe("9 calls");
+    expect(row("active@market")?.querySelector(".dk-last-used")?.textContent).toBe("2m ago");
+    expect(row("idle@market")?.querySelector(".dk-count-badge")?.textContent).toBe("0 calls");
+
+    // Most used sorts activePlugin ahead of idlePlugin
+    await click(document.querySelector<HTMLButtonElement>('.plugins [data-usage-filter="most-used"]')!);
+    expect(order()).toEqual(["active@market", "idle@market"]);
+
+    // Unused (0) isolates zero-call plugins for cleanup
+    await click(document.querySelector<HTMLButtonElement>('.plugins [data-usage-filter="unused"]')!);
+    expect(order()).toEqual(["idle@market"]);
+
+    // Label filter isolates labeled plugins
+    await click(document.querySelector<HTMLButtonElement>('.plugins [data-usage-filter="all"]')!);
+    await click(document.querySelector<HTMLButtonElement>('.plugins [data-label-filter="prod"]')!);
+    expect(order()).toEqual(["active@market"]);
+    await click(document.querySelector<HTMLButtonElement>('.plugins [data-label-filter="all"]')!);
+
+    // Inline DialKit label editor saves custom label on idle plugin
+    await click(document.querySelector<HTMLElement>('[data-label-toggle="plugin:codex:idle@market"]')!);
+    await click(row("idle@market")!.querySelector<HTMLButtonElement>('[data-swatch="amber"]')!);
+    const input = row("idle@market")!.querySelector<HTMLInputElement>(".dk-label-form input")!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await emit(() => {
+      setter.call(input, "Retire");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await emit(() => row("idle@market")!.querySelector<HTMLFormElement>(".dk-label-form")!.requestSubmit());
+    expect(t.skillPluginMetaLabelRequests).toEqual([
+      {
+        key: "plugin:codex:idle@market",
+        kind: "plugin",
+        labels: [{ text: "Retire", color: "amber" }],
+      },
+    ]);
+    expect(row("idle@market")?.querySelector('[data-label="Retire"]')?.getAttribute("data-color")).toBe("amber");
+  });
 });

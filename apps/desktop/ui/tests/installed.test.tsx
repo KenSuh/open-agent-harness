@@ -175,3 +175,99 @@ it("ignores an older inventory response when the selected project changes", asyn
   expect(rows?.textContent).toContain("Claude Code · Project");
   expect(rows?.textContent).not.toContain("old-skill");
 });
+
+it("displays 1-line summaries, usage meters, segmented usage filters, and custom color labels", async () => {
+  const transport = createFakeTransport({ project: sampleProject });
+  const now = Date.now();
+  const recentIso = new Date(now - 5 * 60_000).toISOString();
+  const olderIso = new Date(now - 3 * 3_600_000).toISOString();
+  transport.override.skillsInstalled = async () => [
+    {
+      name: "alpha-unused",
+      engine: "claude",
+      scope: "project",
+      location: `${sampleProject.root}/.claude/skills/alpha-unused`,
+      meta_key: "skill:project:claude:alpha-unused",
+      summary: "Scans SQL schemas for missing indexes.",
+      labels: [],
+      usage: { count: 0, last_used_at: null },
+    },
+    {
+      name: "beta-heavy",
+      engine: "codex",
+      scope: "user",
+      location: "~/.agents/skills/beta-heavy",
+      meta_key: "skill:user:codex:beta-heavy",
+      summary: "Formats and lints Rust workspaces automatically.",
+      labels: [{ text: "Core", color: "emerald" }],
+      usage: { count: 14, last_used_at: olderIso },
+    },
+    {
+      name: "gamma-recent",
+      engine: "codex",
+      scope: "user",
+      location: "~/.agents/skills/gamma-recent",
+      meta_key: "skill:user:codex:gamma-recent",
+      summary: "Reviews TypeScript pull requests for strict typing.",
+      labels: [{ text: "QA", color: "blue" }],
+      usage: { count: 3, last_used_at: recentIso },
+    },
+  ];
+  await mount(<App transport={transport} />);
+  await click(button("Skill Management"));
+
+  const skillOrder = () =>
+    [...document.querySelectorAll<HTMLElement>(".installed-list > li")].map((el) => el.dataset.skill);
+
+  // Summaries and telemetry badges render cleanly
+  expect(document.querySelector('[data-skill="alpha-unused"] .dk-summary')?.textContent).toBe(
+    "Scans SQL schemas for missing indexes.",
+  );
+  expect(document.querySelector('[data-skill="alpha-unused"] .dk-count-badge')?.textContent).toBe("0 calls");
+  expect(document.querySelector('[data-skill="alpha-unused"] .dk-last-used')?.textContent).toBe("Never used");
+  expect(document.querySelector('[data-skill="beta-heavy"] .dk-count-badge')?.textContent).toBe("14 calls");
+  expect(document.querySelector('[data-skill="gamma-recent"] .dk-last-used')?.textContent).toBe("5m ago");
+  expect(document.querySelector('[data-skill="beta-heavy"] [role="meter"]')?.getAttribute("aria-valuenow")).toBe("14");
+
+  // Segmented filters: Most used -> Recently used -> Unused (0) -> All
+  await click(document.querySelector<HTMLButtonElement>('[data-usage-filter="most-used"]')!);
+  expect(skillOrder()).toEqual(["beta-heavy", "gamma-recent", "alpha-unused"]);
+
+  await click(document.querySelector<HTMLButtonElement>('[data-usage-filter="recently-used"]')!);
+  expect(skillOrder()).toEqual(["gamma-recent", "beta-heavy"]);
+
+  await click(document.querySelector<HTMLButtonElement>('[data-usage-filter="unused"]')!);
+  expect(skillOrder()).toEqual(["alpha-unused"]);
+
+  await click(document.querySelector<HTMLButtonElement>('[data-usage-filter="all"]')!);
+  expect(skillOrder()).toEqual(["alpha-unused", "beta-heavy", "gamma-recent"]);
+
+  // Custom color label assignment & filtering
+  await click(document.querySelector<HTMLElement>('[data-label-toggle="skill:project:claude:alpha-unused"]')!);
+  await click(document.querySelector<HTMLButtonElement>('[data-skill="alpha-unused"] [data-swatch="rose"]')!);
+  const input = document.querySelector<HTMLInputElement>('[data-skill="alpha-unused"] .dk-label-form input')!;
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  await emit(() => {
+    setter.call(input, "Cleanup");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await emit(() => document.querySelector<HTMLFormElement>('[data-skill="alpha-unused"] .dk-label-form')!.requestSubmit());
+  expect(transport.skillPluginMetaLabelRequests).toEqual([
+    {
+      key: "skill:project:claude:alpha-unused",
+      kind: "skill",
+      labels: [{ text: "Cleanup", color: "rose" }],
+    },
+  ]);
+  expect(document.querySelector('[data-skill="alpha-unused"] [data-label="Cleanup"]')?.getAttribute("data-color")).toBe("rose");
+
+  // Filter by newly added label chip
+  await click(document.querySelector<HTMLButtonElement>('[data-label-filter="cleanup"]')!);
+  expect(skillOrder()).toEqual(["alpha-unused"]);
+
+  // Combining incompatible filters shows empty state with Reset filters
+  await click(document.querySelector<HTMLButtonElement>('[data-usage-filter="recently-used"]')!);
+  expect(document.querySelector(".dk-filtered-empty")?.textContent).toContain("No skills match the selected usage or label filter.");
+  await click(button("Reset filters"));
+  expect(skillOrder()).toEqual(["alpha-unused", "beta-heavy", "gamma-recent"]);
+});

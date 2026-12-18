@@ -151,6 +151,17 @@ pub fn apply_project_skill(
         }
     };
     drop(slot);
+    if matches!(
+        status,
+        ApplyProjectSkillStatus::Installed | ApplyProjectSkillStatus::Updated
+    ) {
+        super::skill_plugin_meta::record_skill_invocation(
+            ctx.env,
+            SkillScopeDto::Project,
+            agent_id(req.engine),
+            payload.name(),
+        );
+    }
     Ok(ApplyProjectSkillDto { status, review_id })
 }
 
@@ -415,6 +426,17 @@ fn apply_user_skill_at(
             )
         }
     };
+    if matches!(
+        status,
+        ApplyProjectSkillStatus::Installed | ApplyProjectSkillStatus::Updated
+    ) {
+        super::skill_plugin_meta::record_skill_invocation(
+            ctx.env,
+            SkillScopeDto::User,
+            agent_id(req.engine),
+            payload.name(),
+        );
+    }
     Ok(ApplyProjectSkillDto { status, review_id })
 }
 

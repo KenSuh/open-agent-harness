@@ -26,6 +26,7 @@ mod review;
 mod settings;
 mod skill_apply;
 mod skill_discovery;
+mod skill_plugin_meta;
 mod starter_skills;
 pub mod sync;
 mod trending;
@@ -52,7 +53,7 @@ pub use doctor::{
     doctor_tool_report, doctor_with, doctor_with_options,
 };
 pub use impact_map::{impact_map_key, project_impact_query, run_impact_map};
-pub use installed::{skills_installed, user_skills_installed};
+pub use installed::{skills_installed, skills_installed_enriched, user_skills_installed};
 pub use installed_management::{
     inspect_installed_skill, register_skill_source, remove_installed_skill,
 };
@@ -74,6 +75,13 @@ pub use skill_apply::{
     project_skill_update_target, skill_destinations, user_skill_update_target,
 };
 pub use skill_discovery::{CANDIDATE_LIMIT, DISCOVER_SKILLS, discover_skills, discover_skills_key};
+pub use skill_plugin_meta::{
+    CustomLabelDto, EnrichedInstalledSkillDto, ItemMetaDto, ItemMetaKind, LABEL_PALETTE,
+    RecordItemUsageReq, SetItemLabelsReq, SkillPluginMetaListDto, UsageStatsDto,
+    extract_plugin_summary, extract_skill_summary, plugin_meta_key, record_plugin_invocation,
+    record_skill_invocation, skill_meta_key, skill_plugin_meta_list,
+    skill_plugin_meta_record_usage, skill_plugin_meta_set_labels,
+};
 pub use starter_skills::{
     BundledSkill, BundledSkillPlan, InstallStarterSkillsReq, StarterSkillGroup,
     install_starter_skills, starter_skills_status,

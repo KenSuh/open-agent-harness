@@ -1,10 +1,19 @@
 // 한국어: 플러그인 관리와 플러그인 찾기 — 일곱 에이전트 고정 순서로 고른 에이전트의 실제 플러그인 목록·카탈로그 검색을 보여 주고, 설치·켜기·끄기·업데이트·제거는 확인을 받은 뒤 그 에이전트의 지원 방식으로만 요청하고 목록을 다시 읽는다.
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
-import type { AgentId, AgentStatusDto, ErrorDto, SkillCandidatesDto } from "./contract";
+import type { AgentId, AgentStatusDto, CustomLabelDto, ErrorDto, SkillCandidatesDto } from "./contract";
 import type { PluginScope } from "./discovery";
 import { AGENT_LABELS, AGENT_ORDER } from "./agentIdentity";
 import { placed } from "./explore";
 import { CoreText, useI18n, useT, type Locale, type MessageId } from "./i18n";
+import {
+  DialKitControlDeck,
+  ItemLabelBar,
+  UsageTelemetryStrip,
+  collectDistinctLabels,
+  filterAndSortItems,
+  pluginMetaKey,
+  type UsageFilterMode,
+} from "./installedManagement";
 import type { PluginAction, PluginApplyDto, PluginDto, PluginListDto, PluginListStatus } from "./pluginContract";
 import { offersPlugin, usePluginAvailability, type PluginAvailabilityStore } from "./pluginAvailability";
 import { toErrorDto, type Transport } from "./transport/types";
@@ -169,6 +178,10 @@ function PluginRow({
   pending,
   busy,
   repository = null,
+  maxUsage = 1,
+  labels,
+  transport,
+  onLabelsSaved,
   onOpenManagement,
   onAsk,
   onConfirm,
@@ -180,6 +193,10 @@ function PluginRow({
   catalog: boolean;
   /** Set in a repository-scoped result. */
   repository?: string | null;
+  maxUsage?: number;
+  labels?: readonly CustomLabelDto[];
+  transport?: Transport;
+  onLabelsSaved?: (next: readonly CustomLabelDto[]) => void;
   /** Offered on a catalog row the agent reports as already installed. */
   onOpenManagement?: (agent: AgentId) => void;
   pending: Pending | null;
@@ -225,7 +242,28 @@ function PluginRow({
         </strong>
         {plugin.id !== plugin.name ? <code className="muted">{plugin.id}</code> : null}
       </div>
-      {plugin.description ? <p className="plugin-description" translate="no">{plugin.description}</p> : null}
+      {plugin.summary || plugin.description ? (
+        <p
+          className="plugin-description dk-summary"
+          title={plugin.summary ?? plugin.description ?? undefined}
+          translate="no"
+        >
+          {plugin.summary ?? plugin.description}
+        </p>
+      ) : null}
+      {!catalog ? (
+        <UsageTelemetryStrip nameId={nameId} usage={plugin.usage} maxCount={maxUsage} />
+      ) : null}
+      {!catalog && transport && onLabelsSaved ? (
+        <ItemLabelBar
+          metaKey={pluginMetaKey(agent, plugin.id)}
+          kind="plugin"
+          nameId={nameId}
+          labels={labels ?? plugin.labels ?? []}
+          transport={transport}
+          onSaved={onLabelsSaved}
+        />
+      ) : null}
       <dl className="agent-facts plugin-facts">
         {catalog && !alreadyInstalled ? null : (
           <>
@@ -527,6 +565,9 @@ export function PluginManagement({
   const [reads, setReads] = useState<Partial<Record<AgentId, { stamp: number; read: Read }>>>({});
   const [attempt, setAttempt] = useState(0);
   const [reading, setReading] = useState(false);
+  const [usageFilter, setUsageFilter] = useState<UsageFilterMode>("all");
+  const [labelFilter, setLabelFilter] = useState<string | null>(null);
+  const [labelOverrides, setLabelOverrides] = useState<Record<string, readonly CustomLabelDto[]>>({});
   const reread = () => setAttempt((n) => n + 1);
   usePluginAvailability(pluginChecks);
   // A settled action of the agent on screen, begun here or elsewhere, drops its list and reads it again.
@@ -564,6 +605,7 @@ export function PluginManagement({
       (value) => {
         if (!current) return;
         setReading(false);
+        setLabelOverrides({});
         keep({ status: "ready", value, readAt: Date.now() });
       },
       (error: unknown) => {
@@ -578,11 +620,26 @@ export function PluginManagement({
   }, [transport, agent, attempt, projectId, pluginChecks, acted]);
 
   const plugins = read.status === "ready" && read.value.status === "ready" ? read.value.plugins : [];
+  const labelsOf = (plugin: PluginDto): readonly CustomLabelDto[] =>
+    labelOverrides[pluginMetaKey(agent, plugin.id)] ?? plugin.labels ?? [];
+  const distinctLabels = collectDistinctLabels(plugins, labelsOf);
+  const recentCount = plugins.filter((plugin) => typeof plugin.usage?.last_used_at === "string" && plugin.usage.last_used_at.length > 0).length;
+  const unusedCount = plugins.filter((plugin) => (plugin.usage?.count ?? 0) === 0).length;
+  const visiblePlugins = filterAndSortItems(plugins, {
+    usageFilter,
+    labelFilter,
+    getUsage: (plugin) => plugin.usage,
+    getLabels: labelsOf,
+    getName: (plugin) => plugin.name,
+  });
+  const maxUsage = plugins.reduce((max, plugin) => Math.max(max, plugin.usage?.count ?? 0), 1);
   const name = AGENT_LABELS[agent];
   const choose = (next: AgentId) => {
     if (next === agent) return;
     apply.cancel();
     apply.clearOutcome();
+    setUsageFilter("all");
+    setLabelFilter(null);
     setAgent(next);
   };
 
@@ -611,20 +668,56 @@ export function PluginManagement({
       {apply.outcome && apply.outcome.agent === agent ? <OutcomeLine outcome={apply.outcome} /> : null}
       <ListState agent={agent} read={read} catalog={false} onRetry={reread} onFind={() => onFindPlugins(agent)} />
       {plugins.length > 0 ? (
+        <DialKitControlDeck
+          usageFilter={usageFilter}
+          onUsageFilter={setUsageFilter}
+          usageAriaLabel={t("Filter plugins by usage")}
+          totalCount={plugins.length}
+          recentCount={recentCount}
+          unusedCount={unusedCount}
+          distinctLabels={distinctLabels}
+          labelFilter={labelFilter}
+          onLabelFilter={setLabelFilter}
+        />
+      ) : null}
+      {plugins.length > 0 && visiblePlugins.length === 0 ? (
+        <div className="dk-filtered-empty">
+          <p className="empty" role="status">
+            {t("No plugins match the selected usage or label filter.")}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setUsageFilter("all");
+              setLabelFilter(null);
+            }}
+          >
+            {t("Reset filters")}
+          </button>
+        </div>
+      ) : null}
+      {visiblePlugins.length > 0 ? (
         <ul className="installed-list" aria-label={t("Installed plugins of {agent}", { agent: name })}>
-          {plugins.map((plugin) => (
-            <PluginRow
-              key={plugin.id}
-              plugin={plugin}
-              agent={agent}
-              catalog={false}
-              pending={apply.pending}
-              busy={apply.busy}
-              onAsk={apply.ask}
-              onConfirm={() => apply.confirm(plugin)}
-              onCancel={apply.cancel}
-            />
-          ))}
+          {visiblePlugins.map((plugin) => {
+            const key = pluginMetaKey(agent, plugin.id);
+            return (
+              <PluginRow
+                key={plugin.id}
+                plugin={plugin}
+                agent={agent}
+                catalog={false}
+                maxUsage={maxUsage}
+                labels={labelsOf(plugin)}
+                transport={transport}
+                onLabelsSaved={(next) => setLabelOverrides((prev) => ({ ...prev, [key]: next }))}
+                pending={apply.pending}
+                busy={apply.busy}
+                onAsk={apply.ask}
+                onConfirm={() => apply.confirm(plugin)}
+                onCancel={apply.cancel}
+              />
+            );
+          })}
         </ul>
       ) : null}
     </div>

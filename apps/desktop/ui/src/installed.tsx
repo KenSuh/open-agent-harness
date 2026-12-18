@@ -1,8 +1,17 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import type { AgentId, AgentStatusDto, ErrorDto, InstalledSkillDto, ReviewResultDto } from "./contract";
+import type { AgentId, AgentStatusDto, CustomLabelDto, ErrorDto, InstalledSkillDto, ReviewResultDto } from "./contract";
 import { isManagedSkill, judgeUpdate, updateBasis, userWriteKey, writeKey, type ManagedSkill, type UpdateBasis, type UpdateVerdict } from "./confirmation";
 import { HEADLINE, Reason, SourceFacts, WarningList } from "./explore";
-import { InstalledSkillActions } from "./installedManagement";
+import {
+  DialKitControlDeck,
+  InstalledSkillActions,
+  ItemLabelBar,
+  UsageTelemetryStrip,
+  collectDistinctLabels,
+  filterAndSortItems,
+  skillMetaKey,
+  type UsageFilterMode,
+} from "./installedManagement";
 import { reviewOnce } from "./reviewOnce";
 import { AGENT_LABELS, AGENT_ORDER } from "./agentIdentity";
 import { placed } from "./explore";
@@ -234,6 +243,9 @@ export function InstalledView({
   const [load, setLoad] = useState<Load<InstalledSkillDto[]>>({ status: "loading" });
   const [read, setRead] = useState(0);
   const [filter, setFilter] = useState<AgentId | "all">(initialAgent ?? "all");
+  const [usageFilter, setUsageFilter] = useState<UsageFilterMode>("all");
+  const [labelFilter, setLabelFilter] = useState<string | null>(null);
+  const [labelOverrides, setLabelOverrides] = useState<Record<string, readonly CustomLabelDto[]>>({});
   const [managementNotice, setManagementNotice] = useState<{ generation: number; text: string } | null>(null);
   // A re-read keeps the rows (and their live status regions) mounted; only the first read replaces the view.
   const [reading, setReading] = useState(false);
@@ -251,6 +263,7 @@ export function InstalledView({
         // The owner sees the receipts first, so a confirmation built on a replaced one is void before this read renders.
         if (project !== null) observe(project, generation, value);
         setReading(false);
+        setLabelOverrides({});
         setLoad({ status: "ready", value });
       },
       (error) => {
@@ -277,6 +290,19 @@ export function InstalledView({
     ...selected.rows.filter((skill) => skill.engine === selected.id),
     ...selected.rows.filter((skill) => skill.engine !== selected.id),
   ];
+  const labelsOf = (skill: InstalledSkillDto): readonly CustomLabelDto[] =>
+    labelOverrides[skillMetaKey(skill)] ?? skill.labels ?? [];
+  const distinctLabels = collectDistinctLabels(visibleRows, labelsOf);
+  const recentCount = visibleRows.filter((skill) => typeof skill.usage?.last_used_at === "string" && skill.usage.last_used_at.length > 0).length;
+  const unusedCount = visibleRows.filter((skill) => (skill.usage?.count ?? 0) === 0).length;
+  const filteredRows = filterAndSortItems(visibleRows, {
+    usageFilter,
+    labelFilter,
+    getUsage: (skill) => skill.usage,
+    getLabels: labelsOf,
+    getName: (skill) => skill.name,
+  });
+  const maxUsage = visibleRows.reduce((max, skill) => Math.max(max, skill.usage?.count ?? 0), 1);
   if (load.status === "ready" && selected.id !== filter) setFilter(selected.id);
 
   return (
@@ -341,15 +367,46 @@ export function InstalledView({
               </button>
             ))}
           </div>
+          {visibleRows.length > 0 ? (
+            <DialKitControlDeck
+              usageFilter={usageFilter}
+              onUsageFilter={setUsageFilter}
+              usageAriaLabel={t("Filter skills by usage")}
+              totalCount={visibleRows.length}
+              recentCount={recentCount}
+              unusedCount={unusedCount}
+              distinctLabels={distinctLabels}
+              labelFilter={labelFilter}
+              onLabelFilter={setLabelFilter}
+            />
+          ) : null}
           {selected.rows.length === 0 ? (
             <p className="empty" role="status">
               {selected.id === "all"
                 ? projectOpen ? t("No skills installed in this project or your user folders.") : t("No skills installed in your user folders.")
                 : placed(t, projectOpen ? "No {agent} skills found in this project or your user folders." : "No {agent} skills found in your user folders.", { agent: selected.label })}
             </p>
+          ) : filteredRows.length === 0 ? (
+            <div className="dk-filtered-empty">
+              <p className="empty" role="status">
+                {t("No skills match the selected usage or label filter.")}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setUsageFilter("all");
+                  setLabelFilter(null);
+                }}
+              >
+                {t("Reset filters")}
+              </button>
+            </div>
           ) : (
             <ul className="installed-list" aria-label={t("Installed skills")}>
-              {visibleRows.map((skill) => (
+              {filteredRows.map((skill) => {
+                const key = skillMetaKey(skill);
+                const labels = labelsOf(skill);
+                return (
                 <InstalledRow key={JSON.stringify([skill.scope, skill.engine, skill.location])} skill={skill}>
                   {(nameId) => (
                     <>
@@ -360,6 +417,22 @@ export function InstalledView({
                           {AGENT_LABELS[skill.engine]} · {skill.scope === "project" ? t("Project") : t("User")}
                         </span>
                       </div>
+                      {skill.summary ? (
+                        <p className="dk-summary" title={skill.summary}>
+                          {skill.summary}
+                        </p>
+                      ) : null}
+                      <UsageTelemetryStrip nameId={nameId} usage={skill.usage} maxCount={maxUsage} />
+                      <ItemLabelBar
+                        metaKey={key}
+                        kind="skill"
+                        nameId={nameId}
+                        labels={labels}
+                        transport={transport}
+                        onSaved={(next) =>
+                          setLabelOverrides((prev) => ({ ...prev, [key]: next }))
+                        }
+                      />
                       <code className="muted">{skill.location}</code>
                       {(selected.id === "all" || selected.id === skill.engine) && isManagedSkill(skill) && (skill.scope === "user" || project !== null) ? (
                         <ManagedUpdate skill={skill} project={project} transport={transport} confirmations={confirmations} nameId={nameId} />
@@ -379,7 +452,8 @@ export function InstalledView({
                     </>
                   )}
                 </InstalledRow>
-              ))}
+                );
+              })}
             </ul>
           )}
         </>

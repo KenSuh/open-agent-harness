@@ -10,6 +10,7 @@ mod provider;
 pub use actions::plugin_apply;
 
 use super::Session;
+use super::skill_plugin_meta::{extract_plugin_summary, lookup_table, plugin_meta_key};
 use crate::config::AgentId;
 use crate::dto::{
     PluginAction, PluginDto, PluginInstallation, PluginListDto, PluginListStatus,
@@ -102,6 +103,9 @@ impl Entry {
                 actions: Vec::new(),
                 installation: None,
                 revision: None,
+                summary: None,
+                labels: Vec::new(),
+                usage: None,
             },
         }
     }
@@ -190,10 +194,24 @@ fn list(
                 .flatten()
                 .any(|text| text.to_lowercase().contains(&query))
         });
-    let plugins: Vec<_> = match view {
+    let mut plugins: Vec<_> = match view {
         Read::Installed => plugins.collect(),
         Read::Catalog => plugins.take(RESULT_LIMIT).collect(),
     };
+    if view == Read::Installed {
+        let table = lookup_table(session.env());
+        for plugin in &mut plugins {
+            plugin.summary = Some(extract_plugin_summary(
+                plugin.description.as_deref(),
+                plugin.source.as_deref(),
+                &plugin.name,
+            ));
+            let key = plugin_meta_key(agent, &plugin.id);
+            let (labels, usage) = table.get(&key).cloned().unwrap_or_default();
+            plugin.labels = labels;
+            plugin.usage = Some(usage);
+        }
+    }
     let notice = if repository.is_some() && plugins.is_empty() {
         Some(repository_guidance(agent))
     } else {
