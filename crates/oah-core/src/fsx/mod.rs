@@ -33,10 +33,20 @@ pub(crate) mod windows_path;
 
 #[cfg(unix)]
 pub(crate) use atomic::Access;
+#[cfg(windows)]
+pub(crate) use atomic::FileIdentity;
 pub(crate) use atomic::file_identity;
+#[cfg(unix)]
+pub(crate) use atomic::{
+    open_regular_at, publish_new_private_at_dir, write_atomic_preserving_access_at_dir,
+};
+#[cfg(not(unix))]
+pub(crate) use atomic::{
+    publish_new_private_checked, write_atomic_preserving_access_checked,
+};
 pub(crate) use atomic::{
     CheckedStage, ObservedFile, RegularOpenError, check_preservable_access, open_regular,
-    open_regular_file, publish_new_private, read_regular_optional, regular_file_metadata,
+    open_regular_file, read_regular_optional, regular_file_metadata,
     write_atomic_preserving_access, write_private_atomic, write_private_atomic_until,
 };
 pub use atomic::{

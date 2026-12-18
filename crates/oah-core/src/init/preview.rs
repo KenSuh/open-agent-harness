@@ -134,6 +134,19 @@ pub fn preview_with_mcp(
         notes,
     )?;
     let plan = plan.render;
+    if let Some(reason) = unsupported_apply_reason(given, &plan) {
+        show_plan_with_mcp(&plan, None, &mut out);
+        out(&format!(
+            "OAH_INIT_UNSUPPORTED: native `oah init` cannot apply this plan ({reason}); no MCP writes are planned."
+        ));
+        out("Dry run: nothing was written, installed or run.");
+        out(&format!(
+            "OAH_INIT_DRY_RUN changes={} impact={} supported=false",
+            plan.changes(),
+            plan.map_action()
+        ));
+        return Ok(());
+    }
     let mcp_preview = register_mcp.then(|| super::mcp::preview_detected(&env));
     show_plan_with_mcp(&plan, mcp_preview.as_ref(), &mut out);
     let total_changes = plan.changes()
@@ -147,6 +160,42 @@ pub fn preview_with_mcp(
         plan.map_action()
     ));
     Ok(())
+}
+
+pub(super) fn unsupported_apply_reason(
+    given: &BTreeMap<String, bool>,
+    plan: &RenderPlan,
+) -> Option<&'static str> {
+    if ["orca", "aside"]
+        .iter()
+        .any(|key| given.get(*key) == Some(&true))
+        || plan
+            .apps
+            .iter()
+            .any(|app| matches!(app.as_str(), "orca" | "aside"))
+    {
+        return Some(
+            "companion setup (`--with-orca` or `--with-aside`) is not supported by native `oah init`",
+        );
+    }
+    if !plan.tool_steps.is_empty() {
+        return Some("tool installation is not supported by native `oah init`");
+    }
+    if plan
+        .hooks
+        .iter()
+        .any(|step| !matches!(step.action.as_str(), "installed" | "keep"))
+    {
+        return Some("hook installation is not supported by native `oah init`");
+    }
+    if plan
+        .unlazy
+        .as_ref()
+        .is_some_and(|step| step.action != "present")
+    {
+        return Some("unlazy installation is not supported by native `oah init`");
+    }
+    None
 }
 
 pub(super) fn project_paths(env: &Env) -> Result<(PathBuf, PathBuf), PreviewError> {

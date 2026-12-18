@@ -127,16 +127,7 @@ pub fn apply_local_with_mcp(
         Err(_) => return None,
     };
     let render = &plan.render;
-    if !render.tool_steps.is_empty()
-        || render
-            .hooks
-            .iter()
-            .any(|step| !matches!(step.action.as_str(), "installed" | "keep"))
-        || render
-            .unlazy
-            .as_ref()
-            .is_some_and(|step| step.action != "present")
-    {
+    if preview::unsupported_apply_reason(given, render).is_some() {
         return None;
     }
     #[cfg(target_os = "macos")]
@@ -263,8 +254,8 @@ pub fn apply_local_with_mcp(
             ));
         }
     }
-    if register_mcp {
-        let mcp_report = super::mcp::register_detected(env);
+    if let Some(mcp_preview) = mcp_preview.as_ref() {
+        let mcp_report = super::mcp::apply_previewed(env, mcp_preview);
         out("");
         for line in super::mcp::format_apply_lines(&mcp_report) {
             out(&line);

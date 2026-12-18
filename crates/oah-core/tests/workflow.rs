@@ -1966,13 +1966,28 @@ fn rules_sync_requires_explicit_register_mcp_true_and_reports_per_target_outcome
     let oah_bin = paths::cli_bin(project.session.env()).unwrap();
     fs::create_dir_all(oah_bin.parent().unwrap()).unwrap();
     fs::write(&oah_bin, b"#!/bin/sh\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&oah_bin, fs::Permissions::from_mode(0o755)).unwrap();
+    }
 
     // Seed an invalid Claude config and a valid Cursor dir under the isolated home.
     fs::write(home.join(".claude.json"), "   \n").unwrap();
     fs::create_dir_all(home.join(".cursor")).unwrap();
 
+    // Use a trailing separator on HOME / USERPROFILE to ensure DTO paths still redact to `~/...`.
+    let trailing_home = format!("{}{}", home.display(), std::path::MAIN_SEPARATOR);
+    let session = Session::new(
+        project
+            .session
+            .env()
+            .clone()
+            .with("HOME", &trailing_home)
+            .with("USERPROFILE", &trailing_home),
+    );
     let cancel = CancelToken::new();
-    let ctx = project.session.ctx(&cancel, &NoProgress);
+    let ctx = session.ctx(&cancel, &NoProgress);
     let opened = app::project_open(&ctx, &project.root).unwrap();
 
     // 1. Omitting `register_mcp` (routine workflow "Sync now") MUST NOT touch global MCP configs.
@@ -2033,14 +2048,31 @@ fn rules_sync_requires_explicit_register_mcp_true_and_reports_per_target_outcome
     );
     let claude = mcp.targets.iter().find(|t| t.target == "claude").unwrap();
     assert_eq!(claude.action, oah_core::init::mcp::McpRegisterAction::Failed);
+    let raw_home = home.display().to_string();
+    assert!(
+        claude
+            .path
+            .as_deref()
+            .is_some_and(|p| p.starts_with('~') && !p.contains(&raw_home)),
+        "Claude target path in DTO must redact trailing-slash HOME: {:?}",
+        claude.path
+    );
     assert!(claude.error.is_some());
     assert!(
-        !claude.error.as_deref().unwrap().contains(&home.display().to_string()),
+        !claude.error.as_deref().unwrap().contains(&raw_home),
         "error must sanitize raw home path: {:?}",
         claude.error
     );
     let cursor = mcp.targets.iter().find(|t| t.target == "cursor").unwrap();
     assert_eq!(cursor.action, oah_core::init::mcp::McpRegisterAction::Created);
+    assert!(
+        cursor
+            .path
+            .as_deref()
+            .is_some_and(|p| p.starts_with('~') && !p.contains(&raw_home)),
+        "Cursor target path in DTO must redact trailing-slash HOME: {:?}",
+        cursor.path
+    );
     assert!(home.join(".cursor/mcp.json").is_file());
     // Blank JSON file bytes must remain preserved on failure.
     assert_eq!(fs::read_to_string(home.join(".claude.json")).unwrap(), "   \n");
