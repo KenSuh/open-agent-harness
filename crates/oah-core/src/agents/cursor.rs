@@ -251,28 +251,223 @@ fn contains_word(haystack: &str, word: &str) -> bool {
     false
 }
 
-fn strip_status_prefix(lower: &str) -> &str {
-    for prefix in ["status:", "auth:", "authentication:", "error:"] {
-        if let Some(rest) = lower.strip_prefix(prefix) {
-            return rest.trim();
+fn strip_status_prefixes(lower: &str) -> (&str, bool, bool) {
+    let mut rest = lower;
+    let mut is_error = false;
+    let mut is_auth_header = false;
+    loop {
+        if let Some(after) = rest.strip_prefix("error:") {
+            is_error = true;
+            rest = after.trim();
+        } else if let Some(after) = rest.strip_prefix("status:") {
+            rest = after.trim();
+        } else if let Some(after) = rest
+            .strip_prefix("auth:")
+            .or_else(|| rest.strip_prefix("authentication:"))
+        {
+            is_auth_header = true;
+            rest = after.trim();
+        } else {
+            break;
         }
     }
-    lower
+    (rest, is_error, is_auth_header)
 }
 
-fn line_is_explicit_negative(raw_line: &str) -> bool {
-    let normalized = strip_leading_bullet(raw_line).to_ascii_lowercase();
-    if normalized.is_empty() {
+fn unquote_trimmed(value: &str) -> &str {
+    let trimmed = value.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        trimmed[1..trimmed.len() - 1].trim()
+    } else {
+        trimmed
+    }
+}
+
+fn starts_with_token(text: &str, token: &str) -> bool {
+    let Some(rest) = text.strip_prefix(token) else {
+        return false;
+    };
+    match rest.chars().next() {
+        None => true,
+        Some(c) => c.is_ascii_whitespace() || matches!(c, '.' | '!' | ',' | ';' | ':' | '(' | ')'),
+    }
+}
+
+fn contains_phrase(haystack: &str, phrase: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let needle = phrase.as_bytes();
+    if needle.is_empty() || needle.len() > bytes.len() {
         return false;
     }
-    let body = strip_status_prefix(&normalized);
-    if contains_word(body, "unauthenticated") {
+    let mut start = 0;
+    while let Some(pos) = haystack[start..].find(phrase) {
+        let abs = start + pos;
+        let left_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
+        let right = abs + needle.len();
+        let right_ok = right == bytes.len() || !bytes[right].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        start = abs + 1;
+    }
+    false
+}
+
+fn is_uncertain_token(value: &str) -> bool {
+    let v = unquote_trimmed(value).trim_end_matches(['.', '!', '?']);
+    matches!(
+        v,
+        "" | "unknown"
+            | "pending"
+            | "checking"
+            | "checking..."
+            | "maybe"
+            | "n/a"
+            | "null"
+            | "nil"
+            | "anonymous"
+            | "guest"
+            | "nobody"
+    )
+}
+
+fn is_email_token(token: &str) -> bool {
+    let Some((local, domain)) = token.split_once('@') else {
+        return false;
+    };
+    if domain.contains('@') || local.is_empty() || domain.is_empty() {
+        return false;
+    }
+    let local_ok = local.bytes().any(|b| b.is_ascii_alphanumeric())
+        && local
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+'));
+    let domain_ok = domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && domain.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        });
+    local_ok && domain_ok
+}
+
+fn value_is_explicit_negative(raw_value: &str) -> bool {
+    let v = unquote_trimmed(raw_value);
+    if v.is_empty() {
+        return false;
+    }
+    if contains_word(v, "unauthenticated") {
         return true;
     }
-    if matches!(
-        normalized.as_str(),
-        "authenticated: false" | "logged in: false" | "signed in: false"
-    ) {
+    if ["false", "no", "none", "0", "expired", "unauthenticated"]
+        .iter()
+        .any(|tok| starts_with_token(v, tok))
+    {
+        return true;
+    }
+    if [
+        "not logged in",
+        "not signed in",
+        "not authenticated",
+        "logged out",
+        "signed out",
+        "login required",
+        "authentication required",
+        "token expired",
+        "session expired",
+        "please log in",
+        "please sign in",
+        "run cursor-agent login",
+    ]
+    .iter()
+    .any(|phrase| contains_phrase(v, phrase))
+    {
+        return true;
+    }
+    if let Some(open) = v.find('(')
+        && let Some(close_rel) = v[open + 1..].find(')')
+    {
+        let inner = v[open + 1..open + 1 + close_rel].trim();
+        if inner.len() < v.len() && value_is_explicit_negative(inner) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_affirmative_identity(raw: &str) -> bool {
+    let v = unquote_trimmed(raw).trim_end_matches(['.', '!']).trim();
+    if v.is_empty() || v.contains('?') || value_is_explicit_negative(v) || is_uncertain_token(v) {
+        return false;
+    }
+    let first = v.split_ascii_whitespace().next().unwrap_or("");
+    !is_uncertain_token(first)
+        && first.bytes().any(|b| b.is_ascii_alphanumeric())
+        && !value_is_explicit_negative(first)
+}
+
+/// Parses the value part of an auth field (`Authenticated: <value>`, `Logged in: <value>`, etc.).
+/// Explicit negatives always map to `Some(false)`, explicit affirmatives (`true`, `yes`,
+/// `as <identity>`, or a non-negative email account) map to `Some(true)`, and everything else
+/// maps to `None` (`SignIn::Unknown`).
+fn parse_auth_field_value(raw_value: &str) -> Option<bool> {
+    let v = unquote_trimmed(raw_value);
+    if v.is_empty() {
+        return None;
+    }
+    if value_is_explicit_negative(v) {
+        return Some(false);
+    }
+    if v.contains('?') || is_uncertain_token(v) {
+        return None;
+    }
+    if matches!(v, "true" | "true." | "true!" | "yes" | "yes." | "yes!") {
+        return Some(true);
+    }
+    if let Some(rest) = v.strip_prefix("true ").or_else(|| v.strip_prefix("yes ")) {
+        let rest = rest.trim();
+        if let Some(inner) = rest.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+            let inner = inner.trim();
+            if !inner.is_empty() && !is_uncertain_token(inner) {
+                return Some(true);
+            }
+            return None;
+        }
+        if let Some(identity) = rest.strip_prefix("as ")
+            && is_affirmative_identity(identity)
+        {
+            return Some(true);
+        }
+        return None;
+    }
+    if let Some(identity) = v.strip_prefix("as ") {
+        return is_affirmative_identity(identity).then_some(true);
+    }
+    let mut parts = v.splitn(2, char::is_whitespace);
+    let first = parts.next().unwrap_or("").trim_end_matches(['.', '!']);
+    let rest = parts.next().map(str::trim).unwrap_or("");
+    if is_email_token(first) {
+        if rest.is_empty() {
+            return Some(true);
+        }
+        if let Some(inner) = rest.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+            let inner = inner.trim();
+            if !inner.is_empty() && !is_uncertain_token(inner) {
+                return Some(true);
+            }
+        }
+    }
+    None
+}
+
+fn line_has_standalone_negative_phrase(body: &str) -> bool {
+    if contains_word(body, "unauthenticated") {
         return true;
     }
     [
@@ -288,37 +483,63 @@ fn line_is_explicit_negative(raw_line: &str) -> bool {
         "run cursor-agent login",
     ]
     .iter()
-    .any(|phrase| {
-        body == *phrase
-            || body.starts_with(&format!("{phrase} "))
-            || body.starts_with(&format!("{phrase}."))
-            || body.starts_with(&format!("{phrase}!"))
-            || body.starts_with(&format!("{phrase}:"))
-            || body.starts_with(&format!("{phrase},"))
-    })
+    .any(|phrase| starts_with_token(body, phrase))
 }
 
-fn line_is_explicit_positive(raw_line: &str) -> bool {
+/// Classifies a single `cursor-agent status` output line as explicit negative (`Some(false)`),
+/// explicit positive (`Some(true)`), or ambiguous/unrelated (`None`).
+fn classify_status_line(raw_line: &str) -> Option<bool> {
     let normalized = strip_leading_bullet(raw_line).to_ascii_lowercase();
     if normalized.is_empty() {
-        return false;
+        return None;
     }
-    if matches!(
-        normalized.as_str(),
-        "authenticated: true" | "logged in: true" | "signed in: true"
-    ) {
-        return true;
+    let (body, is_error, is_auth_header) = strip_status_prefixes(&normalized);
+    let verdict = if let Some((label, value)) = body.split_once(':')
+        && matches!(label.trim(), "authenticated" | "logged in" | "signed in")
+    {
+        parse_auth_field_value(value)
+    } else if line_has_standalone_negative_phrase(body) {
+        Some(false)
+    } else if is_auth_header {
+        if let Some(parsed) = parse_auth_field_value(body) {
+            Some(parsed)
+        } else {
+            classify_affirmative_phrase_line(body)
+        }
+    } else {
+        classify_affirmative_phrase_line(body)
+    };
+    match verdict {
+        Some(true) if is_error => None,
+        other => other,
     }
-    let body = strip_status_prefix(&normalized);
-    ["logged in", "signed in", "authenticated"]
-        .iter()
-        .any(|phrase| {
-            body == *phrase
-                || body.starts_with(&format!("{phrase} as "))
-                || body.starts_with(&format!("{phrase} ("))
-                || body.starts_with(&format!("{phrase}."))
-                || body.starts_with(&format!("{phrase}:"))
-        })
+}
+
+fn classify_affirmative_phrase_line(body: &str) -> Option<bool> {
+    for phrase in ["logged in", "signed in", "authenticated"] {
+        if body == phrase || body == format!("{phrase}.") || body == format!("{phrase}!") {
+            return Some(true);
+        }
+        if let Some(identity) = body.strip_prefix(&format!("{phrase} as ")) {
+            if value_is_explicit_negative(identity) {
+                return Some(false);
+            }
+            return is_affirmative_identity(identity).then_some(true);
+        }
+        if let Some(rest) = body.strip_prefix(&format!("{phrase} ("))
+            && let Some(inner) = rest.strip_suffix(')')
+        {
+            let inner = inner.trim();
+            if value_is_explicit_negative(inner) {
+                return Some(false);
+            }
+            if !inner.is_empty() && !inner.contains('?') && !is_uncertain_token(inner) {
+                return Some(true);
+            }
+            return None;
+        }
+    }
+    None
 }
 
 fn parse_status_json(exit: Option<i32>, stdout: &str) -> Option<bool> {
@@ -340,7 +561,12 @@ fn parse_status_json(exit: Option<i32>, stdout: &str) -> Option<bool> {
         let lower = status.trim().to_ascii_lowercase();
         if matches!(
             lower.as_str(),
-            "unauthenticated" | "not_authenticated" | "logged_out" | "signed_out" | "not_logged_in"
+            "unauthenticated"
+                | "not_authenticated"
+                | "logged_out"
+                | "signed_out"
+                | "not_logged_in"
+                | "expired"
         ) {
             return Some(false);
         }
@@ -363,12 +589,16 @@ fn parse_status_output(exit: Option<i32>, stdout: &str, stderr: &str) -> Option<
     if plain_out
         .lines()
         .chain(plain_err.lines())
-        .any(line_is_explicit_negative)
+        .any(|line| classify_status_line(line) == Some(false))
     {
         return Some(false);
     }
     // Pass 2: explicit anchored positive status on stdout ONLY when exit code is 0.
-    if exit == Some(0) && plain_out.lines().any(line_is_explicit_positive) {
+    if exit == Some(0)
+        && plain_out
+            .lines()
+            .any(|line| classify_status_line(line) == Some(true))
+    {
         return Some(true);
     }
     None
@@ -476,5 +706,124 @@ mod tests {
             None
         );
         assert_eq!(parse_status_output(Some(0), "", ""), None);
+    }
+
+    #[test]
+    fn cursor_status_field_parser_rejects_negative_and_ambiguous_values_after_affirmative_labels() {
+        // Explicit negative table: label x negative-value x punctuation/prefix variants (L2-C6 guard)
+        let labels = [
+            "Authenticated",
+            "Logged in",
+            "Signed in",
+            "Status: authenticated",
+            "Status: logged in",
+            "Status: signed in",
+            "Auth: authenticated",
+            "✓ Authenticated",
+        ];
+        let negative_values = [
+            "false",
+            "False.",
+            "FALSE!",
+            "false (token expired)",
+            "false, expired",
+            "no",
+            "No",
+            "no.",
+            "none",
+            "0",
+            "expired",
+            "token expired",
+            "unauthenticated",
+            "signed out",
+            "logged out",
+            "not logged in",
+            "not signed in",
+            "not authenticated",
+            "'false'",
+            "\"no\"",
+        ];
+        for label in labels {
+            for val in negative_values {
+                let line = format!("{label}: {val}\n");
+                assert_eq!(
+                    parse_status_output(Some(0), &line, ""),
+                    Some(false),
+                    "expected SignedOut for {line:?}"
+                );
+            }
+        }
+
+        // Parenthetical negative after affirmative phrase must never be SignedIn
+        for case in [
+            "Authenticated (false)\n",
+            "Authenticated (token expired)\n",
+            "Logged in (no)\n",
+            "Authenticated: true (token expired)\n",
+            "Error: Authenticated: true\n",
+        ] {
+            assert_ne!(
+                parse_status_output(Some(0), case, ""),
+                Some(true),
+                "must never treat {case:?} as SignedIn"
+            );
+        }
+
+        // Ambiguous values after colon must yield Unknown (None), never SignedIn
+        for ambiguous in [
+            "Authenticated: \n",
+            "Authenticated: unknown\n",
+            "Logged in: pending\n",
+            "Signed in: checking...\n",
+            "Status: logged in: maybe\n",
+            "Authenticated: true?\n",
+            "Logged in: yes?\n",
+            "Logged in: see docs\n",
+            "Logged in as unknown\n",
+            "Logged in as none\n",
+            "Authenticated (unknown)\n",
+        ] {
+            let parsed = parse_status_output(Some(0), ambiguous, "");
+            assert_ne!(
+                parsed,
+                Some(true),
+                "ambiguous status must never return SignedIn: {ambiguous:?}"
+            );
+            if ambiguous != "Logged in as none\n" {
+                assert_eq!(
+                    parsed, None,
+                    "expected Unknown (None) for ambiguous status: {ambiguous:?}"
+                );
+            }
+        }
+
+        // Positive controls: explicit affirmative values & identities on exit 0
+        for positive in [
+            "Authenticated: true\n",
+            "Authenticated: True.\n",
+            "Authenticated: yes\n",
+            "Logged in: true\n",
+            "Signed in: yes\n",
+            "Status: Authenticated: true\n",
+            "Authenticated: yes (user@example.com)\n",
+            "Logged in: user@example.com\n",
+            "Logged in: no-reply@example.com\n",
+            "Logged in: as user@example.com\n",
+            "Logged in as user@example.com\n",
+            "✓ Authenticated as synthetic@example.test\n",
+            "Authenticated (user@example.com)\n",
+            "Status: Authenticated\n",
+        ] {
+            assert_eq!(
+                parse_status_output(Some(0), positive, ""),
+                Some(true),
+                "expected SignedIn for positive control {positive:?}"
+            );
+            assert_eq!(
+                parse_status_output(Some(1), positive, ""),
+                None,
+                "non-zero exit must never return SignedIn for {positive:?}"
+            );
+        }
     }
 }

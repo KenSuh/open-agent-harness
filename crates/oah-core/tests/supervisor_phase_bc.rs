@@ -1447,4 +1447,24 @@ fn supervisor_grok_and_cursor_reuse_verified_core_discovery() {
         .unwrap();
     assert!(!sup_cursor.installed);
     assert!(sup_cursor.executable.is_none());
+
+    // Cursor IDE launcher (`~/.local/bin/cursor`) without `cursor-agent` must NEVER become
+    // a managed-spawn executable (L2-C10)
+    let ide_dir = tempfile::tempdir().unwrap();
+    let ide_home = ide_dir.path().join("home");
+    let ide_bin_dir = ide_home.join(".local").join("bin");
+    fs::create_dir_all(&ide_bin_dir).unwrap();
+    let ide_cursor = ide_bin_dir.join("cursor");
+    fs::write(&ide_cursor, "#!/bin/sh\necho 'Cursor 1.7.44'\n").unwrap();
+    let ide_cursor_str = ide_cursor.to_string_lossy().into_owned();
+    let ide_probe = FakeProbe::new(Os::Linux)
+        .env("HOME", &ide_home.to_string_lossy())
+        .located("cursor", &ide_bin_dir, &ide_cursor_str)
+        .run(&format!("{ide_cursor_str} --version"), Some(0), "Cursor 1.7.44\n", "");
+    let sup_cursor_ide = BuiltinEngineAdapter::new(EngineId::Cursor)
+        .probe_with(Probe::env(&ide_probe), &ide_probe)
+        .unwrap();
+    assert!(sup_cursor_ide.installed);
+    assert!(sup_cursor_ide.executable.is_none());
+    assert!(!sup_cursor_ide.can_managed_spawn());
 }

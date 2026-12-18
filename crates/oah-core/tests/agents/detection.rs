@@ -263,6 +263,41 @@ fn cursor_is_installed_by_bundle_or_verified_cli_and_never_consults_bare_agent()
         );
     let check = probed(AgentId::Cursor, &cli_ambiguous, None);
     assert_eq!(check.status(), Status::SignInUnknown);
+
+    // Negative values after affirmative labels must yield NotSignedIn, never SignedIn (L2-C6)
+    for negative_status in [
+        "Authenticated: false (token expired)\n",
+        "Authenticated: no\n",
+        "Status: logged in: false\n",
+    ] {
+        let probe = FakeProbe::new(Os::Macos)
+            .program("cursor-agent", "/bin/cursor-agent")
+            .run("/bin/cursor-agent --help", Some(0), "Cursor Agent CLI", "")
+            .run("/bin/cursor-agent --version", Some(0), "1.2.3", "")
+            .run("/bin/cursor-agent status", Some(0), negative_status, "");
+        assert_eq!(
+            probed(AgentId::Cursor, &probe, None).status(),
+            Status::NotSignedIn,
+            "negative field value {negative_status:?} must map to NotSignedIn (L2-C6)"
+        );
+    }
+
+    // Positive controls after affirmative labels must yield Ok (L2-C6)
+    for positive_status in [
+        "Authenticated: true\n",
+        "Logged in as user@example.com\n",
+    ] {
+        let probe = FakeProbe::new(Os::Macos)
+            .program("cursor-agent", "/bin/cursor-agent")
+            .run("/bin/cursor-agent --help", Some(0), "Cursor Agent CLI", "")
+            .run("/bin/cursor-agent --version", Some(0), "1.2.3", "")
+            .run("/bin/cursor-agent status", Some(0), positive_status, "");
+        assert_eq!(
+            probed(AgentId::Cursor, &probe, None).status(),
+            Status::Ok,
+            "affirmative status {positive_status:?} must map to Ok (L2-C6)"
+        );
+    }
 }
 
 #[test]
