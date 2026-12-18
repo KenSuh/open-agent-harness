@@ -779,6 +779,17 @@ async fn supervisor_mcp_conformance_all_six_tools_async_notifications_oversize_a
     assert!(!wt_data["events"].as_array().unwrap().is_empty());
 
     // 9. tools/call: oah_evidence_check (strict with no GATES.md -> OAH_SUP_EVIDENCE_INCOMPLETE)
+    #[cfg(windows)]
+    {
+        let _ = Command::new("git")
+            .current_dir(&repo)
+            .args(["rm", "-rf", "--quiet", ".oah"])
+            .status();
+        let _ = Command::new("git")
+            .current_dir(&repo)
+            .args(["commit", "-m", "remove test grok config", "--quiet"])
+            .status();
+    }
     send_rpc(
         &mut client_write,
         &json!({
