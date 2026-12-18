@@ -98,11 +98,9 @@ fn probe_family(
     probe: &dyn Probe,
     command: Option<&[String]>,
 ) -> AgentRuntimeState {
-    let Some(agent_id) = family.to_agent_id() else {
-        // Grok: built-in 8th family. Probe executable on PATH (or configured command);
-        // without a verified sign-in status protocol it reports Unknown (fail-closed).
-        return probe_grok(probe, command);
-    };
+    let agent_id = family
+        .to_agent_id()
+        .expect("every AgentFamily maps to a first-class AgentId");
 
     let detection = detect(agent_id, probe, command);
     match detection.status {
@@ -192,7 +190,7 @@ fn probe_family(
             let check = check_sign_in(agent_id, probe, command, &detection);
             map_sign_in_check(family, detection.version, check)
         }
-        AgentId::Gemini | AgentId::Cursor => {
+        AgentId::Gemini | AgentId::Cursor | AgentId::Grok => {
             let check = check_sign_in(agent_id, probe, command, &detection);
             map_sign_in_check(family, detection.version, check)
         }
@@ -370,47 +368,6 @@ fn probe_codex_strict(
     })
 }
 
-fn probe_grok(probe: &dyn Probe, command: Option<&[String]>) -> AgentRuntimeState {
-    let resolution = match command.and_then(|parts| parts.first()) {
-        Some(custom) => {
-            let configured = Configured {
-                inner: probe,
-                name: "grok",
-                command: command.expect("checked Some"),
-            };
-            configured.resolve(custom)
-        }
-        None => probe.resolve("grok"),
-    };
-    match resolution {
-        Resolution::Missing => AgentRuntimeState {
-            agent: AgentFamily::Grok,
-            installed: false,
-            sign_in: AgentSignInState::NotInstalled,
-            version: None,
-            detail: Some("grok executable not found".into()),
-            verified_providers: BTreeSet::new(),
-        },
-        Resolution::UnsupportedShim { reason, .. } => AgentRuntimeState {
-            agent: AgentFamily::Grok,
-            installed: false,
-            sign_in: AgentSignInState::ProbeFailed,
-            version: None,
-            detail: Some(reason),
-            verified_providers: BTreeSet::new(),
-        },
-        Resolution::Found(_) => AgentRuntimeState {
-            agent: AgentFamily::Grok,
-            installed: true,
-            // No verified non-interactive Grok CLI sign-in status protocol yet -> fail closed.
-            sign_in: AgentSignInState::Unknown,
-            version: None,
-            detail: Some("grok sign-in status is unverified (fail-closed)".into()),
-            verified_providers: BTreeSet::new(),
-        },
-    }
-}
-
 fn with_configured_probe<R>(
     id: AgentId,
     probe: &dyn Probe,
@@ -487,7 +444,7 @@ mod tests {
     impl FakeProbe {
         fn new() -> Self {
             Self {
-                env: Env::new(Path::new("/")).unwrap(),
+                env: Env::new(Path::new("/")).unwrap().with("HOME", "/fake-home"),
                 binaries: BTreeMap::new(),
                 outputs: BTreeMap::new(),
                 rpc_outputs: BTreeMap::new(),
@@ -642,12 +599,15 @@ mod tests {
             r#"[{"id":"openai","connections":[{"type":"credential"}]}]"#,
         );
 
-        // 7. Gemini: installed, sign-in unknown -> must fail closed!
+        // 7. Gemini: installed with unverifiable local credentials -> must fail closed!
         probe.add_bin("gemini");
         probe.add_output("gemini", &["--version"], 0, "0.5.0\n");
+        probe.add_path("/fake-home/.gemini/oauth_creds.json");
 
-        // 8. Grok: installed, sign-in unknown -> must fail closed!
+        // 8. Grok: installed with ambiguous `grok models` output -> must fail closed!
         probe.add_bin("grok");
+        probe.add_output("grok", &["--version"], 0, "grok 1.0.112\n");
+        probe.add_output("grok", &["models"], 0, "Default model: grok-4.5\n");
 
         let report = discover_agents(&probe, &BTreeMap::new(), None);
         assert_eq!(report.states.len(), 8);
@@ -948,5 +908,69 @@ mod tests {
                 .iter()
                 .any(|r| r.model_id == "unqualified-model" && r.reason == "opencode_provider_unqualified")
         );
+    }
+
+    #[test]
+    fn grok_cursor_and_gemini_reuse_verified_core_probes() {
+        // Grok signed in via `grok models` Available models section
+        let mut grok_in = FakeProbe::new();
+        grok_in.add_bin("grok");
+        grok_in.add_output("grok", &["--version"], 0, "grok 1.0.112 (87734434fd21) [stable]\n");
+        grok_in.add_output(
+            "grok",
+            &["models"],
+            0,
+            "Default model: grok-4.5\nAvailable models:\n  * grok-4.5 (default)\n",
+        );
+        let report = discover_agents(&grok_in, &BTreeMap::new(), Some(AgentFamily::Grok));
+        let state = report.state_for(AgentFamily::Grok).unwrap();
+        assert!(state.installed);
+        assert_eq!(state.sign_in, AgentSignInState::SignedIn);
+        assert!(report.signed_in_agents().contains(&AgentFamily::Grok));
+
+        // Grok signed out
+        let mut grok_out = FakeProbe::new();
+        grok_out.add_bin("grok");
+        grok_out.add_output("grok", &["--version"], 0, "grok 1.0.112\n");
+        grok_out.add_output("grok", &["models"], 0, "You are not authenticated.\n");
+        let report = discover_agents(&grok_out, &BTreeMap::new(), Some(AgentFamily::Grok));
+        assert_eq!(
+            report.state_for(AgentFamily::Grok).unwrap().sign_in,
+            AgentSignInState::SignedOut
+        );
+        assert!(!report.signed_in_agents().contains(&AgentFamily::Grok));
+
+        // Foreign `grok` binary is rejected fail-closed
+        let mut grok_foreign = FakeProbe::new();
+        grok_foreign.add_bin("grok");
+        grok_foreign.add_output("grok", &["--version"], 0, "grok log parser\n");
+        let report = discover_agents(&grok_foreign, &BTreeMap::new(), Some(AgentFamily::Grok));
+        let state = report.state_for(AgentFamily::Grok).unwrap();
+        assert!(!state.installed);
+        assert_eq!(state.sign_in, AgentSignInState::ProbeFailed);
+
+        // Gemini with clean home (no files, no env) reports SignedOut
+        let mut gemini_out = FakeProbe::new();
+        gemini_out.add_bin("gemini");
+        gemini_out.add_output("gemini", &["--version"], 0, "0.72.1\n");
+        let report = discover_agents(&gemini_out, &BTreeMap::new(), Some(AgentFamily::Gemini));
+        assert_eq!(
+            report.state_for(AgentFamily::Gemini).unwrap().sign_in,
+            AgentSignInState::SignedOut
+        );
+        assert!(!report.signed_in_agents().contains(&AgentFamily::Gemini));
+
+        // Cursor verified `cursor-agent status` signed in
+        let mut cursor_in = FakeProbe::new();
+        cursor_in.add_bin("cursor-agent");
+        cursor_in.add_output("cursor-agent", &["--help"], 0, "Cursor Agent CLI\n");
+        cursor_in.add_output("cursor-agent", &["--version"], 0, "2026.02.27-e7d2ef6\n");
+        cursor_in.add_output("cursor-agent", &["status"], 0, "Logged in as synthetic@example.test\n");
+        let report = discover_agents(&cursor_in, &BTreeMap::new(), Some(AgentFamily::Cursor));
+        assert_eq!(
+            report.state_for(AgentFamily::Cursor).unwrap().sign_in,
+            AgentSignInState::SignedIn
+        );
+        assert!(report.signed_in_agents().contains(&AgentFamily::Cursor));
     }
 }

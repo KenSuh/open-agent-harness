@@ -71,6 +71,7 @@ impl AgentFamily {
             crate::config::AgentId::Copilot => Self::Copilot,
             crate::config::AgentId::Opencode => Self::OpenCode,
             crate::config::AgentId::Gemini => Self::Gemini,
+            crate::config::AgentId::Grok => Self::Grok,
         }
     }
 
@@ -83,7 +84,7 @@ impl AgentFamily {
             Self::Copilot => Some(crate::config::AgentId::Copilot),
             Self::OpenCode => Some(crate::config::AgentId::Opencode),
             Self::Gemini => Some(crate::config::AgentId::Gemini),
-            Self::Grok => None,
+            Self::Grok => Some(crate::config::AgentId::Grok),
         }
     }
 }
