@@ -58,6 +58,31 @@ impl Probe for Stub {
         Err(RunError::Launch(String::from("the stub runs nothing")))
     }
 
+    fn run_with_input(
+        &self,
+        program: &Resolved,
+        args: &[&str],
+        input: &[u8],
+        _deadline: Duration,
+    ) -> Result<RunOutput, RunError> {
+        let mut parts: Vec<String> = program
+            .argv
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        parts.extend(args.iter().map(|a| a.to_string()));
+        self.asked.lock().unwrap().push(format!(
+            "input:{}|{}",
+            parts.join(" "),
+            String::from_utf8_lossy(input)
+        ));
+        Ok(RunOutput {
+            exit: Some(0),
+            stdout: String::from("forwarded"),
+            stderr: String::new(),
+        })
+    }
+
     fn exists(&self, _: &Path) -> bool {
         false
     }
@@ -174,6 +199,36 @@ fn a_configured_name_missing_from_path_is_missing() {
     assert_eq!(probe.resolve("gemini"), Resolution::Missing);
 }
 
+#[test]
+fn configured_forwards_run_with_input_preserving_resolved_argv_and_stdin() {
+    let stub = Stub::new(vec![("node", program("/bin/node", &[]))]);
+    let command = strings(&["node", "/opt/copilot/cli.js"]);
+    let probe = Configured {
+        inner: &stub,
+        name: "copilot",
+        command: &command,
+    };
+    let Resolution::Found(resolved) = probe.resolve("copilot") else {
+        panic!("expected resolved configured wrapper");
+    };
+    let out = probe
+        .run_with_input(
+            &resolved,
+            &["--headless", "--stdio"],
+            b"Content-Length: 2\r\n\r\n{}",
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    assert_eq!(out.stdout, "forwarded");
+    assert_eq!(
+        stub.asked(),
+        [
+            "node",
+            "input:/bin/node /opt/copilot/cli.js --headless --stdio|Content-Length: 2\r\n\r\n{}"
+        ]
+    );
+}
+
 #[cfg(unix)]
 mod system {
     use super::*;
@@ -283,5 +338,52 @@ mod system {
         };
         let refused = Err(RunError::Launch(String::from("there is no program to run")));
         assert_eq!(probe.run(&empty, &[], Duration::from_secs(1)), refused);
+    }
+
+    #[test]
+    fn has_app_bundle_rejects_symlinks_and_empty_or_unrelated_bundles() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = env();
+        let probe = SystemProbe::new(&env);
+
+        // Empty file is never a valid app bundle.
+        let empty = dir.path().join("cursor-agent");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(!probe.has_app_bundle(&empty));
+
+        // Symlink to another directory is never accepted as an app bundle.
+        let target = dir.path().join("Unrelated.app");
+        std::fs::create_dir_all(target.join("Contents/MacOS")).unwrap();
+        std::fs::write(
+            target.join("Contents/Info.plist"),
+            "<plist><dict><key>CFBundleName</key><string>Cursor</string></dict></plist>",
+        )
+        .unwrap();
+        std::fs::write(target.join("Contents/MacOS/Cursor"), b"bin").unwrap();
+        let link = dir.path().join("Cursor.app");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(!probe.has_app_bundle(&link));
+
+        #[cfg(target_os = "macos")]
+        {
+            // Real directory without Info.plist / binary is rejected.
+            let bare = dir.path().join("Bare.app");
+            std::fs::create_dir_all(&bare).unwrap();
+            assert!(!probe.has_app_bundle(&bare));
+
+            // Real directory with non-Cursor Info.plist is rejected.
+            let foreign = dir.path().join("Foreign.app");
+            std::fs::create_dir_all(foreign.join("Contents/MacOS")).unwrap();
+            std::fs::write(
+                foreign.join("Contents/Info.plist"),
+                "<plist><dict><key>CFBundleName</key><string>OtherApp</string></dict></plist>",
+            )
+            .unwrap();
+            std::fs::write(foreign.join("Contents/MacOS/Cursor"), b"bin").unwrap();
+            assert!(!probe.has_app_bundle(&foreign));
+
+            // Real directory with Cursor Info.plist and non-empty binary is accepted.
+            assert!(probe.has_app_bundle(&target));
+        }
     }
 }

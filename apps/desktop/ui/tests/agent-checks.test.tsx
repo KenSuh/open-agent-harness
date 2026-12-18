@@ -15,7 +15,7 @@ afterEach(async () => {
 const KEYS: Array<keyof Capabilities> = [
   "detect", "sign_in", "skills_link", "native_switch", "model_read", "model_write", "hook_prompt", "pack_update",
 ];
-const IDS: AgentId[] = ["claude", "codex", "gemini", "copilot", "opencode", "antigravity", "cursor"];
+const IDS: AgentId[] = ["claude", "codex", "gemini", "copilot", "opencode", "antigravity", "cursor", "grok"];
 
 const cardOf = (id: string) => document.querySelector(`article.agent-card[data-agent="${id}"]`);
 const row = (id: string, key: keyof Capabilities) => cardOf(id)?.querySelector(`[data-capability="${key}"]`);
@@ -50,7 +50,7 @@ function answerChecks(t: FakeTransport, id: AgentId, base: AgentStatusDto[] = sy
 }
 
 describe("on-demand capability checks", () => {
-  it("lets all seven agents reach the check of every row, and a check names only that agent", async () => {
+  it("lets all eight agents reach the check of every row, and a check names only that agent", async () => {
     const t = await loaded();
     for (const id of IDS) {
       await openCard(id);
@@ -67,7 +67,7 @@ describe("on-demand capability checks", () => {
     // Opening and checking never asked about another agent, and never installed, updated or saved anything.
     expect(t.probeRequests.slice(1).every((req) => req.agents?.length === 1)).toBe(true);
     expect(t.maintenanceRequests.every((req) => req.action === "check-update")).toBe(true);
-    expect(new Set(t.maintenanceRequests.map((req) => req.agent))).toEqual(new Set(["claude", "codex", "gemini", "opencode", "antigravity"]));
+    expect(new Set(t.maintenanceRequests.map((req) => req.agent))).toEqual(new Set(["claude", "codex", "gemini", "opencode", "antigravity", "grok"]));
   });
 
   it("shows one automatic result per disposition beside its row and leaves OAH support and the count alone", async () => {
@@ -133,7 +133,7 @@ describe("on-demand capability checks", () => {
     expect(rowResult("gemini", "detect")?.getAttribute("data-result")).toBe("verified");
     expect(rowResult("gemini", "sign_in")?.textContent)
       .toBe("Cannot be checked here. A sign-in method is set in the agent's settings. That alone is not a live sign-in.");
-    expect(statusWords(cardOf("gemini"))).toBe("Sign-in unknown");
+    expect(statusWords(cardOf("gemini"))).toBe("Unverifiable");
     expect(fact("gemini", "sign-in")).toBe(rowResult("gemini", "sign_in")?.textContent);
 
     await openCard("opencode");

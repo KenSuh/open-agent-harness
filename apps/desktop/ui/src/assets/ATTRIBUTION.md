@@ -37,6 +37,7 @@ trademarks of their owners and are used only to name the product; OAH claims no 
 | `antigravity.png` | Antigravity | The installed Google Antigravity app icon, `com.google.antigravity` | Trademark of Google; nominative use only |
 | `copilot.svg` | Copilot CLI | GitHub Primer Octicons `copilot-24.svg` at `3f36397e` | Octicons code is MIT licensed; the Copilot name and mark remain GitHub trademarks |
 | `cursor.png` | Cursor | The app icon offered on `cursor.com/brand` (`icon-192x192-light.png`) | Offered on the owner's brand page; trademark of Anysphere |
+| `grok.svg` | Grok | Minimal geometric slash-ring mark drawn as SVG for OAH | Grok name is a trademark of xAI; nominative use only |
 
 The distribution terms above were read from the recorded sources offline; the brand guideline pages themselves
 were not re-fetched for this build.

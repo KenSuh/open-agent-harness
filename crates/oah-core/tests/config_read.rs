@@ -115,7 +115,7 @@ fn a_missing_file_reads_as_the_defaults_and_nothing_is_created() {
     assert_eq!(effective.agent_for("build"), Some(AgentId::Claude));
     assert_eq!(effective.agent_for("review"), Some(AgentId::Codex));
     assert_eq!(effective.agent_for("fix"), Some(AgentId::Codex));
-    assert_eq!(effective.agents.len(), 7);
+    assert_eq!(effective.agents.len(), 8);
     for agent in AgentId::ALL {
         assert_eq!(effective.agent(agent).tiers[3].effort, "high");
     }
@@ -315,7 +315,7 @@ fn cursor_cannot_own_a_section_and_unknown_agents_are_invalid() {
     assert!(
         error
             .message()
-            .ends_with("stages.plan = \"someone\"; use one of: claude, codex, gemini, copilot, opencode, antigravity"),
+            .ends_with("stages.plan = \"someone\"; use one of: claude, codex, gemini, copilot, opencode, antigravity, grok"),
         "{error}"
     );
 }

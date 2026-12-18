@@ -19,8 +19,13 @@ pub struct FakeProbe {
     found: Vec<(String, Resolution)>,
     located: Vec<(String, PathBuf, Resolution)>,
     runs: Vec<(String, Result<RunOutput, RunError>)>,
+    input_runs: Vec<(String, Result<RunOutput, RunError>)>,
     bundles: Vec<PathBuf>,
+    files: Vec<(PathBuf, String)>,
     asked: Mutex<Vec<String>>,
+    inputs: Mutex<Vec<(String, Vec<u8>)>>,
+    reads: Mutex<Vec<PathBuf>>,
+    forbidden_reads: Vec<PathBuf>,
 }
 
 impl FakeProbe {
@@ -36,8 +41,13 @@ impl FakeProbe {
             found: Vec::new(),
             located: Vec::new(),
             runs: Vec::new(),
+            input_runs: Vec::new(),
             bundles: Vec::new(),
+            files: Vec::new(),
             asked: Mutex::new(Vec::new()),
+            inputs: Mutex::new(Vec::new()),
+            reads: Mutex::new(Vec::new()),
+            forbidden_reads: Vec::new(),
         }
     }
 
@@ -84,8 +94,37 @@ impl FakeProbe {
         self
     }
 
+    pub fn run_with_input(
+        mut self,
+        line: &str,
+        exit: Option<i32>,
+        stdout: &str,
+        stderr: &str,
+    ) -> FakeProbe {
+        let output = RunOutput {
+            exit,
+            stdout: stdout.to_string(),
+            stderr: stderr.to_string(),
+        };
+        self.input_runs.push((line.to_string(), Ok(output)));
+        self
+    }
+
     pub fn bundle(mut self, path: &str) -> FakeProbe {
         self.bundles.push(PathBuf::from(path));
+        self
+    }
+
+    pub fn file(mut self, path: impl Into<PathBuf>, contents: &str) -> FakeProbe {
+        self.files.push((path.into(), contents.to_string()));
+        self
+    }
+
+    /// Marks `path` as a credential file that exists on disk but MUST NEVER be opened by `read_file`.
+    pub fn forbid_read(mut self, path: impl Into<PathBuf>, contents: &str) -> FakeProbe {
+        let path = path.into();
+        self.forbidden_reads.push(path.clone());
+        self.files.push((path, contents.to_string()));
         self
     }
 
@@ -99,6 +138,16 @@ impl FakeProbe {
             .into_iter()
             .filter_map(|entry| entry.strip_prefix("run ").map(str::to_string))
             .collect()
+    }
+
+    /// Every `(command_line, stdin_bytes)` delivered through `run_with_input`.
+    pub fn ran_with_input(&self) -> Vec<(String, Vec<u8>)> {
+        self.inputs.lock().unwrap().clone()
+    }
+
+    /// Every file path opened through `read_file`.
+    pub fn files_read(&self) -> Vec<PathBuf> {
+        self.reads.lock().unwrap().clone()
     }
 
     fn note(&self, entry: String) {
@@ -160,8 +209,49 @@ impl Probe for FakeProbe {
         )
     }
 
+    fn run_with_input(
+        &self,
+        program: &Resolved,
+        args: &[&str],
+        input: &[u8],
+        _deadline: Duration,
+    ) -> Result<RunOutput, RunError> {
+        let mut parts: Vec<String> = program
+            .argv
+            .iter()
+            .map(|part| part.to_string_lossy().into_owned())
+            .collect();
+        parts.extend(args.iter().map(|arg| arg.to_string()));
+        let line = parts.join(" ");
+        self.inputs.lock().unwrap().push((line.clone(), input.to_vec()));
+        let answer = self.input_runs.iter().find(|(known, _)| *known == line);
+        answer.map_or(
+            Err(RunError::Launch(String::from("not scripted"))),
+            |(_, result)| result.clone(),
+        )
+    }
+
     fn exists(&self, path: &Path) -> bool {
         self.note(format!("exists {}", path.display()));
         self.bundles.iter().any(|bundle| bundle == path)
+            || self.files.iter().any(|(known, _)| known == path)
+    }
+
+    fn has_app_bundle(&self, path: &Path) -> bool {
+        self.note(format!("exists {}", path.display()));
+        self.bundles.iter().any(|bundle| bundle == path)
+    }
+
+    fn read_file(&self, path: &Path) -> Option<String> {
+        assert!(
+            !self.forbidden_reads.iter().any(|blocked| blocked == path),
+            "routine probe MUST NOT read credential file: {}",
+            path.display()
+        );
+        self.reads.lock().unwrap().push(path.to_path_buf());
+        self.files
+            .iter()
+            .find(|(known, _)| known == path)
+            .map(|(_, contents)| contents.clone())
     }
 }

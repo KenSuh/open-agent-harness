@@ -68,6 +68,8 @@ pub(super) fn with_provider<T>(
 fn prepare(probe: &dyn Probe, agent: AgentId) -> Result<(Resolved, String), Problem> {
     let resolution = if agent == AgentId::Antigravity {
         antigravity::resolve(probe)
+    } else if agent == AgentId::Grok {
+        crate::agents::grok::resolve(probe)
     } else {
         resolve_agent_command(probe, profile(agent).command.unwrap_or("cursor-agent"))
     };
@@ -126,7 +128,7 @@ fn supported_version(agent: AgentId, version: &str) -> bool {
                 .map(|token| token.strip_suffix('.').unwrap_or(token)),
             [1, 0, 85],
         ),
-        AgentId::Opencode | AgentId::Cursor => return true,
+        AgentId::Opencode | AgentId::Cursor | AgentId::Grok => return true,
     };
     let Some(version) = version else {
         return false;

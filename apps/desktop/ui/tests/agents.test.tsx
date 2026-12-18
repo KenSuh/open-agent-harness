@@ -591,13 +591,14 @@ describe("installation, sign-in and what OAH can do are told apart", () => {
     expect(KEYS.map((key) => syntheticAgents.gemini.capabilities[key])).toEqual(KEYS.map(() => "unknown"));
     const gemini = cardOf("gemini");
     expect(gemini?.querySelector(".agent-install")?.textContent).toBe("Installed");
-    expect(statusWords(gemini)).toBe("Sign-in unknown");
-    expect(statusWords(rosterButton("Gemini CLI"))).toBe("Sign-in unknown");
+    expect(statusWords(gemini)).toBe("Unverifiable");
+    expect(statusWords(rosterButton("Gemini CLI"))).toBe("Unverifiable");
     expect(gemini?.textContent).toContain("Found on this computer.");
     expect(capability(gemini, "detect")).toEqual({ state: "verified", support: "Verified", found: "Found: 0.71.1" });
     expect(gemini?.querySelector('[data-capability="detect"]')?.getAttribute("data-recorded")).toBe("unknown");
-    expect(capability(gemini, "sign_in")).toEqual({ state: "unknown", support: "Not verified", found: "No live result" });
-    expect(gemini?.querySelector('[data-fact="sign-in"]')?.textContent).toBe("No sign-in confirmation for Gemini CLI yet.");
+    expect(capability(gemini, "sign_in")).toEqual({ state: "unknown", support: "Not verified", found: "Unverifiable" });
+    expect(gemini?.querySelector('[data-fact="sign-in"]')?.textContent)
+      .toBe("Unverifiable. Personal consumer accounts or API keys cannot be confirmed as a Google Workspace / Business session.");
     expect(gemini?.querySelector(".capability-details summary")?.textContent).toBe("What OAH can do with Gemini CLI: 1 of 8 verified");
     expect(KEYS.map((key) => capability(gemini, key).support)).toEqual([
       "Verified", "Not verified", "Not verified", "Not verified", "Not verified", "Not verified", "Not verified", "Not verified",
@@ -614,6 +615,59 @@ describe("installation, sign-in and what OAH can do are told apart", () => {
     expect(statusWords(claude)).toBe("Signed in");
     expect(capability(claude, "sign_in")).toEqual({ state: "verified", support: "Verified", found: "Signed in" });
     expect(claude?.querySelector('[data-fact="sign-in"]')?.textContent).toBe("Signed in. A live check on this computer confirmed it.");
+  });
+
+  it("distinguishes Gemini CLI signed-out, unverifiable, and Business / Workspace signed-in states", async () => {
+    const t = await allAgents([
+      { ...syntheticAgents.gemini, status: "ok", sign_in: "signed-in" },
+    ]);
+    let gemini = cardOf("gemini");
+    expect(statusWords(gemini)).toBe("Business / Workspace signed in");
+    expect(statusWords(rosterButton("Gemini CLI"))).toBe("Business / Workspace signed in");
+    expect(capability(gemini, "sign_in").found).toBe("Business / Workspace signed in");
+
+    t.agents = [{ ...syntheticAgents.gemini, status: "not-signed-in", sign_in: "signed-out" }];
+    await emit(() => t.emitAgentsChanged({ agents: ["gemini"] }));
+    gemini = cardOf("gemini");
+    expect(statusWords(gemini)).toBe("Signed out");
+    expect(statusWords(rosterButton("Gemini CLI"))).toBe("Signed out");
+    expect(capability(gemini, "sign_in").found).toBe("Signed out");
+
+    t.agents = [{ ...syntheticAgents.gemini, status: "sign-in-unknown", sign_in: "unknown" }];
+    await emit(() => t.emitAgentsChanged({ agents: ["gemini"] }));
+    gemini = cardOf("gemini");
+    expect(statusWords(gemini)).toBe("Unverifiable");
+    expect(statusWords(rosterButton("Gemini CLI"))).toBe("Unverifiable");
+    expect(capability(gemini, "sign_in").found).toBe("Unverifiable");
+  });
+
+  it("renders Grok as a first-class agent with mark, version, and grok login hint", async () => {
+    await allAgents([syntheticAgents.grok]);
+    const grok = cardOf("grok");
+    expect(grok?.querySelector("h2")?.textContent).toBe("Grok");
+    expect(grok?.querySelector('.agent-mark[data-agent="grok"] img')).not.toBeNull();
+    expect(statusWords(grok)).toBe("Not signed in");
+    expect(grok?.textContent).toContain("grok login");
+  });
+
+  it("never shows diagnostic or secret text in the version field when a probe fails", async () => {
+    const failedGrok: AgentStatusDto = {
+      ...syntheticAgents.grok,
+      installed: false,
+      status: "error",
+      version: null,
+      sign_in: "unknown",
+      problem: {
+        code: "OAH_AGENT_PROBE_FAILED",
+        message: "'grok --version' exited with code 1",
+        hint: "Run the agent's command in a terminal to see what is wrong, then refresh.",
+      },
+    };
+    await allAgents([failedGrok]);
+    const grok = cardOf("grok")!;
+    expect(grok.querySelector("dl.agent-facts dd:nth-of-type(2)")?.textContent).toBe("—");
+    expect(grok.textContent).not.toContain("XAI_API_KEY");
+    expect(grok.textContent).not.toContain("SYNTHETIC_SENTINEL");
   });
 
   it("gives all eight capabilities for every agent and words only a found agent's install row above the registry", async () => {

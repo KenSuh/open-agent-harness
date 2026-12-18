@@ -66,6 +66,7 @@ fn only_measured_detection_and_sign_in_entries_have_versions_and_windows_is_clau
                     Some(("0.170.0", &[Os::Macos, Os::Windows]))
                 }
                 (AgentId::Antigravity, CapabilityName::SignIn) => Some(("1.5.29", &[Os::Macos])),
+                (AgentId::Grok, CapabilityName::Detect) => Some(("1.0.112", &[Os::Macos])),
                 _ => None,
             };
             let capability = name.as_str();

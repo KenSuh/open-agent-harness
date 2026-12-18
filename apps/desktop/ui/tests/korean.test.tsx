@@ -13,9 +13,9 @@ afterEach(async () => {
 
 /** Names that are the same in every language: products, formats, keys. Longest first. */
 const NAMES = [
-  "Open Agent Harness", "Bridge on Gemini", "Google Cloud", "Code Assist", "Gemini CLI", "Copilot CLI", "Claude Code", "Antigravity", "Homebrew",
+  "Open Agent Harness", "Bridge on Gemini", "Google Workspace", "Google Cloud", "Code Assist", "Gemini CLI", "Copilot CLI", "Claude Code", "Antigravity", "Homebrew",
   "TypeSafe", "Node.js", "Graphify", "OpenCode", "Markdown", "Obsidian", "GitHub", "Copilot", "English", "Gemini", "Claude",
-  "Windows", "Chrome", "Google", "Cursor", "Ollama", "gbrain", "Codex", "ASCII", "macOS", "PATH", "Ctrl", "OAH", "Jev", "Git", "Bun",
+  "Windows", "Chrome", "Google", "Cursor", "Ollama", "gbrain", "Codex", "ASCII", "macOS", "Grok", "PATH", "Ctrl", "OAH", "Jev", "Git", "Bun",
   "Cmd", "IAM", "API", "CLI", "IDE", "MCP", "PID", "Python", "DB",
 ];
 
@@ -239,7 +239,7 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     expect(leftInEnglish(content()), "skills").toEqual([]);
     await page("plugins");
     expect(title()).toBe("플러그인 관리");
-    for (const agent of ["claude", "codex", "gemini", "copilot", "opencode", "antigravity", "cursor"]) {
+    for (const agent of ["claude", "codex", "gemini", "copilot", "opencode", "antigravity", "cursor", "grok"]) {
       await press('.plugins [data-agent="' + agent + '"]');
       expect(leftInEnglish(content()), agent).toEqual([]);
     }
@@ -668,12 +668,37 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     await press('.roster-item[data-agent="claude"]');
     expect(leftInEnglish(content()), "claude").toEqual([]);
     await press("[data-all-agents]");
-    expect(document.querySelectorAll("article.agent-card").length).toBe(7);
+    expect(document.querySelectorAll("article.agent-card").length).toBe(8);
     expect(leftInEnglish(content()), "all agents").toEqual([]);
-    for (const agent of ["gemini", "opencode", "antigravity", "codex"]) {
+    for (const agent of ["gemini", "opencode", "antigravity", "codex", "grok"]) {
       await press('.roster-item[data-agent="' + agent + '"]');
       expect(leftInEnglish(content()), agent).toEqual([]);
     }
+    // Grok card shows its untranslated product name and `grok login` command with Korean labels.
+    expect(one('article.agent-card[data-agent="grok"] h2').textContent).toBe("Grok");
+    expect(one('article.agent-card[data-agent="grok"] code').textContent).toBe("grok login");
+    expect(leftInEnglish(content()), "grok detail").toEqual([]);
+
+    // Gemini CLI 3-way sign-in states render distinct Korean labels with no leaked English sentences.
+    await press('.roster-item[data-agent="gemini"]');
+    expect(one('article.agent-card[data-agent="gemini"] .status-words').textContent).toBe("확인 불가");
+    expect(leftInEnglish(content()), "gemini unverifiable").toEqual([]);
+
+    t.agents = t.agents.map((agent) => agent.id === "gemini"
+      ? { ...agent, status: "not-signed-in", sign_in: "signed-out" }
+      : agent);
+    await emit(() => t.emitAgentsChanged({ agents: ["gemini"] }));
+    await flush();
+    expect(one('article.agent-card[data-agent="gemini"] .status-words').textContent).toBe("로그아웃됨");
+    expect(leftInEnglish(content()), "gemini signed out").toEqual([]);
+
+    t.agents = t.agents.map((agent) => agent.id === "gemini"
+      ? { ...agent, status: "ok", sign_in: "signed-in" }
+      : agent);
+    await emit(() => t.emitAgentsChanged({ agents: ["gemini"] }));
+    await flush();
+    expect(one('article.agent-card[data-agent="gemini"] .status-words').textContent).toBe("Google Workspace / 비즈니스 로그인됨");
+    expect(leftInEnglish(content()), "gemini workspace signed in").toEqual([]);
     await press('.roster-item[data-agent="opencode"]');
     expect(one('.roster-item[data-agent="opencode"] .status-words').textContent).toBe("제공자 연결 확인 필요");
     expect(one('.agent-check button').textContent).toBe("제공자 연결 확인");

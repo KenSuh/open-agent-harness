@@ -158,7 +158,8 @@ fn doctor_json_prints_every_agent_and_fails_while_a_stage_agent_is_signed_out() 
             "copilot",
             "opencode",
             "antigravity",
-            "cursor"
+            "cursor",
+            "grok"
         ]
     );
     assert_eq!(
@@ -185,7 +186,7 @@ fn doctor_exits_zero_once_every_stage_agent_is_usable() {
     assert_eq!(out.status.code(), Some(0));
     let stdout = String::from_utf8(out.stdout).unwrap();
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), 7, "{stdout}");
+    assert_eq!(lines.len(), 8, "{stdout}");
     assert!(
         lines[0].starts_with("Claude Code: ok (2.1.318 (Claude Code), "),
         "{stdout}"
@@ -425,11 +426,109 @@ fn doctor_ignores_project_commands_by_default_and_opts_in_with_flag() {
     assert!(text_out.stderr.is_empty());
     let text_stdout = String::from_utf8(text_out.stdout).unwrap();
     let lines: Vec<&str> = text_stdout.lines().collect();
-    assert_eq!(lines.len(), 7, "{text_stdout}");
+    assert_eq!(lines.len(), 8, "{text_stdout}");
     assert!(
         lines[0].starts_with("Claude Code: ok (2.2.0-project (Claude Code), ")
             && lines[0].contains("claude-project"),
         "{text_stdout}"
     );
     assert!(!text_stdout.contains(SENTINEL), "{text_stdout}");
+}
+
+#[test]
+fn doctor_agents_drops_error_version_sentinels_checks_gemini_3way_and_forwards_copilot_rpc() {
+    let machine = Machine::new(0);
+    machine.script("git", "echo 'fatal: not a git repository' >&2\nexit 128\n");
+    let secret_sentinel = format!("{}={}", "XAI_API_KEY", "test-sentinel-value");
+
+    // L2-C1: failing `grok --version` writing secret diagnostic to stderr must never leak into Doctor output
+    machine.script("grok", &format!("echo '{secret_sentinel}' >&2\nexit 1\n"));
+
+    // L2-C3: gemini CLI present on PATH
+    machine.script("gemini", "echo '0.72.1'\n");
+
+    // L2-C8: configured copilot wrapper reads stdin JSON-RPC auth.getStatus and returns isAuthenticated=false
+    // even when `gh auth status` succeeds and GH_TOKEN is set.
+    machine.script("gh", "exit 0\n");
+    machine.script(
+        "copilot-wrapper",
+        concat!(
+            "if [ \"$1\" = version ]; then echo 'GitHub Copilot CLI 1.0.117'; exit 0; fi\n",
+            "input=$(/bin/cat)\n",
+            "case \"$input\" in\n",
+            "  *'\"method\":\"auth.getStatus\"'*)\n",
+            "    body='{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"isAuthenticated\":false}}'\n",
+            "    printf 'Content-Length: %d\\r\\n\\r\\n%s' \"${#body}\" \"$body\"\n",
+            "    exit 0\n",
+            "    ;;\n",
+            "  *) exit 1 ;;\n",
+            "esac\n"
+        ),
+    );
+
+    let config_dir = machine.root.join("work").join(".oah");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(
+        config_dir.join("config.toml"),
+        "[agents.copilot]\ncommand = [\"copilot-wrapper\"]\n",
+    )
+    .unwrap();
+
+    // Case 1: Clean home -> Gemini is signed-out (`not-signed-in`), Grok error has version=null without sentinel,
+    // Copilot wrapper receives auth.getStatus on stdin and reports `not-signed-in` despite GH_TOKEN + gh exit 0.
+    let json_out = machine
+        .command(env!("CARGO_BIN_EXE_oah"))
+        .env("GH_TOKEN", "synthetic-gh-token")
+        .args(["doctor", "--use-project-commands", "--json"])
+        .output()
+        .unwrap();
+    let json_stdout = String::from_utf8(json_out.stdout).unwrap();
+    assert!(!json_stdout.contains(&secret_sentinel), "{json_stdout}");
+    assert!(
+        !String::from_utf8_lossy(&json_out.stderr).contains(&secret_sentinel),
+        "{}",
+        String::from_utf8_lossy(&json_out.stderr)
+    );
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&json_stdout).unwrap();
+    let grok = rows.iter().find(|r| r["id"] == "grok").unwrap();
+    assert_eq!(grok["status"], "error");
+    assert_eq!(grok["version"], serde_json::Value::Null);
+    assert_eq!(status_of(&rows, "gemini"), "not-signed-in");
+    assert_eq!(status_of(&rows, "copilot"), "not-signed-in");
+
+    let text_out = machine
+        .command(env!("CARGO_BIN_EXE_oah"))
+        .env("GH_TOKEN", "synthetic-gh-token")
+        .args(["doctor", "--use-project-commands"])
+        .output()
+        .unwrap();
+    let text_stdout = String::from_utf8(text_out.stdout).unwrap();
+    assert!(!text_stdout.contains(&secret_sentinel), "{text_stdout}");
+    assert!(text_stdout.contains("Gemini CLI: not-signed-in"), "{text_stdout}");
+    assert!(text_stdout.contains("Copilot CLI: not-signed-in"), "{text_stdout}");
+
+    // Case 2: Lone `selectedType = "vertex-ai"` in ~/.gemini/settings.json -> `sign-in-unknown` (NEVER `ok`)
+    let gemini_dir = machine.root.join("home").join(".gemini");
+    fs::create_dir_all(&gemini_dir).unwrap();
+    fs::write(
+        gemini_dir.join("settings.json"),
+        r#"{"security":{"auth":{"selectedType":"vertex-ai"}}}"#,
+    )
+    .unwrap();
+    let out2 = machine.oah(&["doctor", "--agents", "--json"]);
+    let rows2: Vec<serde_json::Value> = serde_json::from_slice(&out2.stdout).unwrap();
+    assert_eq!(status_of(&rows2, "gemini"), "sign-in-unknown");
+
+    // Case 3: Expired oauth_creds.json + outlook google_accounts.json -> `sign-in-unknown` (NEVER `ok`)
+    fs::remove_file(gemini_dir.join("settings.json")).unwrap();
+    fs::write(
+        gemini_dir.join("oauth_creds.json"),
+        r#"{"access_token":"synthetic","expiry_date":1}"#,
+    )
+    .unwrap();
+    let outlook_account = format!(r#"{{"active":"synthetic@{}"}}"#, "outlook.com");
+    fs::write(gemini_dir.join("google_accounts.json"), outlook_account).unwrap();
+    let out3 = machine.oah(&["doctor", "--agents", "--json"]);
+    let rows3: Vec<serde_json::Value> = serde_json::from_slice(&out3.stdout).unwrap();
+    assert_eq!(status_of(&rows3, "gemini"), "sign-in-unknown");
 }

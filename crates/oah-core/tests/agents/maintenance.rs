@@ -676,7 +676,18 @@ esac
 #[test]
 fn cursor_lists_the_worker_catalog_but_cannot_save_an_ide_default() {
     let machine = Machine::new();
-    fs::create_dir_all(machine.home.join("Applications").join("Cursor.app")).unwrap();
+    let contents = machine
+        .home
+        .join("Applications")
+        .join("Cursor.app")
+        .join("Contents");
+    fs::create_dir_all(contents.join("MacOS")).unwrap();
+    fs::write(
+        contents.join("Info.plist"),
+        "<plist><dict><key>CFBundleName</key><string>Cursor</string><key>CFBundleShortVersionString</key><string>0.48.2</string></dict></plist>",
+    )
+    .unwrap();
+    fs::write(contents.join("MacOS").join("Cursor"), b"fake-binary").unwrap();
     machine.script(
         &machine.bin,
         "cursor-agent",

@@ -10,7 +10,7 @@ use super::catalog::{Requirement, Tool, catalog};
 use super::detection::Status;
 use super::probe::Probe;
 use super::problem::{AgentError, exit_text, seconds};
-use super::steps::{SignInRun, VersionRun, run_resolved_version, run_sign_in, semver};
+use super::steps::{SignInRun, VersionRun, run_sign_in, run_tool_version, semver};
 use crate::error::{Coded, hint_for};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -85,7 +85,7 @@ pub fn check_tool(tool: &Tool, probe: &dyn Probe, timeout: Duration, gates: bool
         note,
     };
     let resolved = probe.resolve(tool.name);
-    let (program, version) = match run_resolved_version(probe, resolved, &["--version"], timeout) {
+    let (program, version) = match run_tool_version(probe, resolved, &["--version"], timeout) {
         VersionRun::Missing => return row(Status::Missing, None, None, purpose),
         VersionRun::UnsupportedShim { path, reason } => {
             let source = path.display().to_string();

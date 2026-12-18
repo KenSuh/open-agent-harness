@@ -160,7 +160,11 @@ fn list(
         {
             cursor::catalog(session)
         }
-        (AgentId::Cursor | AgentId::Antigravity | AgentId::Opencode, _, Some(_)) => {
+        (
+            AgentId::Cursor | AgentId::Antigravity | AgentId::Opencode | AgentId::Grok,
+            _,
+            Some(_),
+        ) => {
             Err(Problem::Unsupported(repository_guidance(agent)))
         }
         (_, _, Some(repo)) => provider::with_provider(session, agent, |provider| {
@@ -216,6 +220,9 @@ impl Provider<'_> {
             AgentId::Cursor => Err(Problem::Unsupported(
                 "Cursor’s installed plugin state is managed in Cursor. OAH has no verified read interface for it.",
             )),
+            AgentId::Grok => Err(Problem::Unsupported(
+                "Grok’s plugin state is managed by `grok plugin`. OAH has no verified read interface for it yet.",
+            )),
         }?;
         self.bind(entries, None)
     }
@@ -230,7 +237,7 @@ impl Provider<'_> {
             AgentId::Claude => claude::repository(self, repository, view, approved_install),
             AgentId::Codex => codex::repository(self, repository, view),
             AgentId::Gemini | AgentId::Copilot => local::repository(self, repository, view),
-            AgentId::Opencode | AgentId::Antigravity | AgentId::Cursor => {
+            AgentId::Opencode | AgentId::Antigravity | AgentId::Cursor | AgentId::Grok => {
                 Err(Problem::Unsupported(repository_guidance(self.agent)))
             }
         }?;
@@ -279,6 +286,7 @@ fn repository_guidance(agent: AgentId) -> &'static str {
         AgentId::Opencode => "Check the repository’s OpenCode plugin installation instructions.",
         AgentId::Antigravity => "Check this repository in the Google Antigravity Marketplace.",
         AgentId::Cursor => "Check this repository in Cursor’s Marketplace.",
+        AgentId::Grok => "Check this repository with `grok plugin marketplace`.",
     }
 }
 

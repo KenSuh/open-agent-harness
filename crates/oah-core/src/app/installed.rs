@@ -1,7 +1,9 @@
 use super::agent_checks::{config_home, gemini_home};
 use super::skill_apply::{Root, stored_binding};
 use super::{Ctx, ProjectSelection, lock};
-use crate::config::AgentId::{self, Antigravity, Claude, Codex, Copilot, Cursor, Gemini, Opencode};
+use crate::config::AgentId::{
+    self, Antigravity, Claude, Codex, Copilot, Cursor, Gemini, Grok, Opencode,
+};
 use crate::dto::{
     AgentIdDto, CapabilityCheckReason, Empty, InstalledSkillDto, ManagedSkillDto, SkillScopeDto,
     display_path,
@@ -45,6 +47,7 @@ const USER_LOCATIONS: &[SkillLocation] = &[
     (".gemini", Gemini, &[Antigravity]),
     (".copilot", Copilot, &[]),
     (".cursor", Cursor, &[]),
+    (".grok", Grok, &[]),
 ];
 
 fn config_dir(env: &Env, home: &Path, relative: &str) -> PathBuf {
