@@ -8,7 +8,7 @@
 
 | 명령 | 하는 일 |
 |---|---|
-| `oah init` | 안내형 설정. 도구, 로그인, 프로젝트 파일, 첫 영향 지도를 준비한다. |
+| `oah init` | 안내형 설정. 도구, 로그인, 프로젝트 파일, 첫 영향 지도를 준비하고 감지된 에이전트 설정에 `oah mcp serve`를 등록한다(`--no-mcp`로 MCP 등록 생략). |
 | `oah doctor` | `oah`가 쓰는 도구를 확인하고 빠진 도구마다 설치 명령을 알려 준다. |
 | `oah packet new` / `check` / `design` | 작업 패킷(`.oah/tasks/<task>/PACKET.md`)을 만들거나 검사한다. `design`은 작업이 따르는 설계를 적는 Design 섹션을 쓴다. |
 | `oah intent show` / `check` | 작업의 의도와 다이제스트, 결속 상태를 보여 준다. |

@@ -8,7 +8,7 @@ affects; the wiki keeps decisions; a tier is a difficulty level; and skills are 
 
 | Command | What it does |
 |---|---|
-| `oah init` | Guided setup: tools, sign-ins, project files and the first impact map. |
+| `oah init` | Guided setup: tools, sign-ins, project files, the first impact map and `oah mcp serve` registration in detected agent configs (`--no-mcp` skips MCP registration). |
 | `oah doctor` | Checks the tools `oah` uses and prints the install command for each missing one. |
 | `oah packet new` / `check` / `design` | Creates or checks a task packet (`.oah/tasks/<task>/PACKET.md`); `design` writes the Design section that names the design a task follows. |
 | `oah intent show` / `check` | Shows a task's intent, its digest and its binding state. |

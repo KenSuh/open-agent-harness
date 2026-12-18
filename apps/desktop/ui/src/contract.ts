@@ -565,15 +565,34 @@ export interface StagesSetDto {
   workflow: WorkflowDto;
 }
 
+export type McpRegisterAction = "created" | "updated" | "already_configured" | "failed";
+
+export interface McpTargetResultDto {
+  readonly target: string;
+  readonly label: string;
+  readonly path?: string;
+  readonly action: McpRegisterAction;
+  readonly error?: string;
+}
+
+export interface McpRegistrationDto {
+  readonly ok: boolean;
+  readonly command?: string;
+  readonly error?: string;
+  readonly targets: McpTargetResultDto[];
+}
+
 export interface RulesSyncDto {
   synced: boolean;
   written: { path: string; action: PlanAction; status: ItemStatus }[];
   error: ErrorDto | null;
   readonly config_backup?: string;
+  readonly mcp?: McpRegistrationDto;
 }
 
 export interface RulesSyncReq {
   readonly approve_upgrade?: string;
+  readonly register_mcp?: boolean;
 }
 
 /** One project tool card of `project_tools_status` (core `dto::workflow`). The UI shows the text as core wrote it. */

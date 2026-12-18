@@ -83,6 +83,7 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
     } else {
         let req = RulesSyncReq {
             approve_upgrade: matches.get_one::<String>("approve-upgrade").cloned(),
+            register_mcp: None,
         };
         let lang = lang.map(|value| Lang::parse(value).expect("clap validates --lang"));
         match rules_sync_with_lang(&ctx, req, lang) {

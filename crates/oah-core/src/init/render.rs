@@ -103,7 +103,7 @@ pub fn render_plan(plan: &RenderPlan) -> Vec<String> {
         }
     ));
     lines.push(format!(
-        "  tool updates: {}; MCP servers are never changed",
+        "  tool updates: {}; automated tool updates never change MCP servers",
         if plan.chosen("tool_updates") {
             "on, after oah finish when no task is active, at most once a day"
         } else {

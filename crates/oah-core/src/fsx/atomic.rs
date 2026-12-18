@@ -4,6 +4,8 @@ use super::error::{FsxError, FsxErrorKind};
 pub(super) use access::Access;
 #[cfg(unix)]
 pub(crate) use access::Access;
+#[cfg(windows)]
+pub(crate) use access::FileIdentity;
 pub(crate) use access::file_identity;
 use sha2::{Digest, Sha256};
 use std::fmt;
@@ -274,6 +276,15 @@ pub(crate) fn write_atomic_preserving_access(
     bytes: &[u8],
     original: (&[u8], fs::File),
 ) -> Result<WriteReceipt, FsxError> {
+    write_atomic_preserving_access_checked(path, bytes, original, || Ok(()))
+}
+
+pub(crate) fn write_atomic_preserving_access_checked(
+    path: &Path,
+    bytes: &[u8],
+    original: (&[u8], fs::File),
+    mut before_publish: impl FnMut() -> io::Result<()>,
+) -> Result<WriteReceipt, FsxError> {
     let folder = parent_of(path)?;
     let (contents, original) = original;
     let (identity, access) = file_identity(&original)
@@ -289,6 +300,7 @@ pub(crate) fn write_atomic_preserving_access(
     drop(original);
     let temp = create_temp(&folder, path, bytes, TempUse::Protected(&access))?;
     install_replacement(path, &temp, || {
+        before_publish()?;
         let (current, metadata) = open_regular(path).map_err(|error| match error {
             RegularOpenError::Inspect(error) | RegularOpenError::Open(error) => error,
         })?;
@@ -392,6 +404,391 @@ pub fn publish_new(path: &Path, bytes: &[u8]) -> Result<WriteReceipt, FsxError> 
     verify(path, bytes, || fs::read(path))
 }
 
+/// Writes a new private file (`0600` without extended ACLs on Unix; protected user-only DACL on
+/// Windows) that must not exist yet, never replacing one that does.
+#[cfg(any(not(unix), test))]
+pub(crate) fn publish_new_private(path: &Path, bytes: &[u8]) -> Result<WriteReceipt, FsxError> {
+    publish_new_private_checked(path, bytes, || Ok(()))
+}
+
+#[cfg(any(not(unix), test))]
+pub(crate) fn publish_new_private_checked(
+    path: &Path,
+    bytes: &[u8],
+    mut before_publish: impl FnMut() -> io::Result<()>,
+) -> Result<WriteReceipt, FsxError> {
+    let folder = parent_of(path)?;
+    if fs::symlink_metadata(path).is_ok() {
+        return Err(FsxError::new(
+            FsxErrorKind::Exists,
+            path,
+            "already exists and is never overwritten",
+        ));
+    }
+    let temp = create_temp(&folder, path, bytes, TempUse::VerifiedPrivate)?;
+    let moved = retry_sharing(|| {
+        before_publish()?;
+        super::rename_new(&temp, path)
+    });
+    match moved {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let _ = fs::remove_file(&temp);
+            return Err(FsxError::new(
+                FsxErrorKind::Exists,
+                path,
+                "already exists and is never overwritten",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+            let linked = before_publish().and_then(|()| fs::hard_link(&temp, path));
+            let _ = fs::remove_file(&temp);
+            match linked {
+                Ok(()) => {}
+                Err(link_err) if link_err.kind() == io::ErrorKind::AlreadyExists => {
+                    return Err(FsxError::new(
+                        FsxErrorKind::Exists,
+                        path,
+                        "already exists and is never overwritten",
+                    ));
+                }
+                Err(link_err) => {
+                    return Err(FsxError::io(
+                        FsxErrorKind::Io,
+                        path,
+                        "cannot publish new private file",
+                        link_err,
+                    ));
+                }
+            }
+        }
+        Err(error) => {
+            let _ = fs::remove_file(&temp);
+            return Err(FsxError::io(
+                FsxErrorKind::Io,
+                path,
+                "cannot publish new private file",
+                error,
+            ));
+        }
+    }
+    sync_folder(&folder).map_err(|error| {
+        FsxError::io(
+            FsxErrorKind::Unverified,
+            path,
+            "written, but the folder could not be synced",
+            error,
+        )
+    })?;
+    verify(path, bytes, || read_regular_private(path, bytes.len()))
+}
+
+#[cfg(any(not(unix), test))]
+fn read_regular_private(path: &Path, expected_len: usize) -> io::Result<Vec<u8>> {
+    let limit = u64::try_from(expected_len)
+        .map_err(io::Error::other)?
+        .saturating_add(1);
+    let (file, _) = open_regular(path).map_err(|error| match error {
+        RegularOpenError::Inspect(error) | RegularOpenError::Open(error) => error,
+    })?;
+    Access::verify_private(&file, path)?;
+    let mut bytes = Vec::new();
+    file.take(limit).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+#[cfg(unix)]
+pub(crate) fn open_regular_at(
+    dir: &fs::File,
+    name: &std::ffi::OsStr,
+) -> Result<(fs::File, fs::Metadata), RegularOpenError> {
+    use rustix::fs::{self as rx, AtFlags, FileType, Mode, OFlags};
+    use rustix::io::Errno;
+
+    let stat = rx::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)
+        .map_err(|err| RegularOpenError::Inspect(err.into()))?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+        return Err(RegularOpenError::Inspect(not_regular()));
+    }
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = match rx::openat(dir, name, flags, Mode::empty()) {
+        Ok(fd) => fs::File::from(fd),
+        Err(Errno::LOOP) => return Err(RegularOpenError::Open(not_regular())),
+        Err(err) => return Err(RegularOpenError::Open(err.into())),
+    };
+    let metadata = regular_file_metadata(&file).map_err(RegularOpenError::Open)?;
+    Ok((file, metadata))
+}
+
+#[cfg(unix)]
+fn create_temp_at_dir(
+    dir: &fs::File,
+    path: &Path,
+    name: &std::ffi::OsStr,
+    bytes: &[u8],
+    usage: TempUse<'_>,
+) -> Result<std::ffi::OsString, FsxError> {
+    use rustix::fs::{self as rx, AtFlags, Mode, OFlags};
+    use rustix::io::Errno;
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let display_name = name.to_string_lossy();
+    let prefix = if cfg!(target_os = "macos")
+        && matches!(usage, TempUse::Protected(_) | TempUse::VerifiedPrivate)
+    {
+        "oah-"
+    } else {
+        "."
+    };
+    let parent = path.parent().unwrap_or_else(|| Path::new("/"));
+    let flags = OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mode = Mode::from_raw_mode(0o600);
+    let mut attempt = 0;
+    loop {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.subsec_nanos())
+            .unwrap_or(0);
+        let temp_name = std::ffi::OsString::from(format!(
+            "{prefix}{display_name}.{}.{nanos:08x}{:04x}{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed) & 0xffff,
+            usage.suffix()
+        ));
+        match rx::openat(dir, &temp_name, flags, mode) {
+            Ok(fd) => {
+                let mut file = fs::File::from(fd);
+                let temp_display = parent.join(&temp_name);
+                let prepared = match usage {
+                    TempUse::Protected(access) => access.prepare(&file),
+                    TempUse::VerifiedPrivate => Access::verify_private(&file, &temp_display),
+                    TempUse::Data | TempUse::Private | TempUse::Executable => Ok(()),
+                };
+                let written = prepared
+                    .map_err(|error| ("cannot match the temporary file access protection", error))
+                    .and_then(|()| {
+                        file.write_all(bytes)
+                            .map_err(|error| ("cannot write the temporary file", error))
+                    })
+                    .and_then(|()| {
+                        file.sync_all()
+                            .map_err(|error| ("cannot write the temporary file", error))
+                    });
+                drop(file);
+                return match written {
+                    Ok(()) => Ok(temp_name),
+                    Err((what, error)) => {
+                        let _ = rx::unlinkat(dir, &temp_name, AtFlags::empty());
+                        Err(FsxError::io(FsxErrorKind::Io, path, what, error))
+                    }
+                };
+            }
+            Err(Errno::EXIST) if attempt < 16 => {
+                attempt += 1;
+            }
+            Err(error) => {
+                return Err(FsxError::io(
+                    FsxErrorKind::Io,
+                    path,
+                    "cannot create a temporary file beside it",
+                    error.into(),
+                ));
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn write_atomic_preserving_access_at_dir(
+    dir: &fs::File,
+    path: &Path,
+    name: &std::ffi::OsStr,
+    bytes: &[u8],
+    original: (&[u8], fs::File),
+    mut before_publish: impl FnMut() -> io::Result<()>,
+) -> Result<WriteReceipt, FsxError> {
+    use rustix::fs::{self as rx, AtFlags};
+
+    let (contents, original) = original;
+    let (identity, access) = file_identity(&original)
+        .and_then(|identity| Ok((identity, Access::read(&original)?)))
+        .map_err(|error| {
+            FsxError::io(
+                FsxErrorKind::Io,
+                path,
+                "cannot preserve the original file access",
+                error,
+            )
+        })?;
+    drop(original);
+    let temp_name = create_temp_at_dir(dir, path, name, bytes, TempUse::Protected(&access))?;
+
+    let publish_step = (|| -> io::Result<()> {
+        before_publish()?;
+        let (current, metadata) = open_regular_at(dir, name).map_err(|error| match error {
+            RegularOpenError::Inspect(error) | RegularOpenError::Open(error) => error,
+        })?;
+        let len = u64::try_from(contents.len()).map_err(io::Error::other)?;
+        if metadata.len() == len
+            && identity == file_identity(&current)?
+            && access == Access::read(&current)?
+        {
+            let mut current_contents = Vec::new();
+            current
+                .take(len.saturating_add(1))
+                .read_to_end(&mut current_contents)?;
+            if current_contents == contents {
+                rx::renameat(dir, &temp_name, dir, name).map_err(io::Error::from)?;
+                return Ok(());
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "original file or its access protection changed",
+        ))
+    })();
+    if let Err(error) = publish_step {
+        let _ = rx::unlinkat(dir, &temp_name, AtFlags::empty());
+        return Err(FsxError::io(
+            FsxErrorKind::Io,
+            path,
+            "cannot replace",
+            error,
+        ));
+    }
+    rx::fsync(dir).map_err(|error| {
+        FsxError::io(
+            FsxErrorKind::Unverified,
+            path,
+            "replaced, but the folder could not be synced",
+            error.into(),
+        )
+    })?;
+    verify(path, bytes, || {
+        let limit = u64::try_from(bytes.len())
+            .map_err(io::Error::other)?
+            .saturating_add(1);
+        let (file, _) = open_regular_at(dir, name).map_err(|error| match error {
+            RegularOpenError::Inspect(error) | RegularOpenError::Open(error) => error,
+        })?;
+        let mut actual = Vec::new();
+        file.take(limit).read_to_end(&mut actual)?;
+        Ok(actual)
+    })
+}
+
+#[cfg(unix)]
+pub(crate) fn publish_new_private_at_dir(
+    dir: &fs::File,
+    path: &Path,
+    name: &std::ffi::OsStr,
+    bytes: &[u8],
+    mut before_publish: impl FnMut() -> io::Result<()>,
+) -> Result<WriteReceipt, FsxError> {
+    use rustix::fs::{self as rx, AtFlags};
+
+    if rx::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).is_ok() {
+        return Err(FsxError::new(
+            FsxErrorKind::Exists,
+            path,
+            "already exists and is never overwritten",
+        ));
+    }
+    let temp_name = create_temp_at_dir(dir, path, name, bytes, TempUse::VerifiedPrivate)?;
+    if let Err(error) = before_publish() {
+        let _ = rx::unlinkat(dir, &temp_name, AtFlags::empty());
+        return Err(FsxError::io(
+            FsxErrorKind::Io,
+            path,
+            "cannot publish new private file",
+            error,
+        ));
+    }
+    let moved = rename_new_at_dir(dir, &temp_name, name);
+    match moved {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let _ = rx::unlinkat(dir, &temp_name, AtFlags::empty());
+            return Err(FsxError::new(
+                FsxErrorKind::Exists,
+                path,
+                "already exists and is never overwritten",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+            let linked = rx::linkat(dir, &temp_name, dir, name, AtFlags::empty())
+                .map_err(io::Error::from);
+            let _ = rx::unlinkat(dir, &temp_name, AtFlags::empty());
+            match linked {
+                Ok(()) => {}
+                Err(link_err) if link_err.kind() == io::ErrorKind::AlreadyExists => {
+                    return Err(FsxError::new(
+                        FsxErrorKind::Exists,
+                        path,
+                        "already exists and is never overwritten",
+                    ));
+                }
+                Err(link_err) => {
+                    return Err(FsxError::io(
+                        FsxErrorKind::Io,
+                        path,
+                        "cannot publish new private file",
+                        link_err,
+                    ));
+                }
+            }
+        }
+        Err(error) => {
+            let _ = rx::unlinkat(dir, &temp_name, AtFlags::empty());
+            return Err(FsxError::io(
+                FsxErrorKind::Io,
+                path,
+                "cannot publish new private file",
+                error,
+            ));
+        }
+    }
+    rx::fsync(dir).map_err(|error| {
+        FsxError::io(
+            FsxErrorKind::Unverified,
+            path,
+            "written, but the folder could not be synced",
+            error.into(),
+        )
+    })?;
+    verify(path, bytes, || {
+        let limit = u64::try_from(bytes.len())
+            .map_err(io::Error::other)?
+            .saturating_add(1);
+        let (file, _) = open_regular_at(dir, name).map_err(|error| match error {
+            RegularOpenError::Inspect(error) | RegularOpenError::Open(error) => error,
+        })?;
+        Access::verify_private(&file, path)?;
+        let mut actual = Vec::new();
+        file.take(limit).read_to_end(&mut actual)?;
+        Ok(actual)
+    })
+}
+
+#[cfg(unix)]
+fn rename_new_at_dir(
+    dir: &fs::File,
+    from: &std::ffi::OsStr,
+    to: &std::ffi::OsStr,
+) -> io::Result<()> {
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    {
+        use rustix::fs::{RenameFlags, renameat_with};
+        renameat_with(dir, from, dir, to, RenameFlags::NOREPLACE)?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+    {
+        let _ = (dir, from, to);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
 /// Publishes an executable at `path` only after `check` accepted it (CONTRACTS C7).
 ///
 /// The bytes go to a new temporary sibling, whose name ends in `.exe` on Windows, and are flushed; on Unix it
@@ -472,6 +869,7 @@ fn write_temp(folder: &Path, path: &Path, bytes: &[u8]) -> Result<PathBuf, FsxEr
 enum TempUse<'a> {
     Data,
     Private,
+    VerifiedPrivate,
     Protected(&'a Access),
     Executable,
 }
@@ -480,9 +878,11 @@ impl TempUse<'_> {
     fn suffix(self) -> &'static str {
         match self {
             TempUse::Executable if cfg!(windows) => ".tmp.exe",
-            TempUse::Data | TempUse::Private | TempUse::Protected(_) | TempUse::Executable => {
-                ".tmp"
-            }
+            TempUse::Data
+            | TempUse::Private
+            | TempUse::VerifiedPrivate
+            | TempUse::Protected(_)
+            | TempUse::Executable => ".tmp",
         }
     }
 }
@@ -492,7 +892,9 @@ fn set_temp_mode(file: &fs::File, usage: TempUse<'_>) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     match usage {
         TempUse::Executable => file.set_permissions(fs::Permissions::from_mode(0o755)),
-        TempUse::Data | TempUse::Private | TempUse::Protected(_) => Ok(()),
+        TempUse::Data | TempUse::Private | TempUse::VerifiedPrivate | TempUse::Protected(_) => {
+            Ok(())
+        }
     }
 }
 
@@ -523,7 +925,9 @@ fn create_temp_file(
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     // On macOS exFAT gives a dot-prefixed file a native hidden flag at creation.
-    let prefix = if cfg!(target_os = "macos") && matches!(usage, TempUse::Protected(_)) {
+    let prefix = if cfg!(target_os = "macos")
+        && matches!(usage, TempUse::Protected(_) | TempUse::VerifiedPrivate)
+    {
         "oah-"
     } else {
         "."
@@ -540,19 +944,12 @@ fn create_temp_file(
             COUNTER.fetch_add(1, Ordering::Relaxed) & 0xffff,
             usage.suffix()
         ));
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        // A checked stage holds its handle across the rename. Windows must share delete
-        // access for that rename and read access for the identity check on the new name.
-        if matches!(usage, TempUse::Private | TempUse::Protected(_))
-            && !(cfg!(windows) && keep_open)
-        {
-            Access::configure(&mut options);
-        }
-        match options.open(&temp) {
+        let opened = open_temp_candidate(&temp, usage, keep_open);
+        match opened {
             Ok(mut file) => {
                 let prepared = match usage {
                     TempUse::Protected(access) => access.prepare(&file),
+                    TempUse::VerifiedPrivate => Access::verify_private(&file, &temp),
                     TempUse::Data | TempUse::Private | TempUse::Executable => Ok(()),
                 };
                 let written = prepared
@@ -595,6 +992,26 @@ fn create_temp_file(
             }
         }
     }
+}
+
+fn open_temp_candidate(temp: &Path, usage: TempUse<'_>, keep_open: bool) -> io::Result<fs::File> {
+    #[cfg(windows)]
+    if matches!(usage, TempUse::VerifiedPrivate) {
+        let _ = keep_open;
+        return crate::fsx::validation::create_private_file(temp);
+    }
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    // A checked stage holds its handle across the rename. Windows must share delete
+    // access for that rename and read access for the identity check on the new name.
+    if matches!(
+        usage,
+        TempUse::Private | TempUse::VerifiedPrivate | TempUse::Protected(_)
+    ) && !(cfg!(windows) && keep_open)
+    {
+        Access::configure(&mut options);
+    }
+    options.open(temp)
 }
 
 fn verify(

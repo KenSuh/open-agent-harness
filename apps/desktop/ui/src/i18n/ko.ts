@@ -2181,6 +2181,15 @@ export const ko = {
   "At most {max} labels are allowed per item.": "항목당 최대 {max}개의 라벨만 추가할 수 있습니다.",
   "Remove a label before adding a new one.": "새 라벨을 추가하기 전에 기존 라벨을 삭제해 주세요.",
   "Maximum {max} labels reached. Remove one to add another, or enter an existing name to change its color.": "최대 {max}개의 라벨에 도달했습니다. 새로 추가하려면 기존 라벨을 삭제하거나, 기존 이름을 입력해 색상을 변경하세요.",
+  // OAH v1.9.1: init MCP auto-registration copy
+  "Register {command} in detected agent configs": "감지된 에이전트 설정에 {command} 등록",
+  "Register {name}": "{name} 등록",
+  "Retry {name} registration": "{name} 등록 다시 시도",
+  "Registering…": "등록하는 중…",
+  "{name} registration could not finish for every agent": "일부 에이전트의 {name} 등록을 완료하지 못했습니다",
+  "{name} registration complete": "{name} 등록 완료",
+  "Updated": "업데이트됨",
+  "Already configured": "이미 설정됨",
 } as const satisfies Record<string, string>;
 
 /**

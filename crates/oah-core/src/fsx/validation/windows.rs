@@ -122,6 +122,22 @@ pub(crate) fn create_private_stage(path: &Path) -> io::Result<File> {
     )
 }
 
+pub(crate) fn create_private_file(path: &Path) -> io::Result<File> {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_READ, FILE_GENERIC_WRITE};
+    Descriptor::for_file(&User::current()?)?.create_file_with_access(
+        path,
+        FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | READ_CONTROL,
+    )
+}
+
+pub(crate) fn verify_private_file(file: &File, path: &Path) -> io::Result<()> {
+    let user = User::current()?;
+    let security = acl::read_security(file, path, &user)
+        .map_err(|error| io::Error::new(io::ErrorKind::PermissionDenied, error.to_string()))?;
+    private_folder_rule(&security)
+        .map_err(|why| io::Error::new(io::ErrorKind::PermissionDenied, why))
+}
+
 pub(crate) fn verify_private_state_folder(file: &File, path: &Path) -> Result<(), FsxError> {
     let user = User::current().map_err(|error| io_error(path, "cannot read this user", error))?;
     let security = acl::read_security(file, path, &user)?;

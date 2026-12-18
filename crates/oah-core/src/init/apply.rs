@@ -39,12 +39,26 @@ const WIKI_LOCK: &str = ".lock";
 
 /// Checks and applies a native local plan. `ask` is available only on a terminal;
 /// it must flush the prompt before reading and return `None` at end of input.
-/// A return value of `None` from `apply_local` hands the command to compatibility.
+/// A return value of `None` from `apply_local` means the native local apply path does not support the plan.
 pub fn apply_local(
     env: &Env,
     given: &BTreeMap<String, bool>,
     lang: Option<&str>,
     force: bool,
+    out: impl FnMut(&str),
+    ask: Option<impl FnOnce(&str) -> io::Result<Option<String>>>,
+) -> Option<Result<u8, PreviewError>> {
+    apply_local_with_mcp(env, given, lang, force, true, out, ask)
+}
+
+/// Checks and applies a native local plan, optionally previewing and registering `oah mcp serve`
+/// across detected agent configurations through the shared completion path.
+pub fn apply_local_with_mcp(
+    env: &Env,
+    given: &BTreeMap<String, bool>,
+    lang: Option<&str>,
+    force: bool,
+    register_mcp: bool,
     mut out: impl FnMut(&str),
     ask: Option<impl FnOnce(&str) -> io::Result<Option<String>>>,
 ) -> Option<Result<u8, PreviewError>> {
@@ -113,16 +127,7 @@ pub fn apply_local(
         Err(_) => return None,
     };
     let render = &plan.render;
-    if !render.tool_steps.is_empty()
-        || render
-            .hooks
-            .iter()
-            .any(|step| !matches!(step.action.as_str(), "installed" | "keep"))
-        || render
-            .unlazy
-            .as_ref()
-            .is_some_and(|step| step.action != "present")
-    {
+    if preview::unsupported_apply_reason(given, render).is_some() {
         return None;
     }
     #[cfg(target_os = "macos")]
@@ -170,10 +175,15 @@ pub fn apply_local(
     }
     let folder = folder.ok()?;
 
+    let mcp_preview = register_mcp.then(|| super::mcp::preview_detected(env));
     out(&banner);
-    preview::show_plan(render, &mut out);
+    preview::show_plan_with_mcp(render, mcp_preview.as_ref(), &mut out);
+    let has_planned_changes = render.changes() != 0
+        || mcp_preview
+            .as_ref()
+            .is_some_and(|report| report.planned_writes() > 0);
     if let Some(ask) = ask
-        && render.changes() != 0
+        && has_planned_changes
         && let Err(error) = confirm(ask)
     {
         return Some(Err(error));
@@ -242,6 +252,17 @@ pub fn apply_local(
             out(&format!(
                 "OAH_INIT_IMPACT_UNAVAILABLE: {detail} The rest of init is done; once that is fixed, build the map with `oah impact build`."
             ));
+        }
+    }
+    if let Some(mcp_preview) = mcp_preview.as_ref() {
+        let mcp_report = super::mcp::apply_previewed(env, mcp_preview);
+        out("");
+        for line in super::mcp::format_apply_lines(&mcp_report) {
+            out(&line);
+        }
+        outcome.changed += mcp_report.changed_count();
+        if mcp_report.has_failures() {
+            outcome.pending.push("mcp".into());
         }
     }
     let (lines, exit) = summary(&outcome);
