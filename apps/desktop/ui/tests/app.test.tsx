@@ -17,7 +17,7 @@ describe("layout A (standalone test transport)", () => {
     await mount(<App transport={t} />);
     expect(document.querySelector("header.titlebar")).not.toBeNull();
     const rail = Array.from(document.querySelectorAll("nav.rail button")).map((n) => n.textContent);
-    expect(rail).toEqual(["Home", "Next Step", "Auto Progress", "Wiki", "Impact Map", "Working", "Verification", "Team Workflow", "Project Settings", "Find Skills & Plugins", "Skill Management", "Plugin Management", "Settings"]);
+    expect(rail).toEqual(["Home", "Next Step", "Auto Progress", "Wiki", "Impact Map", "Working", "Verification", "Supervisor", "Team Workflow", "Project Settings", "Find Skills & Plugins", "Skill Management", "Plugin Management", "Settings"]);
     // The window opens on Home, which leads with opening a project.
     expect(document.querySelector("h1")?.textContent).toBe("Home");
     expect(document.querySelector("[data-home-open]")?.textContent).toBe("Open Project…");

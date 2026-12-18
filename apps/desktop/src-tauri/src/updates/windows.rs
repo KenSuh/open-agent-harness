@@ -19,6 +19,14 @@ pub(super) fn require_cli_unlocked() -> Result<(), ErrorDto> {
     require_unlocked(&executable.with_file_name(SIDECAR_NAME), "bundled")?;
 
     let env = Env::from_process().map_err(|error| check_failed("maintained", error))?;
+    // Stop an idle Supervisor daemon before checking CLI locks so updates proceed cleanly (§3.3, §11.1).
+    let _ = oah_core::supervisor::stop_daemon(
+        &env,
+        false,
+        true,
+        Some("desktop_update".into()),
+        &oah_core::supervisor::ClientOptions::default(),
+    );
     let maintained = paths::cli_bin(&env).map_err(|error| check_failed("maintained", error))?;
     require_unlocked(&maintained, "maintained")
 }

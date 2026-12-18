@@ -8,6 +8,7 @@ import { AgentRoster, AgentsView } from "./agents";
 import { ProjectTools, TeamWorkflow, type ToolsSection } from "./workflow";
 import { Home, NextStep, type HomeTarget } from "./home";
 import { AutoProgressView, VerificationView, WorkingView, type AutoTarget } from "./project-activity";
+import { SupervisorView } from "./supervisor";
 import { createActivityReader } from "./activity-reader";
 import { JevAutoSettings } from "./jev-auto-settings";
 import { Wordmark } from "./brand";
@@ -35,7 +36,7 @@ import { useController, type CliRetry, type Load, type RefreshTask, type Toast }
 
 /** `explore` is discovery and `installed` is skill management; the ids stay as they were for every saved hook. */
 export type Page =
-  | "home" | "next" | "wiki" | "impact" | "working" | "verification" | "auto"
+  | "home" | "next" | "wiki" | "impact" | "working" | "verification" | "supervisor" | "auto"
   | "explore" | "installed" | "plugins" | "team-workflow" | "project-tools" | "settings" | "setup";
 
 /** Where the main area is: one of the section pages, or the Agents view (all agents, or one agent's detail). */
@@ -63,6 +64,7 @@ const NAV: ReadonlyArray<{ readonly group: MessageId | null; readonly items: rea
       { id: "impact", label: "Impact Map", icon: "map" },
       { id: "working", label: "Working", icon: "lock" },
       { id: "verification", label: "Verification", icon: "clipboard" },
+      { id: "supervisor", label: "Supervisor", icon: "bot" },
       { id: "team-workflow", label: "Team Workflow", icon: "flow" },
       { id: "project-tools", label: "Project Settings", icon: "gear" },
     ],
@@ -84,7 +86,7 @@ const FOOT: readonly PageItem[] = [{ id: "settings", label: "Settings", icon: "g
 const OWN_HEAD: ReadonlySet<Page> = new Set(["home", "next", "working", "verification", "auto", "setup"]);
 
 /** Pages the design draws at its wide measure; the rest keep the 860 px reading width. */
-const WIDE: ReadonlySet<string> = new Set(["working", "wiki", "impact", "explore", "installed", "plugins", "agents"]);
+const WIDE: ReadonlySet<string> = new Set(["working", "supervisor", "wiki", "impact", "explore", "installed", "plugins", "agents"]);
 
 /** First setup after a folder pick: reached from opening a project and the title bar's preparation status, not the rail. */
 const SETUP_PAGE: PageItem = { id: "setup", label: "First setup", icon: "folder" };
@@ -674,6 +676,8 @@ function Shell({ transport, c, initialPage, lifecycle }: {
               ) : page === "verification" && project ? (
                 <VerificationView key={project.id} projectId={project.id} activityReader={activity}
                   focusSession={view.page === "verification" ? (view.session ?? null) : null} />
+              ) : page === "supervisor" ? (
+                <SupervisorView transport={transport} projectId={project?.id ?? null} />
               ) : page === "auto" && project ? (
                 <AutoProgressView key={project.id} transport={transport} projectId={project.id} setup={setup} activityReader={activity} onOpen={goHome} />
               ) : page === "team-workflow" ? (

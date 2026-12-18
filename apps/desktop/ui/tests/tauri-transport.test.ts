@@ -407,4 +407,36 @@ describe("tauri transport: remembered projects and project activity", () => {
     invoke.mockResolvedValue({ ...imp, first: [{ from: "a.ts", to: "b.ts", binding: "guess" }] });
     await expect(t.projectActivity({ project_id: "p1", input: { kind: "impact", session_id: "s1", secondary: false } })).rejects.toMatchObject({ code: "UI_REPLY_INVALID" });
   });
+
+  it("calls Supervisor commands under req and subscribes to supervisor-event and supervisor-changed", async () => {
+    const t = createTauriTransport();
+    invoke.mockResolvedValue({ state: "stopped", disabled_code: null, disabled_reason: null, auto_start: true, idle_shutdown_secs: 1800, daemon: null, workers: [], recent_alerts: [] });
+    await t.supervisorStatus({ project_id: "p1" });
+    await t.supervisorEvents({ since_seq: 5, limit: 20 });
+    await t.supervisorInspectWorker({ worker_id: "wrk_1", tail_lines: 50 });
+    await t.supervisorKillWorker({ worker_id: "wrk_1", force: true, reason: "stop" });
+    await t.supervisorAckAlert({ seq: 12 });
+    await t.supervisorStart();
+    await t.supervisorStop({ force: false, if_idle: true });
+    expect(invoke.mock.calls).toEqual([
+      ["supervisor_status", { req: { project_id: "p1" } }],
+      ["supervisor_events", { req: { since_seq: 5, limit: 20 } }],
+      ["supervisor_inspect_worker", { req: { worker_id: "wrk_1", tail_lines: 50 } }],
+      ["supervisor_kill_worker", { req: { worker_id: "wrk_1", force: true, reason: "stop" } }],
+      ["supervisor_ack_alert", { req: { seq: 12 } }],
+      ["supervisor_start", { req: {} }],
+      ["supervisor_stop", { req: { force: false, if_idle: true } }],
+    ]);
+
+    const unlisten = vi.fn();
+    listen.mockResolvedValue(unlisten);
+    const seen: unknown[] = [];
+    await t.onSupervisorEvent((ev) => seen.push(ev));
+    await t.onSupervisorChanged(() => seen.push("changed"));
+    expect(listen.mock.calls[0]![0]).toBe("supervisor-event");
+    expect(listen.mock.calls[1]![0]).toBe("supervisor-changed");
+    listen.mock.calls[0]![1]({ payload: { seq: 1 } });
+    listen.mock.calls[1]![1]({ payload: null });
+    expect(seen).toEqual([{ seq: 1 }, "changed"]);
+  });
 });

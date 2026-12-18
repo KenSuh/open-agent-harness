@@ -87,6 +87,21 @@ import type {
   PluginsDiscoverReq,
   PluginsInstalledReq,
 } from "../pluginContract";
+import type {
+  EventsBatch,
+  SupervisorAckDto,
+  SupervisorAckReq,
+  SupervisorEvent,
+  SupervisorEventsReq,
+  SupervisorInspectReq,
+  SupervisorKillReq,
+  SupervisorStatusDto,
+  SupervisorStatusReq,
+  SupervisorStopDto,
+  SupervisorStopReq,
+  WorkerDetail,
+  WorkerSummary,
+} from "../supervisorContract";
 
 export interface ScanChanged {
   scope: "skill" | "root" | "config" | "rules" | "all";
@@ -102,8 +117,21 @@ export interface GraphOpenReq {
   readonly theme: "light" | "dark" | "system";
 }
 
+/** Supervisor IPC surface exposed by `commands/supervisor.rs` and live event subscriptions. */
+export interface SupervisorTransport {
+  supervisorStatus(req?: SupervisorStatusReq): Promise<SupervisorStatusDto>;
+  supervisorEvents(req?: SupervisorEventsReq): Promise<EventsBatch>;
+  supervisorInspectWorker(req: SupervisorInspectReq): Promise<WorkerDetail>;
+  supervisorKillWorker(req: SupervisorKillReq): Promise<WorkerSummary>;
+  supervisorAckAlert(req: SupervisorAckReq): Promise<SupervisorAckDto>;
+  supervisorStart(): Promise<SupervisorStatusDto>;
+  supervisorStop(req?: SupervisorStopReq): Promise<SupervisorStopDto>;
+  onSupervisorEvent(handler: (event: SupervisorEvent) => void): Promise<Unlisten>;
+  onSupervisorChanged(handler: () => void): Promise<Unlisten>;
+}
+
 /** One method per M1-S1, M1-S2, M1-S3 (start_review) and M2-S1 command of CONTRACTS C15, plus the three global events. */
-export interface Transport {
+export interface Transport extends SupervisorTransport {
   appInfo(): Promise<AppInfoDto>;
   /** Repeats the managed hook CLI setup once and answers the full app information afterwards. Sends `{ req: {} }`. */
   retryCliSetup(): Promise<AppInfoDto>;
