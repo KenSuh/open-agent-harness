@@ -90,6 +90,16 @@ pub(crate) fn classify_json_auth_object(
             saw_false = true;
         }
     }
+    if let Some(err) = map.get("error") {
+        let has_error = match err {
+            Value::Null | Value::Bool(false) => false,
+            Value::String(text) => !text.trim().is_empty(),
+            _ => true,
+        };
+        if has_error {
+            saw_false = true;
+        }
+    }
     if saw_invalid || (saw_true && saw_false) {
         JsonAuthClassification::ConflictingOrInvalid
     } else if saw_false {
@@ -127,6 +137,8 @@ fn classify_status_line(line: &str) -> LineStatus {
         "please sign in",
         "expired session",
         "session expired",
+        "session has expired",
+        "token expired",
         "authentication failed",
         "auth failed",
         "login failed",
@@ -566,5 +578,29 @@ pub(crate) fn run_sign_in(
             SignInRun::SignedIn
         }
         Ok(_) => SignInRun::SignedOut,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_affirmative_sign_in_rejects_expired_and_error_json() {
+        for sample in [
+            "Logged in, but session has expired",
+            "Logged in (token expired)",
+            r#"{"loggedIn":true,"error":"token expired"}"#,
+        ] {
+            let outcome = verify_affirmative_sign_in(Some(0), sample, "");
+            assert!(
+                !matches!(outcome, SignInEvidence::SignedIn),
+                "expected {sample:?} to be rejected, got {outcome:?}"
+            );
+        }
+        assert_eq!(
+            verify_affirmative_sign_in(Some(0), "Logged in using ChatGPT", ""),
+            SignInEvidence::SignedIn
+        );
     }
 }

@@ -379,7 +379,7 @@ auth) if [ "$2" = status ]; then printf '{"loggedIn":true}\n'; else exit 91; fi 
 *) printf 'unexpected claude call\n' > "$HOME/unexpected"; exit 91 ;;
 esac
 "#);
-    check(QUICK, &claude, "OAH_ROUTER_NO_ELIGIBLE_CANDIDATE:");
+    check(QUICK, &claude, "haiku");
     project.executable("bin/claude", CLAUDE);
     project.claude_catalog(
         "2099-01-01T00:00:00Z",
@@ -1014,7 +1014,8 @@ fn live_refresh_missing_or_malformed_liveness_fails_closed() {
     let project = Project::new();
     project.config("");
 
-    // 1. Missing available/marked_dead in Codex models_cache.json with no persisted catalog fails closed.
+    // 1. Realistic Codex models_cache.json (no available/marked_dead keys) attributes liveness to live listing,
+    //    and `oah models --refresh` followed by `oah recommend` succeeds with exit 0.
     project.write(
         "home/.codex/models_cache.json",
         serde_json::to_vec(&json!({
@@ -1029,17 +1030,39 @@ fn live_refresh_missing_or_malformed_liveness_fails_closed() {
     let (missing_out, _) = run(&project, AXES, &["--stage", "review"], None);
     assert_eq!(
         missing_out.status.code(),
-        Some(1),
-        "missing liveness must fail closed: stdout={} stderr={}",
+        Some(0),
+        "realistic Codex models_cache.json must succeed: stdout={} stderr={}",
         String::from_utf8_lossy(&missing_out.stdout),
         String::from_utf8_lossy(&missing_out.stderr)
     );
-    assert!(
-        String::from_utf8_lossy(&missing_out.stderr)
-            .starts_with("OAH_ROUTER_NO_ELIGIBLE_CANDIDATE:")
+    let missing_json: Value = serde_json::from_slice(&missing_out.stdout).unwrap();
+    assert_eq!(missing_json["model"]["model"], "gpt-6.1-terra");
+
+    let refresh_out = project
+        .command(env!("CARGO_BIN_EXE_oah"))
+        .args(["models", "--refresh"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        refresh_out.status.code(),
+        Some(0),
+        "oah models --refresh must succeed: stdout={} stderr={}",
+        String::from_utf8_lossy(&refresh_out.stdout),
+        String::from_utf8_lossy(&refresh_out.stderr)
     );
+    let (after_refresh_out, _) = run(&project, AXES, &["--stage", "review"], None);
+    assert_eq!(
+        after_refresh_out.status.code(),
+        Some(0),
+        "oah recommend after models --refresh must succeed: stdout={} stderr={}",
+        String::from_utf8_lossy(&after_refresh_out.stdout),
+        String::from_utf8_lossy(&after_refresh_out.stderr)
+    );
+    let after_refresh_json: Value = serde_json::from_slice(&after_refresh_out.stdout).unwrap();
+    assert_eq!(after_refresh_json["model"]["model"], "gpt-6.1-terra");
 
     // 2. Malformed non-boolean available/marked_dead in Codex models_cache.json fails closed.
+    let _ = std::fs::remove_file(project.temp.path().join("state/models/catalog.json"));
     project.write(
         "home/.codex/models_cache.json",
         r#"{"models":[{"slug":"gpt-6.1-terra","visibility":"list","supported_reasoning_levels":["low","medium","high"],"available":"unknown","marked_dead":"true"}]}"#,
@@ -1057,13 +1080,11 @@ fn live_refresh_missing_or_malformed_liveness_fails_closed() {
             .starts_with("OAH_ROUTER_NO_ELIGIBLE_CANDIDATE:")
     );
 
-    // 3. Claude live --help refresh without persisted liveness metadata fails closed.
+    // 3. Claude live --help refresh attributes liveness to live listing and succeeds.
     let (claude_out, _) = run(&project, QUICK, &["--engine", "claude"], None);
-    assert_eq!(claude_out.status.code(), Some(1));
-    assert!(
-        String::from_utf8_lossy(&claude_out.stderr)
-            .starts_with("OAH_ROUTER_NO_ELIGIBLE_CANDIDATE:")
-    );
+    assert_eq!(claude_out.status.code(), Some(0));
+    let claude_json: Value = serde_json::from_slice(&claude_out.stdout).unwrap();
+    assert_eq!(claude_json["model"]["model"], "haiku");
 
     // 4. Positive control: explicit boolean evidence in models_cache.json succeeds.
     project.cache(&[("gpt-6.1-terra", true)]);

@@ -1257,9 +1257,9 @@ mod router_candidate_tests {
         let missing = codex_rows
             .iter()
             .find(|m| m.name == "missing-liveness")
-            .expect("missing-liveness preserved with None metadata");
-        assert_eq!(missing.available, None);
-        assert_eq!(missing.marked_dead, None);
+            .expect("missing-liveness attributed to live Codex cache listing");
+        assert_eq!(missing.available, Some(true));
+        assert_eq!(missing.marked_dead, Some(false));
         let explicit = codex_rows
             .iter()
             .find(|m| m.name == "explicit-liveness")
@@ -1272,8 +1272,8 @@ mod router_candidate_tests {
         );
         assert_eq!(claude_rows.len(), 3);
         for row in &claude_rows {
-            assert_eq!(row.available, None);
-            assert_eq!(row.marked_dead, None);
+            assert_eq!(row.available, Some(true));
+            assert_eq!(row.marked_dead, Some(false));
         }
     }
 }

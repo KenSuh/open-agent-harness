@@ -303,10 +303,10 @@ fn codex_models(env: &Env) -> Vec<Model> {
             let supports_tools = opt_bool("supports_tools").ok()?;
             let supports_structured_output = opt_bool("supports_structured_output").ok()?;
             let shared_context_window = opt_bool("shared_context_window").ok()?;
-            // L1R-C7: Never invent availability/liveness defaults; preserve absent fields as None
-            // and reject malformed non-boolean evidence (e.g. "available":"unknown").
-            let available = opt_bool("available").ok()?;
-            let marked_dead = opt_bool("marked_dead").ok()?;
+            // L1R-C7: Reject malformed non-boolean evidence (e.g. "available":"unknown"),
+            // and attribute liveness to live Codex cache listing when explicit keys are absent.
+            let available = opt_bool("available").ok()?.or(listed.then_some(true));
+            let marked_dead = opt_bool("marked_dead").ok()?.or(listed.then_some(false));
             let supports_vision = match row.get("supports_vision") {
                 Some(Value::Bool(flag)) => Some(*flag),
                 Some(Value::Null) | None => row["input_modalities"]
@@ -369,7 +369,7 @@ fn claude_models(text: &str) -> Vec<Model> {
         .filter_map(|row| {
             let name = row.get(1)?.as_str();
             seen.insert(name.to_owned())
-                .then(|| Model::basic(name.to_owned(), efforts.clone(), false, true))
+                .then(|| Model::live_listed(name.to_owned(), efforts.clone(), false))
         })
         .collect()
 }
@@ -397,7 +397,7 @@ fn current_claude_models(env: &Env, base: &[OsString], bare: bool) -> (Vec<Model
         models.extend(
             confirmed
                 .into_iter()
-                .map(|name| Model::basic(name.to_owned(), efforts.clone(), false, true)),
+                .map(|name| Model::live_listed(name.to_owned(), efforts.clone(), false)),
         );
     }
     (models, source)

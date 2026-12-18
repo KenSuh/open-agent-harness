@@ -69,6 +69,18 @@ impl Model {
             ..Self::default()
         }
     }
+
+    pub(super) fn live_listed(name: String, efforts: Vec<String>, default: bool) -> Self {
+        Self {
+            name,
+            efforts,
+            default,
+            listed: true,
+            available: Some(true),
+            marked_dead: Some(false),
+            ..Self::default()
+        }
+    }
 }
 
 impl Entry {
