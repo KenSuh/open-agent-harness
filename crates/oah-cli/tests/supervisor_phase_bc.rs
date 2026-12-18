@@ -340,14 +340,34 @@ fn cli_oah_finish_inside_managed_worker_does_not_trigger_premature_drop_kill() {
         String::from_utf8_lossy(&start_out.stderr)
     );
 
+    // Ensure the isolated project-scoped Supervisor daemon is explicitly started and ready.
+    let sup_start_out = oah_in(
+        &repo,
+        &oah_home,
+        &["supervisor", "start", "--isolated", "--json"],
+    );
+    assert!(
+        sup_start_out.status.success(),
+        "supervisor start failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&sup_start_out.stdout),
+        String::from_utf8_lossy(&sup_start_out.stderr)
+    );
+
     // 2. Spawn a real managed worker whose process runs `oah finish` for the active lease,
     //    then sleeps briefly and prints `POST_FINISH_ALIVE` before exiting 0.
     //    If `CompleteWorker` prematurely dropped `ManagedProcess`, `Drop` would SIGKILL /
     //    TerminateJobObject the process group mid-`oah finish` before `OAH_LEASE_FINISHED`
     //    or `POST_FINISH_ALIVE` is printed.
     let oah_exe = env!("CARGO_BIN_EXE_oah");
-    let env = oah_core::paths::Env::new(&repo)
-        .unwrap()
+    let mut env = oah_core::paths::Env::new(&repo).unwrap();
+    for (k, v) in std::env::vars_os() {
+        env.set(k, v);
+    }
+    let env = env
+        .without("OPEN_AGENT_HARNESS_PYTHON")
+        .without("_OAH_PYTHON_HANDOFF")
+        .without("OAH_NO_SUPERVISOR")
+        .without("OAH_SUPERVISOR")
         .with("HOME", &repo)
         .with("USERPROFILE", &repo)
         .with("OAH_HOME", &oah_home)
@@ -372,7 +392,12 @@ fn cli_oah_finish_inside_managed_worker_does_not_trigger_premature_drop_kill() {
     );
     #[cfg(windows)]
     let (program, args) = (
-        "powershell.exe".to_string(),
+        std::env::var_os("SystemRoot")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
+            .to_string_lossy()
+            .into_owned(),
         vec![
             "-NoProfile".to_string(),
             "-Command".to_string(),

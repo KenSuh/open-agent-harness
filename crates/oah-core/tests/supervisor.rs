@@ -1759,7 +1759,12 @@ async fn supervisor_complete_worker_on_managed_worker_does_not_drop_kill_process
     );
     #[cfg(windows)]
     let (program, args) = (
-        "powershell.exe".to_string(),
+        std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
+            .to_string_lossy()
+            .into_owned(),
         vec![
             "-NoProfile".to_string(),
             "-Command".to_string(),

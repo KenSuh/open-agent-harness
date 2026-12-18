@@ -316,7 +316,12 @@ fn spawn_detached_daemon(
     options: &ClientOptions,
 ) -> Result<(), SupervisorError> {
     let launch_bin = prepare_launch_binary(cfg, daemon_bin)?;
-    let work_dir = crate::paths::user_home(env).unwrap_or_else(|_| cfg.oah_home.clone());
+    let work_dir = match &cfg.scope {
+        super::config::InstanceScope::Project(project_root) if project_root.is_dir() => {
+            project_root.clone()
+        }
+        _ => crate::paths::user_home(env).unwrap_or_else(|_| cfg.oah_home.clone()),
+    };
 
     #[cfg(not(windows))]
     {
@@ -327,11 +332,10 @@ fn spawn_detached_daemon(
         if let Some(idle_secs) = options.idle_timeout_secs {
             cmd.args(["--idle-timeout", &idle_secs.to_string()]);
         }
-        if matches!(cfg.scope, super::config::InstanceScope::Project(_)) {
+        if let super::config::InstanceScope::Project(ref scope_root) = cfg.scope {
             cmd.arg("--isolated");
-            if let Some(ref project_root) = cfg.project_root {
-                cmd.arg("--project").arg(project_root);
-            }
+            let project_arg = cfg.project_root.as_ref().unwrap_or(scope_root);
+            cmd.arg("--project").arg(project_arg);
         }
 
         cmd.current_dir(work_dir)
@@ -423,12 +427,11 @@ fn spawn_detached_daemon_windows(
         raw_args.push(OsString::from("--idle-timeout"));
         raw_args.push(OsString::from(idle_secs.to_string()));
     }
-    if matches!(cfg.scope, super::config::InstanceScope::Project(_)) {
+    if let super::config::InstanceScope::Project(ref scope_root) = cfg.scope {
         raw_args.push(OsString::from("--isolated"));
-        if let Some(ref project_root) = cfg.project_root {
-            raw_args.push(OsString::from("--project"));
-            raw_args.push(project_root.as_os_str().to_os_string());
-        }
+        let project_arg = cfg.project_root.as_ref().unwrap_or(scope_root);
+        raw_args.push(OsString::from("--project"));
+        raw_args.push(project_arg.as_os_str().to_os_string());
     }
 
     let app_units = wide_no_nul(launch_bin.as_os_str())?;
