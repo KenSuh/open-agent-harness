@@ -272,6 +272,8 @@ mod tests {
         env: Env,
         binaries: BTreeMap<String, PathBuf>,
         outputs: BTreeMap<(String, Vec<String>), RunOutput>,
+        rpc_outputs: BTreeMap<String, RunOutput>,
+        existing_paths: BTreeSet<PathBuf>,
     }
 
     impl FakeProbe {
@@ -280,6 +282,8 @@ mod tests {
                 env: Env::new(Path::new("/")).unwrap(),
                 binaries: BTreeMap::new(),
                 outputs: BTreeMap::new(),
+                rpc_outputs: BTreeMap::new(),
+                existing_paths: BTreeSet::new(),
             }
         }
 
@@ -300,6 +304,21 @@ mod tests {
                     stderr: String::new(),
                 },
             );
+        }
+
+        fn add_rpc_output(&mut self, bin: &str, exit: i32, stdout: &str) {
+            self.rpc_outputs.insert(
+                bin.to_owned(),
+                RunOutput {
+                    exit: Some(exit),
+                    stdout: stdout.to_owned(),
+                    stderr: String::new(),
+                },
+            );
+        }
+
+        fn add_path(&mut self, path: &str) {
+            self.existing_paths.insert(PathBuf::from(path));
         }
     }
 
@@ -340,34 +359,75 @@ mod tests {
                 .cloned()
                 .ok_or_else(|| RunError::Launch("unmocked command".into()))
         }
-        fn exists(&self, _path: &Path) -> bool {
-            false
+        fn run_with_input(
+            &self,
+            program: &Resolved,
+            _args: &[&str],
+            _input: &[u8],
+            _deadline: Duration,
+        ) -> Result<RunOutput, RunError> {
+            let name = program
+                .source
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_owned();
+            self.rpc_outputs
+                .get(&name)
+                .cloned()
+                .ok_or_else(|| RunError::Launch("unmocked rpc command".into()))
+        }
+        fn exists(&self, path: &Path) -> bool {
+            self.existing_paths.contains(path)
         }
     }
 
     #[test]
     fn discovers_all_eight_families_and_fails_closed_on_unknown_or_signed_out() {
         let mut probe = FakeProbe::new();
-        // Claude: signed in
+        // 1. Claude: signed in
         probe.add_bin("claude");
         probe.add_output("claude", &["--version"], 0, "2.1.329 (Claude Code)\n");
         probe.add_output("claude", &["auth", "status"], 0, r#"{"loggedIn":true}"#);
 
-        // Codex: signed out
+        // 2. Codex: signed out
         probe.add_bin("codex");
         probe.add_output("codex", &["--version"], 0, "codex-cli 0.178.0\n");
         probe.add_output("codex", &["login", "status"], 1, "Not logged in\n");
 
-        // Antigravity: signed in
+        // 3. Antigravity: signed in
         probe.add_bin("agy");
         probe.add_output("agy", &["login", "--help"], 0, "  --status  show status\n");
         probe.add_output("agy", &["login", "--status"], 0, "");
 
-        // Gemini: installed, sign-in unknown -> must fail closed!
+        // 4. Cursor: app bundle installed, sign-in unknown -> must fail closed!
+        probe.add_path("/Applications/Cursor.app");
+
+        // 5. Copilot: signed in via JSON-RPC auth.getStatus
+        probe.add_bin("copilot");
+        probe.add_output("copilot", &["version"], 0, "GitHub Copilot CLI 1.0.0\n");
+        let copilot_body = r#"{"jsonrpc":"2.0","id":1,"result":{"isAuthenticated":true}}"#;
+        let copilot_frame = format!(
+            "Content-Length: {}\r\n\r\n{copilot_body}",
+            copilot_body.len()
+        );
+        probe.add_rpc_output("copilot", 0, &copilot_frame);
+
+        // 6. OpenCode: signed in via saved connections
+        probe.add_bin("opencode");
+        probe.add_output("opencode", &["--version"], 0, "opencode 2.6.1\n");
+        probe.add_output(
+            "opencode",
+            &["auth", "list", "--format", "json", "--log-level", "error"],
+            0,
+            r#"[{"connections":[{"type":"credential"}]}]"#,
+        );
+
+        // 7. Gemini: installed, sign-in unknown -> must fail closed!
         probe.add_bin("gemini");
         probe.add_output("gemini", &["--version"], 0, "0.5.0\n");
 
-        // Grok: installed, sign-in unknown -> must fail closed!
+        // 8. Grok: installed, sign-in unknown -> must fail closed!
         probe.add_bin("grok");
 
         let report = discover_agents(&probe, &BTreeMap::new(), None);
@@ -376,16 +436,20 @@ mod tests {
         let signed_in = report.signed_in_agents();
         assert!(signed_in.contains(&AgentFamily::Claude));
         assert!(signed_in.contains(&AgentFamily::Antigravity));
+        assert!(signed_in.contains(&AgentFamily::Copilot));
+        assert!(signed_in.contains(&AgentFamily::OpenCode));
         assert!(!signed_in.contains(&AgentFamily::Codex));
+        assert!(!signed_in.contains(&AgentFamily::Cursor));
         assert!(!signed_in.contains(&AgentFamily::Gemini));
         assert!(!signed_in.contains(&AgentFamily::Grok));
-        assert!(!signed_in.contains(&AgentFamily::Cursor));
-        assert!(!signed_in.contains(&AgentFamily::Copilot));
-        assert!(!signed_in.contains(&AgentFamily::OpenCode));
 
         assert_eq!(
             report.state_for(AgentFamily::Codex).unwrap().sign_in,
             AgentSignInState::SignedOut
+        );
+        assert_eq!(
+            report.state_for(AgentFamily::Cursor).unwrap().sign_in,
+            AgentSignInState::Unknown
         );
         assert_eq!(
             report.state_for(AgentFamily::Gemini).unwrap().sign_in,

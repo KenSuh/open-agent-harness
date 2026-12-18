@@ -170,25 +170,7 @@ pub fn route_model_for_project_with_probe(
     let stored_models = StoredModels::read(&state);
 
     let mut warnings = stages.warnings.clone();
-    let mut configured_commands = configured_agent_commands(&settings);
-    if let Ok(raw_agents) = config.section("agents", &crate::config::SourceTable::new()) {
-        for agent_id in AgentId::ALL {
-            if let Some(crate::config::SourceValue::Table(tbl)) = raw_agents.get(agent_id.as_str())
-                && let Some(crate::config::SourceValue::Value(val)) = tbl.get("command")
-                && let Some(arr) = val.value().as_array()
-            {
-                let parts: Vec<String> = arr
-                    .iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect();
-                if !parts.is_empty() {
-                    configured_commands
-                        .entry(AgentFamily::from_agent_id(agent_id))
-                        .or_insert(parts);
-                }
-            }
-        }
-    }
+    let configured_commands = configured_agent_commands_from_config(&config, Some(&settings));
 
     // 2. Refresh live read-only catalog for Claude/Codex when requested or needed.
     let mut legacy_current: Option<(Engine, super::current::CurrentCatalog)> = None;
@@ -273,19 +255,14 @@ pub fn route_model_for_project_with_probe(
             let admitted = prepared.admit_preview(req.stage, effective_tier, floor, current.fresh)?;
             // Restrict candidate pool to the explicitly admitted model so Stage 2 validates
             // capabilities/limits/effort, or keep the admitted preview for unlisted stale pins.
-            if let Some(found) = pool
+            if let Some(pinned_candidate) = pool
                 .candidates
                 .iter()
                 .find(|c| c.agent == only_agent.unwrap() && c.model_id == admitted.model)
                 .cloned()
             {
-                let mut pinned_candidate = found;
                 let pin_effort = RouterEffort::parse_literal(&admitted.effort)
                     .unwrap_or(requested_effort);
-                if pinned_candidate.supported_efforts.is_empty() && !current.fresh {
-                    // Stale unlisted pin fallback only when explicitly pinned and admitted above
-                    pinned_candidate.supported_efforts = vec![pin_effort.as_str().to_owned()];
-                }
                 let routed = route(
                     &RouterInput {
                         prompt: req.prompt,
@@ -325,8 +302,7 @@ pub fn route_model_for_project_with_probe(
     }
 
     // 6. Standard unified 3-stage routing path (signals -> filter -> ranker).
-    let mut router_effort = requested_effort;
-    // If a model-specific effort cap is configured on every candidate of the target agent
+    // If a model-specific effort cap is configured on a candidate of the target agent
     // (e.g. effort_caps = 'low'), Stage 2 enforces it fail-closed; if caller requested `xhigh`/`max`,
     // `requested_effort` is already capped at `High`.
     if let Some((engine, current)) = &legacy_current
@@ -351,10 +327,6 @@ pub fn route_model_for_project_with_probe(
         }
     }
 
-    // If the user pinned a lower effort_cap on a single model in config, check if Stage 2 admits it;
-    // never invent support for unsupported efforts!
-    let _ = &mut router_effort;
-
     let routed = route(
         &RouterInput {
             prompt: req.prompt,
@@ -368,7 +340,7 @@ pub fn route_model_for_project_with_probe(
             min_max_output_tokens: req.min_max_output_tokens,
             only_agent,
             min_tier_floor: Some(min_tier_floor),
-            required_effort_override: Some(router_effort),
+            required_effort_override: Some(requested_effort),
             ..RouterInput::default()
         },
         &pool.candidates,
@@ -377,6 +349,11 @@ pub fn route_model_for_project_with_probe(
     .map_err(|refusal| format!("{}: {}", refusal.code, refusal.message))?;
 
     let selected = routed.selected.clone();
+    let (score_source, score_date, score_credit) = pool
+        .score_meta_by_agent
+        .get(&selected.agent)
+        .map(|(src, date, credit)| (Some(src.clone()), Some(date.clone()), Some(credit.clone())))
+        .unwrap_or((pool.score_source, pool.score_date, pool.score_credit));
     Ok(ModelPreview {
         engine: selected.agent.as_str().to_owned(),
         stage: req.stage.map(str::to_owned),
@@ -388,9 +365,9 @@ pub fn route_model_for_project_with_probe(
         floor_tier: floor,
         floor_checked: true,
         profile: profile_label,
-        score_source: pool.score_source,
-        score_date: pool.score_date,
-        score_credit: pool.score_credit,
+        score_source,
+        score_date,
+        score_credit,
         router: Some(routed),
         warnings,
     })
@@ -402,6 +379,34 @@ fn to_legacy_engine(family: AgentFamily) -> Option<Engine> {
         AgentFamily::Codex => Some(Engine::Codex),
         _ => None,
     }
+}
+
+pub(crate) fn configured_agent_commands_from_config(
+    config: &SourceConfig,
+    settings: Option<&SelectionSettings>,
+) -> BTreeMap<AgentFamily, Vec<String>> {
+    let mut commands = settings
+        .map(configured_agent_commands)
+        .unwrap_or_default();
+    if let Ok(raw_agents) = config.section("agents", &crate::config::SourceTable::new()) {
+        for agent_id in AgentId::ALL {
+            if let Some(crate::config::SourceValue::Table(tbl)) = raw_agents.get(agent_id.as_str())
+                && let Some(crate::config::SourceValue::Value(val)) = tbl.get("command")
+                && let Some(arr) = val.value().as_array()
+            {
+                let parts: Vec<String> = arr
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect();
+                if !parts.is_empty() {
+                    commands
+                        .entry(AgentFamily::from_agent_id(agent_id))
+                        .or_insert(parts);
+                }
+            }
+        }
+    }
+    commands
 }
 
 fn configured_agent_commands(settings: &SelectionSettings) -> BTreeMap<AgentFamily, Vec<String>> {

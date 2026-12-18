@@ -35,6 +35,7 @@ if [ "$1" = prefix ]; then shift; fi
 case "$1" in
 --version) printf '%s\n' '2.1.316 (Claude Code)' ;;
 --help) printf "%s\n" "--model MODEL use 'opus', 'sonnet', 'haiku', or 'fable'" "--effort LEVEL (low, medium, high, xhigh, max)" ;;
+auth) if [ "$2" = status ]; then printf '{"loggedIn":true}\n'; else printf 'unexpected claude auth call\n' > "$HOME/unexpected"; exit 91; fi ;;
 *) printf 'unexpected claude call\n' > "$HOME/unexpected"; exit 91 ;;
 esac
 "#;
@@ -42,6 +43,7 @@ esac
 const CODEX: &str = r#"#!/bin/sh
 case "$1" in
 --version) printf '%s\n' "codex-cli ${FAKE_CODEX_VERSION:-0.163.0}" ;;
+login) if [ "$2" = status ]; then printf 'Logged in\n'; else printf 'unexpected codex login call\n' > "$HOME/unexpected"; exit 91; fi ;;
 *) printf 'unexpected codex call\n' > "$HOME/unexpected"; exit 91 ;;
 esac
 "#;
@@ -304,6 +306,7 @@ fn cases(oracle: Option<(&Path, &Path)>) {
 case "$1" in
 --version) printf '%s\n' '2.1.316 (Claude Code)' ;;
 --help) printf "%s\n" "--model MODEL use 'opus' or 'sonnet'" "--effort LEVEL (low, medium, high, xhigh, max)" ;;
+auth) if [ "$2" = status ]; then printf '{"loggedIn":true}\n'; else exit 91; fi ;;
 --bare)
     case "$5" in
     haiku) printf 'Not logged in\n'; exit 1 ;;
@@ -346,7 +349,7 @@ esac
     fs::remove_file(project.temp.path().join(aa_path)).unwrap();
 
     project.config("[stages]\ninitial = 'codex'\ncorrection = 'claude'\nbuild = 'opencode'\n[sections]\norder = ['build', 'fix']\n");
-    check(QUICK, &initial, "OAH_STAGE_ENGINE_UNSUPPORTED:");
+    check(QUICK, &initial, "OAH_ROUTER_NO_ELIGIBLE_CANDIDATE:");
     check(
         QUICK,
         &["--engine", "codex", "--stage", "initial"],
@@ -589,6 +592,93 @@ fn legacy_claude_max_effort_clamps_on_high_only_model() {
     );
     let payload: Value = serde_json::from_slice(&json.stdout).unwrap();
     assert_eq!(payload["model"]["effort"], json!("high"));
+}
+
+#[test]
+fn all_eight_engines_accepted_and_signed_out_or_unknown_accounts_fail_closed() {
+    let project = Project::new();
+    // 1. All 8 engines (+ agy alias) are accepted by CLI parser (never exit code 2),
+    //    and unverified / missing / unknown agents fail closed with OAH_ROUTER_NO_ELIGIBLE_CANDIDATE.
+    for engine in ["gemini", "grok", "cursor", "copilot", "opencode", "antigravity", "agy"] {
+        let (json_out, _) = run(&project, QUICK, &["--engine", engine], None);
+        assert_eq!(
+            json_out.status.code(),
+            Some(1),
+            "engine={engine} should fail closed with rc 1, got {json_out:?}"
+        );
+        let stderr = String::from_utf8_lossy(&json_out.stderr);
+        assert!(
+            stderr.starts_with("OAH_ROUTER_NO_ELIGIBLE_CANDIDATE:"),
+            "engine={engine} expected OAH_ROUTER_NO_ELIGIBLE_CANDIDATE, got: {stderr}"
+        );
+    }
+
+    // 2. Signed-out Codex fails closed (empty verified signed-in pool for codex).
+    project.executable(
+        "bin/codex",
+        r#"#!/bin/sh
+case "$1" in
+--version) printf '%s\n' "codex-cli 0.178.0" ;;
+login) printf 'Not logged in\n'; exit 1 ;;
+*) exit 91 ;;
+esac
+"#,
+    );
+    let (signed_out, _) = run(&project, QUICK, &["--engine", "codex"], None);
+    assert_eq!(signed_out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&signed_out.stderr)
+            .starts_with("OAH_ROUTER_NO_ELIGIBLE_CANDIDATE:")
+    );
+
+    // 3. Verified signed-in Antigravity (via --engine antigravity and alias --engine agy)
+    //    routes through all 3 stages against catalog.json!
+    project.executable(
+        "bin/agy",
+        r#"#!/bin/sh
+if [ "$1" = login ] && [ "$2" = --help ]; then
+    printf '  --status  show status\n'
+    exit 0
+fi
+if [ "$1" = login ] && [ "$2" = --status ]; then
+    exit 0
+fi
+exit 91
+"#,
+    );
+    project.write(
+        "state/models/catalog.json",
+        serde_json::to_vec(&json!({
+            "antigravity": {
+                "models": [
+                    {
+                        "name": "gemini-4-neon-high",
+                        "listed": true,
+                        "efforts": ["low", "medium", "high"],
+                        "supports_tools": true,
+                        "context_window": 1000000,
+                        "max_output_tokens": 65536
+                    }
+                ]
+            }
+        }))
+        .unwrap(),
+    );
+    for engine in ["antigravity", "agy"] {
+        let (ok_out, _) = run(&project, QUICK, &["--engine", engine], None);
+        assert!(
+            ok_out.status.success(),
+            "engine={engine} failed: {}",
+            String::from_utf8_lossy(&ok_out.stderr)
+        );
+        let payload: Value = serde_json::from_slice(&ok_out.stdout).unwrap();
+        assert_eq!(payload["model"]["engine"], "antigravity");
+        assert_eq!(payload["model"]["model"], "gemini-4-neon-high");
+        assert_eq!(payload["model"]["source"], "local-router");
+        assert_eq!(payload["router"]["status"], "selected");
+        assert_eq!(payload["router"]["selected"]["agent"], "antigravity");
+        assert_eq!(payload["router"]["selected"]["model_id"], "gemini-4-neon-high");
+    }
 }
 
 #[test]

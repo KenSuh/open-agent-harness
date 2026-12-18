@@ -18,6 +18,9 @@ impl Fixture {
             println!("--model MODEL use 'opus', 'sonnet', 'haiku', or 'fable'");
             println!("--effort LEVEL (low, medium, high, xhigh, max)");
         }
+        Some("auth") if std::env::args().nth(2).as_deref() == Some("status") => {
+            println!("{{\"loggedIn\":true}}");
+        }
         _ => std::process::exit(91),
     }
 }"#,
@@ -37,7 +40,23 @@ impl Fixture {
 
     fn git_command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut cmd = self.command(program);
-        cmd.env("PATH", std::env::var_os("PATH").unwrap());
+        #[cfg(unix)]
+        {
+            let bin = self.root.path().join("git-bin");
+            if !bin.exists() {
+                fs::create_dir_all(&bin).unwrap();
+                let git_path = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+                    .map(|dir| dir.join("git"))
+                    .find(|p| p.is_file())
+                    .unwrap_or_else(|| PathBuf::from("/usr/bin/git"));
+                std::os::unix::fs::symlink(git_path, bin.join("git")).unwrap();
+            }
+            cmd.env("PATH", bin);
+        }
+        #[cfg(not(unix))]
+        {
+            cmd.env("PATH", std::env::var_os("PATH").unwrap());
+        }
         cmd
     }
 
@@ -90,7 +109,7 @@ fn args(kind: &str) -> Vec<&str> {
 }
 
 #[test]
-fn records_no_consent_with_exact_public_fields_and_preserves_preview() {
+fn records_local_router_judgement_offline_with_exact_public_fields_and_preserves_preview() {
     let f = Fixture::repo();
     let claude = f.claude_fixture();
     f.configure(&format!(
@@ -110,16 +129,20 @@ fn records_no_consent_with_exact_public_fields_and_preserves_preview() {
     let result = f.request(&command);
     assert!(result.status.success(), "{result:?}");
     let out: Value = serde_json::from_slice(&result.stdout).unwrap();
-    assert_eq!(out["tier"], "max");
+    assert_eq!(out["tier"], "high");
+    assert_eq!(out["tier_source"], "local-router");
     assert_eq!(out["rule_tier"], "high");
     assert_eq!(out["axes"]["risk"], "normal");
     assert_eq!(out["axes"]["reasoning"], "high");
     assert_eq!(
         out["jev"],
-        json!({"status": "unused(no-consent)", "tier": null, "confidence": null, "truncated": false})
+        json!({"status": "unused(disabled-local-router)", "tier": null, "confidence": null, "truncated": false})
     );
-    assert_eq!(out["model"]["tier"], "max");
+    assert_eq!(out["local_router"]["effort"], "high");
+    assert_eq!(out["model"]["tier"], "high");
     assert_eq!(out["model"]["engine"], "claude");
+    assert_eq!(out["model"]["effort"], "high");
+    assert_eq!(out["router"]["status"], "selected");
     let record: Value = serde_json::from_slice(&fs::read(f.judgement("design")).unwrap()).unwrap();
     let mut fields: Vec<_> = record
         .as_object()
@@ -136,14 +159,28 @@ fn records_no_consent_with_exact_public_fields_and_preserves_preview() {
             "jev_status",
             "jev_tier",
             "kind",
+            "local_router_effort",
+            "local_router_raw_tier",
+            "local_router_score",
+            "local_router_shape",
+            "local_router_tier",
             "oah_version",
             "rule_tier",
-            "tier"
+            "tier",
+            "tier_source"
         ]
     );
     assert_eq!(
-        (record["jev_status"].as_str(), record["tier"].as_str()),
-        (Some("unused(no-consent)"), Some("max"))
+        (
+            record["jev_status"].as_str(),
+            record["tier"].as_str(),
+            record["tier_source"].as_str()
+        ),
+        (
+            Some("unused(disabled-local-router)"),
+            Some("high"),
+            Some("local-router")
+        )
     );
     assert!(record["at"].as_str().unwrap().ends_with('Z'));
     assert_eq!(
@@ -192,10 +229,64 @@ fn invalid_request_scope_and_threshold_refuse_without_a_judgement() {
     check(&[], 1, "OAH_RECOMMEND_REQUEST_TOO_LARGE:");
     assert!(!f.root.path().join("unused-state").exists());
     fs::write(f.cwd.join("ask.txt"), vec![b'a'; 1024 * 1024]).unwrap();
-    let output = f.request(&command);
+    let mut json_cmd = command.clone();
+    json_cmd.push("--json");
+    let output = f.request(&json_cmd);
     assert!(output.status.success(), "{output:?}");
-    assert!(String::from_utf8_lossy(&output.stdout).contains("unused(not-enabled)"));
+    let out: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(out["jev"]["status"], "unused(disabled-local-router)");
+    assert_eq!(out["tier_source"], "local-router");
+    // L1R-C8: CLI entry point preserves full 1 MiB prompt length for LongContext classification!
+    assert!(
+        out["local_router"]["estimated_tokens"].as_u64().unwrap() >= 262_144,
+        "1 MiB prompt lost token length in CLI: {out}"
+    );
+    assert_eq!(out["local_router"]["shape"], "long_context");
+    assert_eq!(out["local_router"]["sample_truncated"], true);
+    assert_eq!(out["tier"], "high");
     assert!(f.judgement("packet").is_file());
+}
+
+#[test]
+fn cli_low_vs_high_complexity_identical_axes_and_no_quota_or_notices() {
+    let f = Fixture::repo();
+    let mut cmd = args("packet");
+    cmd.push("--json");
+
+    fs::write(f.cwd.join("ask.txt"), "Fix one typo in README.").unwrap();
+    let low_out = f.request(&cmd);
+    assert!(low_out.status.success(), "{low_out:?}");
+    assert!(low_out.stderr.is_empty());
+    let low: Value = serde_json::from_slice(&low_out.stdout).unwrap();
+
+    fs::write(
+        f.cwd.join("ask.txt"),
+        "First analyze the deadlock and race condition in crates/oah-core/src/router/mod.rs, \
+         prove formal lock invariants, evaluate architecture tradeoffs, debug the failing test, \
+         and implement a fail-closed migration fix with cargo test.",
+    )
+    .unwrap();
+    let high_out = f.request(&cmd);
+    assert!(high_out.status.success(), "{high_out:?}");
+    assert!(high_out.stderr.is_empty());
+    let high: Value = serde_json::from_slice(&high_out.stdout).unwrap();
+
+    assert_eq!(low["tier_source"], "local-router");
+    assert_eq!(high["tier_source"], "local-router");
+    assert_eq!(low["tier"], "medium");
+    assert_eq!(high["tier"], "high");
+    assert_eq!(low["jev"]["confidence"], Value::Null);
+    assert_eq!(high["jev"]["confidence"], Value::Null);
+    assert!(
+        high["local_router"]["weighted_score"].as_f64().unwrap()
+            > low["local_router"]["weighted_score"].as_f64().unwrap()
+    );
+    assert!(
+        !f.root
+            .path()
+            .join("unused-state/rerank-circuit.json")
+            .exists()
+    );
 }
 
 #[cfg(unix)]

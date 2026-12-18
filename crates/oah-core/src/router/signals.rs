@@ -219,7 +219,10 @@ pub fn score_stage1(input: &SignalInput<'_>) -> Stage1Result {
     let full_prompt_bytes = input.full_prompt_bytes.unwrap_or(input.prompt.len());
     let combined_len = full_prompt_bytes.saturating_add(input.system_prompt.map_or(0, str::len));
     let estimated_tokens = (combined_len / 4).max(1);
-    let (sample, sample_truncated) = bound_scan_window(input.prompt, PROMPT_SCAN_CHAR_LIMIT);
+    let (sample, mut sample_truncated) = bound_scan_window(input.prompt, PROMPT_SCAN_CHAR_LIMIT);
+    if full_prompt_bytes > sample.len() {
+        sample_truncated = true;
+    }
     let lower = sample.to_ascii_lowercase();
 
     let signals = SignalDimensions {

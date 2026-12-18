@@ -48,12 +48,20 @@ impl Fixture {
                 env.set(name, value);
             }
         }
-        let mut git = Command::new(crate::paths::find_git(&env).unwrap());
+        let git_bin = crate::paths::find_git(&env).unwrap();
+        let mut git = Command::new(&git_bin);
         git.env_clear()
             .envs(env.vars())
             .current_dir(&repo)
             .args(["init", "--quiet"]);
         assert!(git.status().unwrap().success());
+        #[cfg(unix)]
+        {
+            let bin = dir.path().join("bin");
+            fs::create_dir(&bin).unwrap();
+            std::os::unix::fs::symlink(&git_bin, bin.join("git")).unwrap();
+            env.set("PATH", bin.as_os_str());
+        }
         fs::create_dir(repo.join(".oah")).unwrap();
         fs::write(repo.join("ask.txt"), REQUEST).unwrap();
         let transport = Arc::new(RecordingTransport::new());

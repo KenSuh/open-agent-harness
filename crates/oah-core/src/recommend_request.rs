@@ -17,12 +17,13 @@ use crate::router::{
     signals::{PROMPT_SCAN_CHAR_LIMIT, SignalInput, Stage1Result, bound_scan_window, score_stage1},
     to_worker_tier,
 };
-use crate::stored_models::{SelectionSettings, router_candidates_checked};
+use crate::stored_models::{
+    SelectionSettings, configured_agent_commands_from_config, router_candidates_checked,
+};
 use crate::worker_tier::{Axes, Recommendation, Tier, floor_tier, recommend};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::json;
-use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::io::Read;
@@ -201,11 +202,12 @@ pub fn judge_with_probe<'a>(
         let fetch_scores = selection_settings
             .as_ref()
             .is_none_or(|s| s.fetch_scores_enabled());
-        let discovery = discover_agents(probe, &BTreeMap::new(), None);
+        let configured_commands =
+            configured_agent_commands_from_config(&config, selection_settings.as_ref());
+        let discovery = discover_agents(probe, &configured_commands, None);
         let signed_in = discovery.signed_in_agents();
-        let candidates = router_candidates_checked(state, fetch_scores, selection_settings.as_ref())
-            .map(|pool| pool.candidates)
-            .unwrap_or_default();
+        let candidates =
+            router_candidates_checked(state, fetch_scores, selection_settings.as_ref())?.candidates;
         let routed = route(
             &RouterInput {
                 prompt: &work.text,

@@ -18,6 +18,7 @@ use self::{
     prepared::Prepared,
 };
 pub use crate::{worker_scoring::Profile, worker_tier::Tier};
+pub(crate) use preview::configured_agent_commands_from_config;
 pub use preview::{
     ModelPreview, ProjectRouteRequest, recommend_model, route_model_for_project,
     route_model_for_project_with_probe,
@@ -373,6 +374,7 @@ pub struct RouterCandidatePool {
     pub score_source: Option<String>,
     pub score_date: Option<String>,
     pub score_credit: Option<String>,
+    pub score_meta_by_agent: BTreeMap<crate::router::filter::AgentFamily, (String, String, String)>,
     pub notices: Vec<String>,
 }
 
@@ -408,7 +410,7 @@ pub fn router_candidates_checked(
     ))
 }
 
-pub(crate) fn router_candidates_from_entries(
+fn router_candidates_from_entries(
     models_dir: &Path,
     entries: &BTreeMap<crate::router::filter::AgentFamily, catalog::Entry>,
     fetch_scores: bool,
@@ -425,6 +427,7 @@ pub(crate) fn router_candidates_from_entries(
     let mut score_source: Option<String> = None;
     let mut score_date: Option<String> = None;
     let mut score_credit: Option<String> = None;
+    let mut score_meta_by_agent: BTreeMap<AgentFamily, (String, String, String)> = BTreeMap::new();
 
     for (&agent, entry) in entries {
         let legacy_engine = match agent {
@@ -448,14 +451,40 @@ pub(crate) fn router_candidates_from_entries(
             (_, None) => &PACKAGED,
         };
 
-        if score_source.is_none() && !active_benchmark.source.is_empty() {
-            score_source = Some(active_benchmark.source.clone());
-            score_date = Some(active_benchmark.date.clone());
-            score_credit = Some(active_benchmark.credit.clone());
+        if !active_benchmark.source.is_empty() {
+            score_meta_by_agent.insert(
+                agent,
+                (
+                    active_benchmark.source.clone(),
+                    active_benchmark.date.clone(),
+                    active_benchmark.credit.clone(),
+                ),
+            );
+            if score_source.is_none() {
+                score_source = Some(active_benchmark.source.clone());
+                score_date = Some(active_benchmark.date.clone());
+                score_credit = Some(active_benchmark.credit.clone());
+            }
         }
 
         let engine_settings =
             settings.and_then(|s| legacy_engine.map(|e| &s.engines[e as usize]));
+
+        // L1R-C5: Reuse `scores::prepare` common-task normalization for Claude/Codex so
+        // models evaluated on different task subsets never invert benchmark rankings.
+        let prepared_scores = legacy_engine.map(|engine| {
+            let prep = scores::prepare((engine, entry), active_benchmark, &[]);
+            let mut by_model: BTreeMap<String, f64> = BTreeMap::new();
+            for row in prep.models {
+                by_model.insert(row.model.to_owned(), (row.score / 100.0).clamp(0.0, 1.0));
+            }
+            for row in prep.retired {
+                by_model
+                    .entry(row.model.to_owned())
+                    .or_insert_with(|| (row.score / 100.0).clamp(0.0, 1.0));
+            }
+            by_model
+        });
 
         let total = entry.models.len().max(1) as f64;
         for (idx, model) in entry.models.iter().enumerate() {
@@ -474,7 +503,7 @@ pub(crate) fn router_candidates_from_entries(
                     .iter()
                     .find(|(name, _)| name == &model.name)
                     .and_then(|(_, cap)| cap.as_deref())
-                    .map(|raw_cap| match RouterEffort::cap_requested(raw_cap) {
+                    .and_then(|raw_cap| match RouterEffort::cap_requested(raw_cap) {
                         Some(capped) => Some(capped),
                         None => {
                             // Unknown configured effort cap fails closed.
@@ -482,10 +511,10 @@ pub(crate) fn router_candidates_from_entries(
                             None
                         }
                     })
-                    .flatten()
             });
 
-            // L1R-C5: Resolve live benchmark scores via validated cache & source precedence.
+            // L1R-C5: Resolve live benchmark scores via validated cache, common-task normalization,
+            // and source precedence.
             let tasks = lookup_benchmark_tasks(
                 agent,
                 legacy_engine,
@@ -493,7 +522,11 @@ pub(crate) fn router_candidates_from_entries(
                 active_benchmark,
                 stored.as_ref(),
             );
-            let (task_quality, capability) = derive_quality_and_capability(model, tasks);
+            let normalized_score = prepared_scores
+                .as_ref()
+                .and_then(|map| map.get(&model.name).copied());
+            let (task_quality, capability) =
+                derive_quality_and_capability(model, tasks, normalized_score);
 
             // Real pricing from catalog or packaged `families.json`; never name-based guessing.
             let total_price = model
@@ -548,6 +581,7 @@ pub(crate) fn router_candidates_from_entries(
         score_source,
         score_date,
         score_credit,
+        score_meta_by_agent,
         notices,
     }
 }
@@ -572,7 +606,9 @@ fn lookup_benchmark_tasks<'a>(
     if let Some(tasks) = lookup_in(active) {
         return Some(tasks);
     }
-    if let Some(benchmarks) = stored {
+    if legacy_engine.is_none()
+        && let Some(benchmarks) = stored
+    {
         if let Some(aa) = &benchmarks.aa
             && let Some(tasks) = lookup_in(aa)
         {
@@ -590,9 +626,21 @@ fn lookup_benchmark_tasks<'a>(
 fn derive_quality_and_capability(
     model: &catalog::Model,
     tasks: Option<&benchmarks::Tasks>,
+    normalized_score: Option<f64>,
 ) -> (f64, f64) {
     if let (Some(q), Some(cap)) = (model.task_quality, model.capability) {
         return (q, cap);
+    }
+    if let Some(norm) = normalized_score.filter(|v| v.is_finite()) {
+        // `scores::prepare` min-max normalizes relative rank within a family to `[0.0, 1.0]`;
+        // anchor into `[0.40, 1.00]` so the lowest-ranked scored model retains its non-zero
+        // baseline quality for cost/speed tradeoffs while preserving strict monotonic order.
+        let q = (0.40 + 0.60 * norm.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+        let cap = capability_composite(q, model);
+        return (
+            model.task_quality.unwrap_or(q),
+            model.capability.unwrap_or(cap),
+        );
     }
     let Some(tasks) = tasks.filter(|t| !t.is_empty()) else {
         // Conservative unscored prior so unscored IDs never silently outrank benchmarked models.
@@ -642,16 +690,17 @@ fn derive_quality_and_capability(
 fn capability_composite(base_score: f64, model: &catalog::Model) -> f64 {
     let mut breadth = 0.0_f64;
     let mut checks = 0.0_f64;
-    for flag in [
+    for supported in [
         model.supports_tools,
         model.supports_vision,
         model.supports_structured_output,
-    ] {
-        if let Some(supported) = flag {
-            checks += 1.0;
-            if supported {
-                breadth += 1.0;
-            }
+    ]
+    .into_iter()
+    .flatten()
+    {
+        checks += 1.0;
+        if supported {
+            breadth += 1.0;
         }
     }
     if let Some(ctx) = model.context_window {

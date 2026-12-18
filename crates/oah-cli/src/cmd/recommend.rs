@@ -284,7 +284,7 @@ fn parse_source_args<'a>(args: &[&'a str]) -> Result<Option<Options<'a>>, String
 enum RouterSummary {
     Selected {
         #[serde(flatten)]
-        output: RouterOutput,
+        output: Box<RouterOutput>,
     },
     Refused {
         #[serde(flatten)]
@@ -396,6 +396,28 @@ impl fmt::Display for Report<'_> {
             if let Some(credit) = &model.score_credit {
                 writeln!(f, "  credit: {credit}")?;
             }
+        } else if let Some(router) = &self.router {
+            match router {
+                RouterSummary::Selected { output } => {
+                    writeln!(
+                        f,
+                        "OAH_ROUTER_SELECTED agent={} model={} effort={} tier={} shape={} score={:.3}",
+                        output.selected.agent.as_str(),
+                        output.selected.model_id,
+                        output.selected.effort.as_str(),
+                        output.stage1.tier.as_str(),
+                        output.stage1.shape.as_str(),
+                        output.selected.score,
+                    )?;
+                }
+                RouterSummary::Refused { refusal } => {
+                    writeln!(
+                        f,
+                        "OAH_ROUTER_REFUSED code={} rejected={} reason={}",
+                        refusal.code, refusal.rejected_count, refusal.message
+                    )?;
+                }
+            }
         }
         Ok(())
     }
@@ -454,7 +476,9 @@ fn report<'a>(options: &Options<'a>) -> Result<Report<'a>, String> {
             stderr,
         )?;
         let router_summary = judged.routing.map(|res| match res {
-            Ok(output) => RouterSummary::Selected { output },
+            Ok(output) => RouterSummary::Selected {
+                output: Box::new(output),
+            },
             Err(refusal) => RouterSummary::Refused { refusal },
         });
         (
@@ -505,7 +529,7 @@ fn report<'a>(options: &Options<'a>) -> Result<Report<'a>, String> {
         )?;
         if let Some(routed) = &preview.router {
             report.router = Some(RouterSummary::Selected {
-                output: routed.clone(),
+                output: Box::new(routed.clone()),
             });
         }
         report.model = Some(preview);
