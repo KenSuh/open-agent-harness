@@ -502,8 +502,8 @@ CONCEPT_DIAGRAMS = (
 DIAGRAMS = ("banner", "desktop-start", "features", "how-it-works", "how-it-works-v1", "architecture-build", "architecture-land", "loop-start", "loop-review",
             *CONCEPT_DIAGRAMS)
 DIAGRAM_PAGES = {
-    "README.md": ("banner", "features", "how-it-works-v1"),
-    "README.ko.md": ("banner-ko", "features-ko", "how-it-works-v1-ko"),
+    "README.md": ("banner", "readme-v1.9.0/supervisor-2layer-en", "readme-v1.9.0/search-methods-en", "features", "how-it-works-v1"),
+    "README.ko.md": ("banner-ko", "readme-v1.9.0/supervisor-2layer-ko", "readme-v1.9.0/search-methods-ko", "features-ko", "how-it-works-v1-ko"),
     "docs/how-it-works.md": ("how-it-works", "architecture-build", "architecture-land", "loop-start", "loop-review"),
     "docs/ko/how-it-works.md": ("how-it-works-ko", "architecture-build-ko", "architecture-land-ko", "loop-start-ko", "loop-review-ko"),
     "docs/concepts.md": CONCEPT_DIAGRAMS,

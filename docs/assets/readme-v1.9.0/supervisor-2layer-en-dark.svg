@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 960 620" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="supervisor-2layer-en-dark-title supervisor-2layer-en-dark-desc" id="supervisor-2layer-en-dark">
+<title id="supervisor-2layer-en-dark-title">2-Layer Auto-Supervisor &amp; Any-Agent Root</title>
+<desc id="supervisor-2layer-en-dark-desc">Pick any signed-in coding agent as Root; the built-in Pure Rust daemon handles rule injection, leases, and watchdog alerts at zero token cost.</desc>
+<defs>
+<style>
+#supervisor-2layer-en-dark { font-family: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif; color: #f5f5f5; }
+#supervisor-2layer-en-dark text { font-family: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif; fill: #f5f5f5; }
+#supervisor-2layer-en-dark .title { font-family: "Instrument Serif", Georgia, serif; font-size: 28px; font-weight: 400; }
+#supervisor-2layer-en-dark .node { font-size: 16px; font-weight: 600; }
+#supervisor-2layer-en-dark .sub { font-size: 12px; font-weight: 400; fill: #bfc0c0; }
+#supervisor-2layer-en-dark .zone-label { font-size: 12px; font-family: "Geist Mono", ui-monospace, SFMono-Regular, Consolas, monospace; font-weight: 500; fill: #bfc0c0; }
+#supervisor-2layer-en-dark .tag { font-family: "Geist Mono", ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 8.5px; font-weight: 600; letter-spacing: .08em; fill: #bfc0c0; }
+#supervisor-2layer-en-dark .tag-accent { font-family: "Geist Mono", ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 8.5px; font-weight: 600; letter-spacing: .08em; fill: #f08a59; }
+#supervisor-2layer-en-dark .chip { font-family: "Geist Mono", ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; font-weight: 500; fill: #f5f5f5; }
+#supervisor-2layer-en-dark .ghost { font-family: "Geist Mono", ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 30px; font-weight: 600; fill: #f5f5f5; opacity: .06; }
+#supervisor-2layer-en-dark .prose { font-size: 12px; font-weight: 400; fill: #bfc0c0; }
+</style>
+<pattern id="supervisor-2layer-en-dark-dots" width="22" height="22" patternUnits="userSpaceOnUse">
+  <circle cx="1" cy="1" r="0.9" fill="#f5f5f5" fill-opacity=".10"/>
+</pattern>
+<marker id="supervisor-2layer-en-dark-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+  <polygon points="0 0, 8 3, 0 6" fill="#bfc0c0"/>
+</marker>
+<marker id="supervisor-2layer-en-dark-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+  <polygon points="0 0, 8 3, 0 6" fill="#f08a59"/>
+</marker>
+</defs>
+<rect width="960" height="620" fill="#2d3142"/>
+<rect width="960" height="620" fill="url(#supervisor-2layer-en-dark-dots)" opacity=".55"/>
+<text x="40" y="46" class="tag">OAH / SUPERVISOR · V1.9.1</text>
+<text x="40" y="84" class="title">2-Layer Auto-Supervisor &amp; Any-Agent Root</text>
+<rect x="40" y="114" width="880" height="114" rx="8" fill="#f5f5f5" fill-opacity=".03" stroke="#f5f5f5" stroke-opacity=".16"/>
+<text x="64" y="142" class="zone-label">LAYER 1 · PICK ANY SIGNED-IN AGENT AS ROOT</text>
+<text x="896" y="142" class="tag-accent" text-anchor="end">8 BUILT-IN + CUSTOM</text>
+<rect x="64" y="182" width="72" height="28" rx="6" fill="#252938" stroke="#bfc0c0" stroke-opacity=".45"/><text x="100.0" y="200" class="chip" text-anchor="middle">Claude</text>
+<rect x="146" y="182" width="72" height="28" rx="6" fill="#252938" stroke="#bfc0c0" stroke-opacity=".45"/><text x="182.0" y="200" class="chip" text-anchor="middle">Codex</text>
+<rect x="228" y="182" width="112" height="28" rx="6" fill="#252938" stroke="#bfc0c0" stroke-opacity=".45"/><text x="284.0" y="200" class="chip" text-anchor="middle">Antigravity</text>
+<rect x="350" y="182" width="72" height="28" rx="6" fill="#252938" stroke="#bfc0c0" stroke-opacity=".45"/><text x="386.0" y="200" class="chip" text-anchor="middle">Grok</text>
+<rect x="432" y="182" width="72" height="28" rx="6" fill="#252938" stroke="#bfc0c0" stroke-opacity=".45"/><text x="468.0" y="200" class="chip" text-anchor="middle">Cursor</text>
+<rect x="514" y="182" width="80" height="28" rx="6" fill="#252938" stroke="#bfc0c0" stroke-opacity=".45"/><text x="554.0" y="200" class="chip" text-anchor="middle">Copilot</text>
+<rect x="604" y="182" width="88" height="28" rx="6" fill="#252938" stroke="#bfc0c0" stroke-opacity=".45"/><text x="648.0" y="200" class="chip" text-anchor="middle">OpenCode</text>
+<rect x="702" y="182" width="72" height="28" rx="6" fill="#252938" stroke="#bfc0c0" stroke-opacity=".45"/><text x="738.0" y="200" class="chip" text-anchor="middle">Gemini</text>
+<path d="M 260,228 L 260,272" fill="none" stroke="#bfc0c0" stroke-width="1.3" marker-end="url(#supervisor-2layer-en-dark-arrow)"/>
+<path d="M 700,228 L 700,272" fill="none" stroke="#f08a59" stroke-width="1.3" marker-end="url(#supervisor-2layer-en-dark-arrow-accent)"/>
+<rect x="40" y="276" width="424" height="86" rx="6" fill="#2d3142" stroke="#bfc0c0" stroke-opacity=".6"/>
+<rect x="56" y="290" width="112" height="16" rx="2" fill="none" stroke="#bfc0c0" stroke-opacity=".4"/>
+<text x="112" y="301" class="tag" text-anchor="middle">PATH A · AUTO HOOK</text>
+<text x="56" y="326" class="node">CLI &amp; Hook Auto-Connect</text>
+<text x="56" y="346" class="sub">oah start · oah checkin · oah finish</text>
+<rect x="496" y="276" width="424" height="86" rx="6" fill="#f08a59" fill-opacity=".12" stroke="#f08a59"/>
+<rect x="512" y="290" width="116" height="16" rx="2" fill="none" stroke="#f08a59" stroke-opacity=".5"/>
+<text x="570" y="301" class="tag-accent" text-anchor="middle">PATH B · MCP DIRECT</text>
+<text x="512" y="326" class="node">oah mcp serve (stdio)</text>
+<text x="512" y="346" class="sub">Auto-registered into detected agents by oah init</text>
+<path d="M 260,362 L 260,404" fill="none" stroke="#bfc0c0" stroke-width="1.3" marker-end="url(#supervisor-2layer-en-dark-arrow)"/>
+<path d="M 700,362 L 700,404" fill="none" stroke="#f08a59" stroke-width="1.3" marker-end="url(#supervisor-2layer-en-dark-arrow-accent)"/>
+<rect x="40" y="408" width="880" height="156" rx="8" fill="#f5f5f5" fill-opacity=".03" stroke="#f5f5f5" stroke-opacity=".16"/>
+<text x="64" y="436" class="zone-label">LAYER 2 · BUILT-IN PURE RUST SUPERVISOR (0 TOKEN COST)</text>
+<rect x="64" y="452" width="264" height="94" rx="6" fill="#2d3142" fill-opacity="1" stroke="#bfc0c0" stroke-opacity=".55"/>
+<rect x="78" y="464" width="52" height="16" rx="2" fill="none" stroke="#bfc0c0" stroke-opacity=".45"/>
+<text x="104" y="475" class="tag" text-anchor="middle">INJECT</text>
+<text x="314" y="486" class="ghost" text-anchor="end">01</text>
+<text x="78" y="506" class="node">Auto-Injection</text>
+<text x="78" y="528" class="sub">Syncs rules, SKILL.md &amp; MCPs per task.</text>
+<rect x="348" y="452" width="264" height="94" rx="6" fill="#2d3142" fill-opacity="1" stroke="#bfc0c0" stroke-opacity=".55"/>
+<rect x="362" y="464" width="52" height="16" rx="2" fill="none" stroke="#bfc0c0" stroke-opacity=".45"/>
+<text x="388" y="475" class="tag" text-anchor="middle">GUARD</text>
+<text x="598" y="486" class="ghost" text-anchor="end">02</text>
+<text x="362" y="506" class="node">Mechanical Guardrails</text>
+<text x="362" y="528" class="sub">Path leases, effort ≤ high, raw-evidence gates.</text>
+<rect x="632" y="452" width="264" height="94" rx="6" fill="#f08a59" fill-opacity=".12" stroke="#f08a59" stroke-opacity=".95"/>
+<rect x="646" y="464" width="52" height="16" rx="2" fill="none" stroke="#f08a59" stroke-opacity=".45"/>
+<text x="672" y="475" class="tag-accent" text-anchor="middle">WATCH</text>
+<text x="882" y="486" class="ghost" text-anchor="end">03</text>
+<text x="646" y="506" class="node">Event-Driven Watchdog</text>
+<text x="646" y="528" class="sub">Detects stalls &amp; traps; auto-shuts down idle.</text>
+<text x="40" y="596" class="prose">Local same-user IPC only (UDS / Windows owner-DACL) · Opt out anytime with --no-supervisor</text>
+</svg>
