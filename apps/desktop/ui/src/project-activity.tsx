@@ -1,11 +1,11 @@
-// 한국어: 프로젝트 활동 화면 — 작업 중(세션별 탭·고치는 곳과 1차·2차 영향 카드 그림)·검증(게이트별·세션별 증거)·자동 진행(준비·규칙·리스·게이트)을 실제 응답으로만 그린다. 요청은 프로젝트 ID 와 요청 번호에 묶이고 지난 프로젝트의 답은 버린다.
+// 한국어: 프로젝트 활동 화면 — 작업 중(세션별 탭·고치는 곳과 1차·2차 영향 카드 그림)·검증(게이트별·세션별 증거)을 실제 응답으로만 그린다. 요청은 프로젝트 ID 와 요청 번호에 묶이고 지난 프로젝트의 답은 버린다.
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import type { ErrorDto, RulesStateDto } from "./contract";
+import type { ErrorDto } from "./contract";
 import { AGENT_LABELS, isAgentId } from "./agentIdentity";
 import { AgentMark, FeatureArt } from "./brand";
 import { Icon, type IconName } from "./icons";
 import { LeadCard, PageHead, Seal, type SealTone } from "./page-head";
-import { CoreText, rich, useI18n, useT, type Locale, type MessageId, type Translate } from "./i18n";
+import { CoreText, rich, useI18n, useT, type Locale, type MessageId } from "./i18n";
 import { useActivityText, type ActivityMessage } from "./i18n/activity";
 import "./project-activity.css";
 import {
@@ -18,8 +18,6 @@ import {
   type ImpactEdgeBinding,
   type SessionRow,
 } from "./projectActivity";
-import { overallOf, type Overall, type ProjectSetup } from "./projectSetup";
-import { usePreparation } from "./project-setup";
 import { toErrorDto, type Transport } from "./transport/types";
 import type { ActivityReader } from "./activity-reader";
 
@@ -950,7 +948,7 @@ function GateSession({ gate, sessions }: { gate: GateRow; sessions: readonly Ses
       <span className="gt-dash" aria-hidden="true" />
       <span>
         <b>{at(landing ? "Before merge" : "No session recorded")}</b>
-        <small>{at(landing ? "Runs at landing, not in a session." : gate.state === "pending" ? "Run it with the approved CLI." : "The ledger names no session.")}</small>
+        <small>{at(landing ? "Runs at landing, not in a session." : gate.state === "pending" ? "Run via Supervisor or OAH CLI." : "The ledger names no session.")}</small>
       </span>
     </span>
   );
@@ -1023,7 +1021,7 @@ function GateDetails({ gate, sessions, id }: { gate: GateRow; sessions: readonly
       {RUNNABLE.includes(gate.state) || gate.state === "invalid" ? (
         <>
           <h5>{at("To run it")}</h5>
-          <p className="muted">{at("OAH does not run project commands from this screen. Read the CHECK line in the ledger, then run this in the project's terminal; the CLI asks for your approval before it runs anything.")}</p>
+          <p className="muted">{at("Connected agents record gate checks through OAH when they verify work. To run this gate from a terminal, use the command below.")}</p>
           <RunHow gate={gate} check={gate.state === "invalid" ? "status" : "check"} />
         </>
       ) : null}
@@ -1078,7 +1076,7 @@ function gateKey(gate: GateRow): string {
   return gate.ledger + "#" + gate.id + "@" + (gate.session_id ?? "");
 }
 
-function attentionOf(counts: Record<GateState, number>): number {
+export function attentionOf(counts: Record<GateState, number>): number {
   return NEEDS_ATTENTION.reduce((sum, state) => sum + counts[state], 0);
 }
 
@@ -1187,7 +1185,7 @@ export function VerificationView({ activityReader, projectId, focusSession }: { 
             <>
               <div className="gt-box" data-failures={failures.length}>
                 <strong>{at("{count} gates failed or need attention", { count: failures.length })}</strong>
-                <p>{at("A failed gate stays in the ledger. Fix the cause, then run the check again with the approved CLI.")}</p>
+                <p>{at("A failed gate stays in the ledger. Fix the cause, then re-run the check via Supervisor or OAH CLI.")}</p>
               </div>
               {ledgerGroups(failures)}
             </>
@@ -1308,146 +1306,6 @@ export function VerificationView({ activityReader, projectId, focusSession }: { 
       <ActivityRefreshing read={read} />
       <span id={ids + "-title"} className="visually-hidden">{t("Verification")}</span>
       {body}
-    </section>
-  );
-}
-
-const OVERALL_TEXT: Record<Overall, MessageId> = {
-  none: "Not prepared yet",
-  checking: "Checking preparation…",
-  running: "Preparing…",
-  attention: "Needs attention",
-  ready: "Prepared",
-  "ready-no-map": "Wiki ready",
-  stopped: "Stopped",
-};
-
-type StepTone = "done" | "attention" | "waiting" | "unavailable";
-const TONE_SIGN: Record<StepTone, string> = { done: "✓", attention: "!", waiting: "○", unavailable: "–" };
-
-function ProgressStep({ tone, title, detail, action }: { tone: StepTone; title: string; detail: ReactNode; action: ReactNode }) {
-  return (
-    <li className="auto-step" data-tone={tone}>
-      <span className="prep-sign" aria-hidden="true">{TONE_SIGN[tone]}</span>
-      <div className="prep-step-body">
-        <p className="prep-step-title">
-          <strong>{title}</strong>
-        </p>
-        <div className="prep-step-detail">{detail}</div>
-      </div>
-      {action}
-    </li>
-  );
-}
-
-function rulesText(rules: Read<RulesStateDto>, t: Translate): { tone: StepTone; text: string } {
-  if (rules.phase === "loading") return { tone: "waiting", text: t("Checking the managed rules…") };
-  if (rules.phase === "error") return { tone: "unavailable", text: t("The managed rules could not be checked.") };
-  const value = rules.value;
-  if (value.error) return { tone: "attention", text: t("The managed rules could not be checked.") };
-  if (value.synced) return { tone: "done", text: t("The rules files carry the managed workflow block.") };
-  // The lifecycle steps are previewed and written by the existing Rules Sync on Team Workflow.
-  return {
-    tone: "attention",
-    text: value.drift.length === 1
-      ? t("1 rules file differs from the managed block. Preview it before applying.")
-      : t("{count} rules files differ from the managed block. Preview them before applying.", { count: value.drift.length }),
-  };
-}
-
-export type AutoTarget = "preparation" | "team-workflow" | "working" | "verification";
-
-/**
- * Auto Progress: whether OAH's managed workflow is set up to follow the work, read from the real preparation, rules
- * state, leases and gates. It starts nothing; each step routes to the page that shows or changes it.
- */
-export function AutoProgressView({ transport, projectId, setup, activityReader, onOpen }: {
-  transport: Transport;
-  projectId: string;
-  setup: ProjectSetup;
-  activityReader: ActivityReader;
-  onOpen: (target: AutoTarget) => void;
-}) {
-  const t = useT();
-  const at = useActivityText();
-  const prep = usePreparation(setup, projectId);
-  const overall = overallOf(prep);
-  const [activity, again] = useActivitySnapshot(activityReader);
-  // The rules check reads the open project; an answer that arrives after another project opened is dropped.
-  const [rules, rulesAgain] = useFencedRead<RulesStateDto>(projectId, () => transport.rulesCheck(), () => true);
-  const rule = rulesText(rules, t);
-  const prepTone: StepTone = overall === "ready" || overall === "ready-no-map" ? "done" : overall === "attention" ? "attention" : "waiting";
-  const snapshot = activity.phase === "ready" && activity.value.state === "ready" ? activity.value : null;
-  const active = snapshot?.sessions.filter((session) => session.state === "active").length ?? 0;
-  const expired = snapshot?.sessions.filter((session) => session.state === "expired").length ?? 0;
-  const counts = snapshot ? summary(snapshot.gates) : null;
-  const leaseText = activity.phase === "loading"
-    ? t("Reading this project's leases…")
-    : !snapshot
-      ? t("No lease records can be read for this project.")
-      : t("{active} active, {expired} expired.", { active, expired });
-  const gateText = activity.phase === "loading"
-    ? t("Reading this project's evidence gates…")
-    : !snapshot || !counts
-      ? t("No gate ledger can be read for this project.")
-      : snapshot.gates.length === 0
-        ? t("No evidence gate is recorded in this project yet.")
-        : [
-            t("{passed} passed, {failed} failed, {running} running, {pending} not run, {landing} at landing.", counts),
-            attentionOf(counts) > 0 ? at("{count} need attention.", { count: attentionOf(counts) }) : "",
-            counts.abandoned > 0 ? at("{count} abandoned, not counted as passed.", { count: counts.abandoned }) : "",
-          ].filter(Boolean).join(" ");
-  return (
-    <section className="activity auto-progress" aria-label={t("Auto Progress")}>
-      <ActivityHead title={t("Does OAH follow the work?")} onCheck={() => { again(); rulesAgain(); }} busy={activity.phase === "loading"}
-        lede={t("With the managed rules applied, agents take a lease, record gates and keep the wiki and map current as they work. OAH never runs project code by itself.")} />
-      <ActivityRefreshing read={activity} />
-      {rules.phase === "ready" && !rules.value.synced ? (
-        <LeadCard icon="spark" tone="warn" label={t("Next step")} data={{ "data-lead": "rules" }}
-          title={t("This project follows only part of the work")}
-          text={t("The wiki and the Impact Map are prepared when the project opens. Leases and gates follow only once the managed rules are in the rules files; preview the change before it is written.")}>
-          <button type="button" className="btn" onClick={() => onOpen("team-workflow")}>
-            {t("Preview or Apply Rules")}
-          </button>
-        </LeadCard>
-      ) : null}
-      <p className="notice" data-needs-source-cli>
-        {rich(t("Automatic leases and gate runs need the source CLI ({command}) with its approved gate tooling on this computer. Without it, the rules are written but nothing follows the work."), {
-          command: <code translate="no">oah</code>,
-        })}
-      </p>
-      <ol className="auto-steps">
-        <ProgressStep
-          tone={prepTone}
-          title={t("Wiki and Impact Map")}
-          detail={t(OVERALL_TEXT[overall])}
-          action={<button type="button" onClick={() => onOpen("preparation")}>{t("Open Preparation")}</button>}
-        />
-        <ProgressStep
-          tone={rule.tone}
-          title={t("Managed rules")}
-          detail={rule.text}
-          action={<button type="button" className={rule.tone === "attention" ? "tool-save" : undefined} onClick={() => onOpen("team-workflow")}>{t("Preview or Apply Rules")}</button>}
-        />
-        <ProgressStep
-          tone={activity.phase === "loading" ? "waiting" : snapshot ? (active > 0 ? "done" : "waiting") : "unavailable"}
-          title={t("Leases")}
-          detail={leaseText}
-          action={<button type="button" onClick={() => onOpen("working")}>{t("Open Working")}</button>}
-        />
-        <ProgressStep
-          tone={!counts ? (activity.phase === "loading" ? "waiting" : "unavailable") : counts.failed + attentionOf(counts) > 0 ? "attention" : counts.pending + counts.landing + counts.running > 0 ? "waiting" : snapshot!.gates.length > 0 ? "done" : "waiting"}
-          title={t("Evidence gates")}
-          detail={gateText}
-          action={<button type="button" onClick={() => onOpen("verification")}>{t("Open Verification")}</button>}
-        />
-      </ol>
-      {activity.phase === "error" ? <ErrorLine error={activity.error} onRetry={again} /> : null}
-      {snapshot === null && activity.phase === "ready" && activity.value.reason ? (
-        <p className="muted">
-          {t("Reason reported:")} <code translate="no">{activity.value.reason}</code>
-        </p>
-      ) : null}
     </section>
   );
 }

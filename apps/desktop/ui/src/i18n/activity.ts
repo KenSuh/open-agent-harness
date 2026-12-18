@@ -37,7 +37,7 @@ export const activityKo = {
   // The session column.
   "No session recorded": "맡은 세션 없음",
   "The ledger names no session.": "원장에 적힌 세션이 없습니다.",
-  "Run it with the approved CLI.": "승인한 CLI로 실행합니다.",
+  "Run via Supervisor or OAH CLI.": "슈퍼바이저 또는 OAH CLI로 실행합니다.",
   "Before merge": "병합 전 실행",
   "Runs at landing, not in a session.": "세션이 아니라 착지 때 실행합니다.",
   "Session not listed": "목록에 없는 세션",
@@ -54,8 +54,8 @@ export const activityKo = {
   "Recorded reason": "기록된 이유",
   "The ledger records no reason for this skip.": "원장에 건너뛴 이유가 없습니다.",
   "To run it": "실행하려면",
-  "OAH does not run project commands from this screen. Read the CHECK line in the ledger, then run this in the project's terminal; the CLI asks for your approval before it runs anything.":
-    "OAH는 이 화면에서 프로젝트 명령을 실행하지 않습니다. 원장의 CHECK 줄을 읽은 뒤 프로젝트 터미널에서 아래 명령을 실행하세요. CLI는 무엇이든 실행하기 전에 승인을 묻습니다.",
+  "Connected agents record gate checks through OAH when they verify work. To run this gate from a terminal, use the command below.":
+    "연결된 에이전트는 작업을 검증할 때 OAH로 게이트 결과를 기록합니다. 터미널에서 직접 실행하려면 아래 명령을 사용하세요.",
   "Use the task folder that holds this ledger as {task}.": "{task} 자리에는 이 원장이 든 작업 폴더 이름을 넣습니다.",
   "The ledger records that a check is running now. No output is recorded yet; the result appears here once the ledger records it.":
     "원장에 지금 확인 명령이 돌고 있다고 적혀 있습니다. 기록된 출력은 아직 없고, 원장에 결과가 적히면 여기에 나옵니다.",
@@ -79,8 +79,8 @@ export const activityKo = {
   "No gate is recorded for this session.": "이 세션에 기록된 검증이 없습니다.",
   "Gates with no recorded session": "세션이 기록되지 않은 검증",
   "{count} gates failed or need attention": "실패했거나 확인이 필요한 검증이 {count}개 있습니다",
-  "A failed gate stays in the ledger. Fix the cause, then run the check again with the approved CLI.":
-    "실패한 검증은 지우지 않고 원장에 남습니다. 원인을 고친 뒤 승인한 CLI로 다시 실행하세요.",
+  "A failed gate stays in the ledger. Fix the cause, then re-run the check via Supervisor or OAH CLI.":
+    "실패한 검증은 지우지 않고 원장에 남습니다. 원인을 고친 뒤 슈퍼바이저 또는 OAH CLI로 다시 실행하세요.",
   "No gate failed or needs attention.": "실패했거나 확인이 필요한 검증이 없습니다.",
   "{count} need attention.": "{count}개는 확인이 필요합니다.",
   // Working: the impact diagram.

@@ -1,11 +1,9 @@
-// 한국어: 시작 화면(Fable A)과 다음 할 일 화면 — 열기·이어서 하기를 먼저 보이고, 다음 할 일 하나와 준비 단계(폴더·에이전트·규칙·위키·영향 지도)를 실제 응답으로 보인다.
+// 한국어: 시작 화면(Fable A)과 다음 할 일 화면 — 열기·이어서 하기를 먼저 보이고, 다음 할 일 하나와 프로젝트 준비 체크리스트(폴더·에이전트·규칙·위키·영향 지도·MCP 서버) 및 슈퍼바이저 연결을 실제 응답으로 보인다.
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { AgentStatusDto, ErrorDto, ProjectDto, RulesStateDto } from "./contract";
+import type { AgentStatusDto, CliDto, ErrorDto, ProjectDto, RulesStateDto } from "./contract";
 import { FeatureArt, type Feature } from "./brand";
 import { Icon, type IconName } from "./icons";
 import { LeadCard, PageHead, Seal, Track, type SealTone, type TrackStep } from "./page-head";
-import { ActivityRefreshing, summary, useActivitySnapshot } from "./project-activity";
-import type { ActivityReader } from "./activity-reader";
 import { CoreText, rich, useT, type MessageId, type Translate } from "./i18n";
 import type { RecentProjectDto } from "./projectActivity";
 import { overallOf, projectNameOf, type Preparation, type ProjectSetup } from "./projectSetup";
@@ -15,11 +13,11 @@ import { toErrorDto, type Transport } from "./transport/types";
 import type { Load } from "./useController";
 
 /** Where a step's action goes; the shell turns it into a page. */
-export type HomeTarget = "agents" | "team-workflow" | "wiki" | "impact" | "working" | "verification" | "project-tools" | "next";
+export type HomeTarget = "agents" | "team-workflow" | "wiki" | "impact" | "working" | "verification" | "supervisor" | "project-tools" | "settings" | "next";
 
 type Tone = "done" | "running" | "attention" | "waiting" | "unavailable";
 const SEAL: Record<Tone, SealTone> = { done: "ok", running: "run", attention: "warn", waiting: "idle", unavailable: "idle" };
-const STEP_ICON: Record<Step["key"], IconName> = { folder: "folder", agents: "bot", rules: "flow", wiki: "book", map: "map" };
+const STEP_ICON: Record<Step["key"], IconName> = { folder: "folder", agents: "bot", rules: "flow", wiki: "book", map: "map", mcp: "plug" };
 const TONE_TEXT: Record<Tone, MessageId> = {
   done: "Complete",
   running: "In progress",
@@ -29,7 +27,7 @@ const TONE_TEXT: Record<Tone, MessageId> = {
 };
 
 interface Step {
-  readonly key: "folder" | "agents" | "rules" | "wiki" | "map";
+  readonly key: "folder" | "agents" | "rules" | "wiki" | "map" | "mcp";
   readonly feature: Feature | null;
   readonly title: MessageId;
   readonly tone: Tone;
@@ -133,6 +131,40 @@ function mapStep(prep: Preparation | undefined, t: Translate, open: (target: Hom
   };
 }
 
+function mcpStep(cli: Load<CliDto | null>, t: Translate, open: (target: HomeTarget) => void): Step {
+  const base = { key: "mcp" as const, feature: null, title: "MCP server" as MessageId };
+  const cmd = { command: <code translate="no">oah mcp serve</code> };
+  if (cli.status === "loading") {
+    return { ...base, tone: "running", detail: rich(t("Checking bundled CLI for {command}…"), cmd), action: null };
+  }
+  if (cli.status === "error") {
+    return {
+      ...base,
+      tone: "attention",
+      detail: rich(t("Could not check the bundled CLI for {command}. Open Settings to retry or inspect CLI status."), cmd),
+      action: { label: "Open Settings", run: () => open("settings") },
+    };
+  }
+  const value = cli.value;
+  if (value && (value.state === "copied" || value.state === "unchanged")) {
+    return { ...base, tone: "done", detail: rich(t("Ready to serve {command} and launch the built-in Supervisor."), cmd), action: null };
+  }
+  if (value === null) {
+    return {
+      ...base,
+      tone: "waiting",
+      detail: rich(t("Bundled CLI setup has not run yet. Check Settings to enable {command}."), cmd),
+      action: { label: "Open Settings", run: () => open("settings") },
+    };
+  }
+  return {
+    ...base,
+    tone: "attention",
+    detail: rich(t("Set up the bundled CLI in Settings before connecting {command}."), cmd),
+    action: { label: "Open Settings", run: () => open("settings") },
+  };
+}
+
 function StepRow({ step }: { step: Step }) {
   const t = useT();
   return (
@@ -206,7 +238,14 @@ function RecentList({ read, current, busy, onOpen, open, onToggle }: {
   );
 }
 
-function useSteps(transport: Transport, project: ProjectDto | null, agents: Load<AgentStatusDto[]>, setup: ProjectSetup, open: (target: HomeTarget) => void): Step[] | null {
+function useSteps(
+  transport: Transport,
+  project: ProjectDto | null,
+  agents: Load<AgentStatusDto[]>,
+  setup: ProjectSetup,
+  cli: Load<CliDto | null>,
+  open: (target: HomeTarget) => void,
+): Step[] | null {
   const t = useT();
   const projectId = project?.id ?? null;
   const rules = useRules(transport, projectId);
@@ -219,10 +258,11 @@ function useSteps(transport: Transport, project: ProjectDto | null, agents: Load
     rulesStep(rules, t, open),
     wikiStep(prep, t, open, prepare),
     mapStep(prep, t, open),
+    mcpStep(cli, t, open),
   ];
 }
 
-/** Where first setup stands: the folder, then agents and rules, then the wiki and map result. */
+/** Where first setup stands: the folder, then agents and rules, then the wiki, map, and MCP result. */
 function trackOf(steps: readonly Step[] | null, t: Translate): TrackStep[] {
   const folder: TrackStep["state"] = steps ? "done" : "current";
   const of = (keys: readonly Step["key"][]): TrackStep["state"] => {
@@ -233,7 +273,7 @@ function trackOf(steps: readonly Step[] | null, t: Translate): TrackStep[] {
     return "current";
   };
   const check = of(["agents", "rules"]);
-  const result = of(["wiki", "map"]);
+  const result = of(["wiki", "map", "mcp"]);
   return [
     { key: "folder", label: t("Pick a folder"), state: folder },
     { key: "check", label: t("Check agents and rules"), state: check },
@@ -245,12 +285,13 @@ function trackOf(steps: readonly Step[] | null, t: Translate): TrackStep[] {
  * Start (Fable A). It leads with opening a project and continuing the last one, shows how first setup proceeds, and
  * lists the remembered projects. It starts nothing by itself; opening goes through the native picker or a stored ID.
  */
-export function Home({ transport, project, busy, agents, setup, onOpenProject, onOpenRecent, onOpen }: {
+export function Home({ transport, project, busy, agents, setup, cli, onOpenProject, onOpenRecent, onOpen }: {
   transport: Transport;
   project: ProjectDto | null;
   busy: boolean;
   agents: Load<AgentStatusDto[]>;
   setup: ProjectSetup;
+  cli: Load<CliDto | null>;
   onOpenProject: () => void;
   onOpenRecent: (id: string) => void;
   onOpen: (target: HomeTarget) => void;
@@ -258,7 +299,7 @@ export function Home({ transport, project, busy, agents, setup, onOpenProject, o
   const t = useT();
   const projectId = project?.id ?? null;
   const recent = useRecent(transport, projectId);
-  const steps = useSteps(transport, project, agents, setup, onOpen);
+  const steps = useSteps(transport, project, agents, setup, cli, onOpen);
   const remembered = recent.phase === "ready" ? recent.value.filter((item) => !project || (item.id !== project.id && item.root !== project.root)) : [];
   const last = project ? null : (remembered[0] ?? null);
   const [recentOpen, setRecentOpen] = useState(false);
@@ -327,37 +368,33 @@ function Crumb0() {
 }
 
 /**
- * Next Step: the open project's single next action, how first setup stands, each preparation step with its own
- * action, and the work in progress read from the project's leases and gates. It starts nothing by itself.
+ * Next Step: the open project's readiness & setup checklist (folder, agents, managed rules, Wiki, Impact Map, and
+ * MCP `oah mcp serve` readiness), single next recommended action, and direct handoff to Supervisor once ready.
  */
-export function NextStep({ transport, project, agents, setup, activityReader, onOpen }: {
+export function NextStep({ transport, project, agents, setup, cli, onOpen }: {
   transport: Transport;
   project: ProjectDto;
   agents: Load<AgentStatusDto[]>;
   setup: ProjectSetup;
-  activityReader: ActivityReader;
+  cli: Load<CliDto | null>;
   onOpen: (target: HomeTarget) => void;
 }) {
   const t = useT();
-  const steps = useSteps(transport, project, agents, setup, onOpen)!;
+  const steps = useSteps(transport, project, agents, setup, cli, onOpen)!;
   const prep = usePreparation(setup, project.id);
-  const [activity] = useActivitySnapshot(activityReader);
   const next = steps.find((step) => step.action !== null && (step.tone === "attention" || step.tone === "waiting")) ?? null;
   const overall = overallOf(prep);
   const allDone = next === null && steps.every((step) => step.tone === "done" || step.tone === "unavailable");
   const left = steps.filter((step) => step.tone !== "done" && step.tone !== "unavailable").length;
-  const snapshot = activity.phase === "ready" && activity.value.state === "ready" ? activity.value : null;
-  const counts = snapshot ? summary(snapshot.gates) : null;
-  const active = snapshot?.sessions.filter((session) => session.state === "active").length ?? 0;
-  const expired = snapshot?.sessions.filter((session) => session.state === "expired").length ?? 0;
+  const mcpCmd = { command: <code translate="no">oah mcp serve</code> };
   return (
     <div className="home next-step" data-home="project" data-prep={overall}>
       <PageHead
         feature="folder"
         title={allDone ? t("This project is ready") : left === 1 ? t("One step is left before this project is ready") : t("{count} steps are left before this project is ready", { count: left })}
-        lede={t("Where this project's preparation stands, and what is in progress in it. Checking only reads the project; nothing changes until you choose an action.")}
+        lede={rich(t("Project readiness checklist for agents, rules, Wiki, Impact Map, and MCP ({command}). Once ready, open Supervisor for live automation."), mcpCmd)}
       />
-      <div className="home-next" data-next={next?.key ?? (allDone ? "working" : "wait")}>
+      <div className="home-next" data-next={next?.key ?? (allDone ? "supervisor" : "wait")}>
         {next ? (
           <LeadCard feature={next.feature ?? "folder"} tone="warn" label={t("Next step")} title={t(next.title)} text={next.detail}>
             <button type="button" className="btn" data-home-next onClick={next.action!.run}>
@@ -365,9 +402,9 @@ export function NextStep({ transport, project, agents, setup, activityReader, on
             </button>
           </LeadCard>
         ) : allDone ? (
-          <LeadCard feature="lease" label={t("Next step")} title={t("This project is ready")} text={t("This project is ready. See what agents are working on.")}>
-            <button type="button" className="btn" data-home-next onClick={() => onOpen("working")}>
-              {t("Open Working")}
+          <LeadCard icon="bot" label={t("Next step")} title={t("This project is ready")} text={t("Setup is complete. Open Supervisor to follow live workers, leases, and evidence gates.")}>
+            <button type="button" className="btn" data-home-next onClick={() => onOpen("supervisor")}>
+              {t("Open Supervisor")}
             </button>
           </LeadCard>
         ) : (
@@ -376,7 +413,7 @@ export function NextStep({ transport, project, agents, setup, activityReader, on
       </div>
       <section className="sect home-readiness" aria-labelledby="home-readiness-title">
         <h2 id="home-readiness-title">{t("Project readiness")}</h2>
-        <p>{t("The wiki, the Impact Map, the agents and the managed rules of this project.")}</p>
+        <p>{rich(t("Agents, managed rules, Wiki, Impact Map, and MCP ({command}) readiness for this project."), mcpCmd)}</p>
         <Track steps={trackOf(steps, t)} label={t("First setup")} />
         <ol className="ledger home-steps">
           {steps.map((step) => (
@@ -384,40 +421,22 @@ export function NextStep({ transport, project, agents, setup, activityReader, on
           ))}
         </ol>
       </section>
-      <section className="sect" aria-labelledby="home-progress-title">
-        <h2 id="home-progress-title">{t("In progress in this project")}</h2>
-        <ActivityRefreshing read={activity} />
+      <section className="sect" aria-labelledby="home-supervisor-title" data-next-supervisor-handoff="">
+        <h2 id="home-supervisor-title">{t("Live automation")}</h2>
         <ul className="ledger home-progress">
-          <li data-progress="working">
-            <FeatureArt feature="lease" size={30} />
+          <li data-handoff="supervisor">
+            <span className="glyph"><Icon name="bot" /></span>
             <div className="what">
-              <strong>{t("Working")}</strong>
-              <p>{activity.phase === "loading" ? t("Reading this project's leases…") : snapshot ? t("{active} active, {expired} expired.", { active, expired }) : t("No lease records can be read for this project.")}</p>
-            </div>
-            <div className="side">
-              <button type="button" className="more" onClick={() => onOpen("working")}>
-                {t("Open Working")}
-                <Icon name="right" size={14} />
-              </button>
-            </div>
-          </li>
-          <li data-progress="verification">
-            <FeatureArt feature="gates" size={30} />
-            <div className="what">
-              <strong>{t("Verification")}</strong>
+              <strong>{t("Supervisor")}</strong>
               <p>
-                {activity.phase === "loading"
-                  ? t("Reading this project's evidence gates…")
-                  : !counts
-                    ? t("No gate ledger can be read for this project.")
-                    : snapshot!.gates.length === 0
-                      ? t("No evidence gate is recorded in this project yet.")
-                      : t("{passed} passed, {failed} failed, {running} running, {pending} not run, {landing} at landing.", counts)}
+                {allDone
+                  ? rich(t("Built-in auto-start Supervisor follows active workers, leases, and evidence gates via {command}."), mcpCmd)
+                  : rich(t("Once setup is complete, Supervisor coordinates live workers, leases, and evidence gates via {command}."), mcpCmd)}
               </p>
             </div>
             <div className="side">
-              <button type="button" className="more" onClick={() => onOpen("verification")}>
-                {t("Open Verification")}
+              <button type="button" className="more" data-open-supervisor="" onClick={() => onOpen("supervisor")}>
+                {t("Open Supervisor")}
                 <Icon name="right" size={14} />
               </button>
             </div>
