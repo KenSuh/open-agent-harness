@@ -2,28 +2,36 @@ pub(crate) mod breaker;
 #[cfg(test)]
 mod tests;
 
+use crate::agents::{Probe, SystemProbe};
 use crate::app::Ctx;
 use crate::config::{SourceConfig, SourceTable, SourceValue, Value};
-use crate::dto::{JevApprovalScope, rfc3339_utc};
+use crate::dto::rfc3339_utc;
 use crate::fsx;
-#[allow(unused_imports)]
-use crate::net::{Client, Token, jev_difficulty};
 use crate::paths::{PathsErrorKind, ProjectKind, locate_project};
-use crate::project_tools::jev_project::{RerankAdmission, admit_rerank, rerank_settings};
+use crate::project_tools::jev_project::rerank_settings;
+use crate::router::{
+    RouterInput, RouterOutput, RouterRefusal,
+    discovery::discover_agents,
+    ranker::RouterProfile,
+    route,
+    signals::{PROMPT_SCAN_CHAR_LIMIT, SignalInput, Stage1Result, bound_scan_window, score_stage1},
+    to_worker_tier,
+};
+use crate::stored_models::{SelectionSettings, router_candidates_checked};
 use crate::worker_tier::{Axes, Recommendation, Tier, floor_tier, recommend};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 const REQUEST_LIMIT: u64 = 1024 * 1024;
-const NOTICE: &str = "OAH_RERANK_SCOPE_WIDENED: Jev now receives this task's Intent text and Scope paths (up to 16,000 characters) to judge its difficulty; set enabled = false under [rerank] to stop it.";
-const NOTICE_MARKER: &str = "OAH_RERANK_SCOPE_WIDENED shown\n";
+const JEV_DISABLED_REASON: &str = "disabled-local-router";
 
 pub struct Request<'a, 'scope> {
     pub kind: &'a str,
@@ -39,13 +47,18 @@ pub struct Judged<'a> {
     pub axes: Axes<'a>,
     pub rule: Recommendation,
     pub tier: Tier,
+    pub tier_source: &'static str,
     pub used: bool,
     pub jev: Jev,
+    pub local_router: Option<Stage1Result>,
+    pub routing: Option<Result<RouterOutput, RouterRefusal>>,
+    pub work_text: String,
+    pub full_bytes: usize,
     pub reasons: Vec<String>,
     pub warning: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Jev {
     pub status: String,
     pub tier: Option<Tier>,
@@ -54,7 +67,7 @@ pub struct Jev {
 }
 
 impl Jev {
-    fn unused(reason: &str, truncated: bool) -> Self {
+    pub fn unused(reason: &str, truncated: bool) -> Self {
         Self {
             status: format!("unused({reason})"),
             tier: None,
@@ -64,19 +77,24 @@ impl Jev {
     }
 }
 
+/// Judge a `design` or `packet` request file using the Pure Rust 3-stage local router.
+///
+/// Runs completely outside Jev remote admission, credential lookup, circuit-breaker
+/// reservations, daily quota accounting, and remote transmission notices.
 pub fn judge<'a>(
     ctx: &Ctx<'_>,
     request: Request<'a, '_>,
-    notice: impl FnOnce(&str),
+    _notice: impl FnOnce(&str),
 ) -> Result<Judged<'a>, String> {
-    judge_with(ctx, request, notice, |admission| admission.key(ctx))
+    let probe = SystemProbe::new(ctx.env);
+    judge_with_probe(ctx, &probe, request)
 }
 
-fn judge_with<'a>(
+/// Same as [`judge`], accepting an explicit [`Probe`] seam for deterministic offline testing.
+pub fn judge_with_probe<'a>(
     ctx: &Ctx<'_>,
+    probe: &dyn Probe,
     request: Request<'a, '_>,
-    notice: impl FnOnce(&str),
-    key: impl FnOnce(&RerankAdmission) -> Result<Token, &'static str>,
 ) -> Result<Judged<'a>, String> {
     let check_cancel = || {
         ctx.cancel
@@ -124,47 +142,107 @@ fn judge_with<'a>(
             "OAH_CONFIG_INVALID: .oah/config.toml: rerank.difficulty_min_confidence = {threshold} must be a number from 0 to 1, such as 0.6; change it, or remove it to use the default 0.6"
         )));
     }
-    let probe = DifficultyProbe {
-        root: &project.root,
-        state,
-        config: &config,
-        settings: &settings,
-        breaker: breaker::Breaker::new(state, &settings).map_err(config_error)?,
-        work: Work::new(&text, &scope),
-        threshold,
-    };
-    let (mut jev, warning) = probe.run(ctx, axes, notice, key)?;
-    let (tier, used, reasons) = if let Some(advised) = jev.tier {
-        if let Some(confidence) = jev.confidence.filter(|confidence| *confidence >= threshold) {
-            let floor = floor_tier(request.kind);
-            let mut reasons = vec![format!(
-                "jev {} at confidence {}",
-                advised.as_str(),
-                confidence_text(confidence)
-            )];
-            if advised < floor {
-                reasons.push(format!(
-                    "floor {}: jev asked {}",
-                    floor.as_str(),
-                    advised.as_str()
-                ));
-            }
-            (advised.max(floor), true, reasons)
-        } else {
-            jev.status = format!(
-                "below-threshold {}",
-                jev.confidence
-                    .map_or_else(|| "none".into(), confidence_text)
-            );
-            fallback(request.kind, rule.tier, &jev.status)
-        }
+    // Validate circuit-breaker config fields without reserving or reading/mutating quota.
+    let _ = breaker::Breaker::new(state, &settings).map_err(config_error)?;
+
+    let work = Work::new(&text, &scope);
+    let warning = work.secret.map(|part| {
+        format!(
+            "OAH_LOCAL_PRIVACY_NOTE: a privacy rule matched {part}; local routing stayed offline and no request text was transmitted or written to judgement records"
+        )
+    });
+
+    check_cancel()?;
+    let jev = Jev::unused(JEV_DISABLED_REASON, false);
+    let floor = floor_tier(request.kind);
+
+    let (tier, tier_source, used, local_router, routing, reasons) = if work.text.is_empty() {
+        let fallback_tier = rule.tier.max(floor);
+        (
+            fallback_tier,
+            "rules",
+            false,
+            None,
+            None,
+            vec!["local-router skipped: empty request; using rule tier".to_owned()],
+        )
     } else {
-        fallback(request.kind, rule.tier, &jev.status)
+        let stage1 = score_stage1(&SignalInput {
+            prompt: &work.text,
+            full_prompt_bytes: Some(work.full_bytes),
+            kind_hint: Some(request.kind),
+            ..Default::default()
+        });
+        let advised = to_worker_tier(stage1.tier);
+        let effective_tier = advised.max(floor);
+        let mut reasons = vec![format!(
+            "local-router tier={} raw_tier={} effort={} shape={} score={:.3}",
+            stage1.tier.as_str(),
+            stage1.raw_tier.as_str(),
+            stage1.effort.as_str(),
+            stage1.shape.as_str(),
+            stage1.weighted_score,
+        )];
+        if to_worker_tier(stage1.raw_tier) < floor {
+            reasons.push(format!(
+                "policy floor {}: kind {} (prompt raw_tier={})",
+                floor.as_str(),
+                request.kind,
+                stage1.raw_tier.as_str()
+            ));
+        }
+
+        // Run all 3 stages end-to-end against verified local agent probe state & live catalog.
+        let selection_settings = SelectionSettings::from_config(&config).ok();
+        let router_profile = selection_settings
+            .as_ref()
+            .map(|s| s.router_profile())
+            .unwrap_or(RouterProfile::Auto);
+        let fetch_scores = selection_settings
+            .as_ref()
+            .is_none_or(|s| s.fetch_scores_enabled());
+        let discovery = discover_agents(probe, &BTreeMap::new(), None);
+        let signed_in = discovery.signed_in_agents();
+        let candidates = router_candidates_checked(state, fetch_scores, selection_settings.as_ref())
+            .map(|pool| pool.candidates)
+            .unwrap_or_default();
+        let routed = route(
+            &RouterInput {
+                prompt: &work.text,
+                full_prompt_bytes: Some(work.full_bytes),
+                kind_hint: Some(request.kind),
+                profile: router_profile,
+                ..RouterInput::default()
+            },
+            &candidates,
+            &signed_in,
+        );
+
+        (
+            effective_tier,
+            "local-router",
+            true,
+            Some(stage1),
+            Some(routed),
+            reasons,
+        )
     };
+
     let record = json!({
-        "kind": request.kind, "rule_tier": rule.tier, "jev_tier": jev.tier,
-        "jev_confidence": jev.confidence, "jev_status": jev.status, "tier": tier,
-        "at": rfc3339_utc(SystemTime::now()), "oah_version": crate::VERSION
+        "kind": request.kind,
+        "rule_tier": rule.tier,
+        "tier_source": tier_source,
+        "local_router_tier": local_router.as_ref().map(|s| s.tier.as_str()),
+        "local_router_raw_tier": local_router.as_ref().map(|s| s.raw_tier.as_str()),
+        "local_router_effort": local_router.as_ref().map(|s| s.effort.as_str()),
+        "local_router_shape": local_router.as_ref().map(|s| s.shape.as_str()),
+        "local_router_score": local_router.as_ref().map(|s| s.weighted_score),
+        "jev_tier": jev.tier,
+        "jev_confidence": jev.confidence,
+        "jev_status": jev.status,
+        "tier": tier,
+        "at": rfc3339_utc(SystemTime::now()),
+        "oah_version": crate::VERSION
     });
     check_cancel()?;
     fs::create_dir_all(path.parent().expect("judgement has a parent"))
@@ -176,32 +254,28 @@ fn judge_with<'a>(
         axes,
         rule,
         tier,
+        tier_source,
         used,
         jev,
+        local_router,
+        routing,
+        work_text: work.text,
+        full_bytes: work.full_bytes,
         reasons,
         warning,
     })
 }
 
-pub(crate) struct DifficultyProbe<'a> {
-    root: &'a Path,
-    state: &'a Path,
-    config: &'a SourceConfig,
-    settings: &'a SourceTable,
-    breaker: breaker::Breaker<'a>,
+/// Pure local difficulty advisory probe for packet stage planning.
+///
+/// Runs entirely offline with zero Jev admission, zero credential lookups, zero
+/// circuit-breaker reservations, zero daily quota consumption, and zero remote notices.
+pub(crate) struct DifficultyProbe {
     work: Work,
-    threshold: f64,
 }
 
-impl<'a> DifficultyProbe<'a> {
-    pub(crate) fn for_scope(
-        root: &'a Path,
-        state: &'a Path,
-        config: &'a SourceConfig,
-        settings: &'a SourceTable,
-        breaker: breaker::Breaker<'a>,
-        scope: &[&str],
-    ) -> Self {
+impl DifficultyProbe {
+    pub(crate) fn for_scope(scope: &[&str]) -> Self {
         let scope = scope
             .iter()
             .copied()
@@ -214,114 +288,29 @@ impl<'a> DifficultyProbe<'a> {
         } else {
             format!("### Scope\n{scope}")
         };
-        let threshold = number(settings, "difficulty_min_confidence");
         Self {
-            root,
-            state,
-            config,
-            settings,
-            breaker,
-            work: Work::bounded(text, secret),
-            threshold: if (0.0..=1.0).contains(&threshold) {
-                threshold
-            } else {
-                0.0
-            },
+            work: Work::from_full(text, secret),
         }
     }
 
-    pub(crate) fn advisory(
-        &self,
-        ctx: &Ctx<'_>,
-        axes: Axes<'_>,
-        notice: impl FnOnce(&str),
-    ) -> Result<String, String> {
-        let (jev, _) = self.run(ctx, axes, notice, |admission| admission.key(ctx))?;
-        Ok(match jev.tier {
-            Some(tier) => format!("{} tier={}", jev.status, tier.as_str()),
-            None if jev.status == "unused(not-enabled)" => "unused(not-configured)".into(),
-            None => jev.status,
-        })
-    }
-
-    fn run(
-        &self,
-        ctx: &Ctx<'_>,
-        axes: Axes<'_>,
-        notice: impl FnOnce(&str),
-        key: impl FnOnce(&RerankAdmission) -> Result<Token, &'static str>,
-    ) -> Result<(Jev, Option<String>), String> {
-        let Self {
-            root,
-            state,
-            config,
-            settings,
-            breaker,
-            work,
-            threshold,
-        } = self;
-        let check_cancel = || {
-            ctx.cancel
-                .check()
-                .map_err(|error| crate::Error::from(error).to_string())
-        };
-        let mut warning = None;
-        let jev = 'advice: {
-            check_cancel()?;
-            let admission =
-                match admit_rerank(ctx, root, config, settings, JevApprovalScope::Difficulty) {
-                    Ok(admission) => admission,
-                    Err(reason) => break 'advice Jev::unused(reason, work.truncated),
-                };
-            if let Some(reason) = breaker.refusal() {
-                break 'advice Jev::unused(reason, work.truncated);
-            }
-            if work.text.is_empty() {
-                break 'advice Jev::unused("no-text", false);
-            }
-            if let Some(part) = work.secret {
-                warning = Some(format!(
-                    "OAH_RERANK_SECRET: Jev was not asked how hard this task is: a privacy rule flagged {part} as holding a key or a private path, so nothing was sent and the rule tier runs. Remove that text from the request file, or keep the rule tier"
-                ));
-                break 'advice Jev::unused("secret", work.truncated);
-            }
-            check_cancel()?;
-            let key = key(&admission);
-            check_cancel()?;
-            let key = match key {
-                Ok(key) => key,
-                Err(reason) => break 'advice Jev::unused(reason, work.truncated),
-            };
-            if let Err(reason) = breaker.reserve() {
-                break 'advice Jev::unused(reason, work.truncated);
-            }
-            let marker = state.join("rerank-scope-notice");
-            let shown = bounded_state(&marker, 256)
-                .is_some_and(|bytes| bytes.starts_with(b"OAH_RERANK_SCOPE_WIDENED"));
-            if !shown {
-                notice(NOTICE);
-            }
-            let seconds = number(settings, "timeout_seconds");
-            let deadline = if seconds > 0.0 && seconds <= 10.0 {
-                Duration::from_secs_f64(seconds).max(Duration::from_nanos(1))
-            } else {
-                Duration::from_secs(10)
-            };
-            let _ = (key, admission, breaker, shown, deadline, threshold);
-            check_cancel()?;
-            let stage1 = crate::router::signals::score_stage1(&crate::router::signals::SignalInput {
-                prompt: &work.text,
-                kind_hint: Some(axes.kind),
-                ..Default::default()
-            });
-            Jev {
-                status: "local-router".into(),
-                tier: Some(crate::router::to_worker_tier(stage1.tier)),
-                confidence: Some(stage1.weighted_score),
-                truncated: work.truncated,
-            }
-        };
-        Ok((jev, warning))
+    pub(crate) fn advisory(&self, ctx: &Ctx<'_>, axes: Axes<'_>) -> Result<String, String> {
+        ctx.cancel
+            .check()
+            .map_err(|error| crate::Error::from(error).to_string())?;
+        if self.work.text.is_empty() {
+            return Ok("local-router unused(no-text)".into());
+        }
+        let stage1 = score_stage1(&SignalInput {
+            prompt: &self.work.text,
+            full_prompt_bytes: Some(self.work.full_bytes),
+            kind_hint: Some(axes.kind),
+            ..Default::default()
+        });
+        Ok(format!(
+            "local-router tier={} effort={}",
+            to_worker_tier(stage1.tier).as_str(),
+            stage1.effort.as_str()
+        ))
     }
 }
 
@@ -379,35 +368,6 @@ fn request_axes<'a>(
             "medium"
         }),
         risk: risk.unwrap_or(if risky { "high" } else { "normal" }),
-    }
-}
-
-fn fallback(kind: &str, rule: Tier, status: &str) -> (Tier, bool, Vec<String>) {
-    if kind == "design" {
-        (Tier::Max, false, vec![format!("design unjudged: {status}")])
-    } else {
-        (rule, false, vec![format!("rule tier: jev {status}")])
-    }
-}
-
-fn confidence_text(confidence: f64) -> String {
-    if confidence == 0.0 {
-        return confidence.to_string();
-    }
-    let scientific = format!("{confidence:.2e}");
-    let (significand, exponent) = scientific.split_once('e').expect("scientific format");
-    let exponent: i32 = exponent.parse().expect("numeric exponent");
-    if exponent < -4 {
-        format!(
-            "{}e{exponent:03}",
-            significand.trim_end_matches('0').trim_end_matches('.')
-        )
-    } else {
-        let decimal = format!(
-            "{confidence:.precision$}",
-            precision = (2 - exponent) as usize
-        );
-        decimal.trim_end_matches('0').trim_end_matches('.').into()
     }
 }
 
@@ -502,7 +462,7 @@ fn read_request(shown: &Path, path: &Path) -> Result<String, String> {
     read().map_err(|error| format!("{unreadable}: {name} cannot be read ({error}); give the path of a readable UTF-8 text file that holds the user's request"))?;
     if data.len() as u64 > REQUEST_LIMIT {
         return Err(format!(
-            "OAH_RECOMMEND_REQUEST_TOO_LARGE: {name} is over 1 MB. Jev reads at most 16,000 characters, so write the request itself to a smaller file and run the command again"
+            "OAH_RECOMMEND_REQUEST_TOO_LARGE: {name} is over 1 MB; write the request itself to a smaller file and run the command again"
         ));
     }
     let mut text = String::from_utf8(data).map_err(|error| {
@@ -524,7 +484,7 @@ fn number(settings: &SourceTable, key: &str) -> f64 {
     *number
 }
 
-fn bounded_state(path: &Path, limit: u64) -> Option<Vec<u8>> {
+pub(crate) fn bounded_state(path: &Path, limit: u64) -> Option<Vec<u8>> {
     let (file, _) = fsx::open_regular(path).ok()?;
     let mut bytes = Vec::new();
     file.take(limit + 1).read_to_end(&mut bytes).ok()?;
@@ -532,8 +492,10 @@ fn bounded_state(path: &Path, limit: u64) -> Option<Vec<u8>> {
 }
 
 struct Work {
+    /// Unicode-safe bounded scan window (at most `PROMPT_SCAN_CHAR_LIMIT` chars).
     text: String,
-    truncated: bool,
+    /// Full untruncated byte length preserved for accurate `LongContext` token estimation.
+    full_bytes: usize,
     secret: Option<&'static str>,
 }
 
@@ -574,20 +536,15 @@ impl Work {
                 work.push_str(&scope);
             }
         }
-        Self::bounded(work, secret)
+        Self::from_full(work, secret)
     }
 
-    fn bounded(mut text: String, secret: Option<&'static str>) -> Self {
-        let cut = text
-            .char_indices()
-            .nth(jev_difficulty::WORK_LIMIT)
-            .map(|(offset, _)| offset);
-        if let Some(offset) = cut {
-            text.truncate(offset);
-        }
+    fn from_full(work: String, secret: Option<&'static str>) -> Self {
+        let full_bytes = work.len();
+        let (sample, _) = bound_scan_window(&work, PROMPT_SCAN_CHAR_LIMIT);
         Self {
-            text,
-            truncated: cut.is_some(),
+            text: sample.to_owned(),
+            full_bytes,
             secret,
         }
     }
@@ -620,8 +577,9 @@ fn flagged(text: &str) -> bool {
     });
     static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-        r#"^['"]?(?:\$\{\{|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*(?:['"\s]|$)|<)"#
-    ).expect("credential placeholder")
+            r#"^['"]?(?:\$\{\{|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*(?:['"\s]|$)|<)"#,
+        )
+        .expect("credential placeholder")
     });
     static VALUE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"^(?:'[^'\r\n]{12,}'|"[^"\r\n]{12,}"|[^'"\s]\S{11,})"#)

@@ -1,24 +1,30 @@
 //! Pure Rust embedded model & effort router.
 //!
-//! Modeled on `BlockRunAI/router-core` (MIT). Replaces `jev-tier` model/effort
-//! auto-judgment with deterministic `<1ms` local signal scoring, fail-closed
-//! agent/capability filtering, and 6-factor bounded ranking.
+//! Inspired by `BlockRunAI/router-core` (MIT, Copyright (c) 2026 BlockRun).
+//! Replaces `jev-tier` model/effort auto-judgment with deterministic `<1ms` local
+//! signal scoring, verified 8-agent sign-in discovery, fail-closed capability/effort
+//! filtering, and 6-factor bounded finite ranking.
 
+pub mod discovery;
 pub mod filter;
 pub mod ranker;
 pub mod signals;
 
 use filter::{AgentFamily, CandidateModel, RejectedCandidate, RequestRequirements, filter_candidates};
-use ranker::{RankedCandidate, RouterProfile, rank_candidates};
+use ranker::{RankedCandidate, RouterProfile, has_finite_factors, rank_candidates};
 use serde::Serialize;
-use signals::{RouterTier, SignalInput, Stage1Result, score_stage1};
+use signals::{
+    RouterEffort, RouterTier, SignalInput, Stage1Result, effort_for_tier, score_stage1,
+};
 use std::collections::BTreeSet;
 
 /// Full input to the Pure Rust router.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct RouterInput<'a> {
     pub prompt: &'a str,
     pub system_prompt: Option<&'a str>,
+    /// Optional untruncated prompt byte length if caller already bounded `prompt`.
+    pub full_prompt_bytes: Option<usize>,
     pub kind_hint: Option<&'a str>,
     pub profile: RouterProfile,
     pub requires_tools: bool,
@@ -27,23 +33,10 @@ pub struct RouterInput<'a> {
     pub min_context_tokens: usize,
     pub min_max_output_tokens: usize,
     pub only_agent: Option<AgentFamily>,
-}
-
-impl<'a> Default for RouterInput<'a> {
-    fn default() -> Self {
-        Self {
-            prompt: "",
-            system_prompt: None,
-            kind_hint: None,
-            profile: RouterProfile::Auto,
-            requires_tools: false,
-            requires_vision: false,
-            requires_structured_output: false,
-            min_context_tokens: 0,
-            min_max_output_tokens: 0,
-            only_agent: None,
-        }
-    }
+    /// Optional policy floor tier (e.g., from stage/rule floors) applied on top of Stage 1.
+    pub min_tier_floor: Option<RouterTier>,
+    /// Optional explicit requested effort override (still strictly `<= High`).
+    pub required_effort_override: Option<RouterEffort>,
 }
 
 /// Fail-closed error when no eligible `(agent, model, effort)` combination exists.
@@ -66,36 +59,69 @@ pub struct RouterOutput {
 }
 
 /// Run the 3-stage Pure Rust router:
-/// 1. Stage 1: 15-dimension signal scorer + task shape classifier (`effort <= high`).
-/// 2. Stage 2: Fail-closed hard filter against request requirements, signed-in agents,
-///    and agent-supported model IDs + effort schema.
-/// 3. Stage 3: 6-factor bounded ranking with profile support and fallback chain.
+/// 1. Stage 1: 15-dimension bounded local signal scorer + task shape classifier (`effort <= high`).
+/// 2. Stage 2: Fail-closed hard filter against request requirements, verified signed-in agents,
+///    exact literal effort schemas, configured restrictions, and live capability metadata.
+/// 3. Stage 3: 6-factor bounded finite ranking with profile support and deterministic fallback chain.
 pub fn route(
     input: &RouterInput<'_>,
     candidates: &[CandidateModel],
     signed_in_agents: &BTreeSet<AgentFamily>,
 ) -> Result<RouterOutput, RouterRefusal> {
-    let stage1 = score_stage1(&SignalInput {
+    let mut stage1 = score_stage1(&SignalInput {
         prompt: input.prompt,
         system_prompt: input.system_prompt,
+        full_prompt_bytes: input.full_prompt_bytes,
         has_tools: input.requires_tools,
         has_vision: input.requires_vision,
         structured_output: input.requires_structured_output,
         kind_hint: input.kind_hint,
     });
 
+    if let Some(floor) = input.min_tier_floor {
+        let effective_floor = stage1
+            .floor_tier
+            .map_or(floor, |existing| existing.max(floor));
+        stage1.floor_tier = Some(effective_floor);
+        stage1.tier = stage1.tier.max(effective_floor);
+        stage1.effort = effort_for_tier(stage1.tier);
+    }
+    if let Some(override_effort) = input.required_effort_override {
+        stage1.effort = override_effort;
+    }
+
+    let min_context_tokens = if stage1.shape == signals::TaskShape::LongContext {
+        input.min_context_tokens.max(stage1.estimated_tokens)
+    } else {
+        input.min_context_tokens
+    };
     let req = RequestRequirements {
         requires_tools: input.requires_tools,
         requires_vision: input.requires_vision,
         requires_structured_output: input.requires_structured_output,
-        min_context_tokens: input.min_context_tokens.max(stage1.estimated_tokens),
+        min_context_tokens,
+        estimated_input_tokens: stage1.estimated_tokens,
         min_max_output_tokens: input.min_max_output_tokens,
         required_effort: stage1.effort,
         only_agent: input.only_agent,
     };
 
-    let filtered = filter_candidates(candidates, signed_in_agents, &req);
-    if filtered.eligible.is_empty() {
+    let mut filtered = filter_candidates(candidates, signed_in_agents, &req);
+    let mut finite_eligible = Vec::with_capacity(filtered.eligible.len());
+    for c in filtered.eligible {
+        if has_finite_factors(&c) {
+            finite_eligible.push(c);
+        } else {
+            filtered.rejected.push(RejectedCandidate {
+                agent: c.agent,
+                model_id: c.model_id,
+                reason: "nonfinite_ranking_factor",
+            });
+        }
+    }
+
+    let ranked = rank_candidates(&finite_eligible, &stage1, input.profile);
+    if ranked.is_empty() {
         return Err(RouterRefusal {
             code: "OAH_ROUTER_NO_ELIGIBLE_CANDIDATE",
             message: format!(
@@ -109,7 +135,6 @@ pub fn route(
         });
     }
 
-    let ranked = rank_candidates(&filtered.eligible, &stage1, input.profile);
     let selected = ranked[0].clone();
     let reasoning = selected.reasoning.clone();
 
@@ -122,7 +147,7 @@ pub fn route(
     })
 }
 
-/// Map `RouterTier` to legacy `crate::worker_tier::Tier` (capped at `High` unless caller overrides).
+/// Map `RouterTier` to legacy `crate::worker_tier::Tier` (capped at `High`).
 pub fn to_worker_tier(tier: RouterTier) -> crate::worker_tier::Tier {
     match tier {
         RouterTier::Simple => crate::worker_tier::Tier::Low,
@@ -131,22 +156,33 @@ pub fn to_worker_tier(tier: RouterTier) -> crate::worker_tier::Tier {
     }
 }
 
+/// Map legacy `crate::worker_tier::Tier` to `RouterTier` (capping `Max` at `Complex` / `High` effort).
+pub fn from_worker_tier(tier: crate::worker_tier::Tier) -> RouterTier {
+    match tier {
+        crate::worker_tier::Tier::Low => RouterTier::Simple,
+        crate::worker_tier::Tier::Medium => RouterTier::Medium,
+        crate::worker_tier::Tier::High | crate::worker_tier::Tier::Max => RouterTier::Complex,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::router::signals::RouterEffort;
 
     fn test_pool() -> Vec<CandidateModel> {
         vec![
             CandidateModel {
                 agent: AgentFamily::Codex,
-                model_id: "gpt-5.4".to_string(),
-                supported_efforts: vec![RouterEffort::Low, RouterEffort::Medium, RouterEffort::High],
-                supports_tools: true,
-                supports_vision: true,
-                supports_structured_output: true,
-                context_window: 200_000,
-                max_output_tokens: 32_768,
+                model_id: "gpt-6.1-sol".to_string(),
+                supported_efforts: vec!["low".into(), "medium".into(), "high".into()],
+                max_allowed_effort: None,
+                config_allowed: true,
+                supports_tools: Some(true),
+                supports_vision: Some(true),
+                supports_structured_output: Some(true),
+                context_window: Some(200_000),
+                max_output_tokens: Some(32_768),
+                shared_context_window: true,
                 available: true,
                 marked_dead: false,
                 task_quality: 0.90,
@@ -158,13 +194,16 @@ mod tests {
             },
             CandidateModel {
                 agent: AgentFamily::Claude,
-                model_id: "claude-sonnet-4-6".to_string(),
-                supported_efforts: vec![RouterEffort::Low, RouterEffort::Medium, RouterEffort::High],
-                supports_tools: true,
-                supports_vision: true,
-                supports_structured_output: true,
-                context_window: 200_000,
-                max_output_tokens: 16_384,
+                model_id: "sonnet".to_string(),
+                supported_efforts: vec!["low".into(), "medium".into(), "high".into()],
+                max_allowed_effort: None,
+                config_allowed: true,
+                supports_tools: Some(true),
+                supports_vision: Some(true),
+                supports_structured_output: Some(true),
+                context_window: Some(200_000),
+                max_output_tokens: Some(16_384),
+                shared_context_window: true,
                 available: true,
                 marked_dead: false,
                 task_quality: 0.88,
@@ -212,5 +251,25 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.code, "OAH_ROUTER_NO_ELIGIBLE_CANDIDATE");
+    }
+
+    #[test]
+    fn route_fails_closed_when_all_candidates_have_nonfinite_factors() {
+        let mut signed_in = BTreeSet::new();
+        signed_in.insert(AgentFamily::Codex);
+        let mut bad = test_pool().remove(0);
+        bad.task_quality = f64::NAN;
+
+        let err = route(
+            &RouterInput {
+                prompt: "Hello",
+                ..Default::default()
+            },
+            &[bad],
+            &signed_in,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "OAH_ROUTER_NO_ELIGIBLE_CANDIDATE");
+        assert_eq!(err.rejected_count, 1);
     }
 }

@@ -15,7 +15,6 @@
 //! nothing here logs.
 
 mod https;
-pub(crate) mod jev_difficulty;
 pub(crate) mod jev_probe;
 pub(crate) mod model_benchmarks;
 pub(crate) mod plugin_catalogs;
@@ -74,7 +73,7 @@ pub(crate) const NPM_REGISTRY: Row = Row {
     token: false,
 };
 
-pub const ROWS: [Row; 11] = [
+pub const ROWS: [Row; 10] = [
     GITHUB_API,
     GITHUB_RAW,
     CLAUDE_RELEASES,
@@ -82,7 +81,6 @@ pub const ROWS: [Row; 11] = [
     plugin_catalogs::GEMINI,
     plugin_catalogs::ANTIGRAVITY,
     jev_probe::ROW,
-    jev_difficulty::ROW,
     model_benchmarks::AA,
     model_benchmarks::EPOCH,
     NPM_REGISTRY,

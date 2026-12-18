@@ -151,4 +151,11 @@ load and privacy checks pass.
 | `codex-plugin-cc` | [openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc) `plugins/codex` | `db52e28f4d9ded852ab3942cea316258ae4ef346` | Apache-2.0 | OpenAI (per NOTICE) | `LICENSE`, `NOTICE` |
 | `humanize-korean` | [epoko77-ai/im-not-ai](https://github.com/epoko77-ai/im-not-ai) `skills`, `scripts`, `agents`, `.claude-plugin` | `382d899021b4fa0d46b84d184292519a2969eeec` | MIT | epoko77-ai | `LICENSE` |
 | `ponytail` | [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) `skills` | `ebd8654c2c627f721eb8f9c0d1bd4090a29f9e10` | MIT | DietrichGebert | `LICENSE` |
-| `router-core` (design & scoring model) | [BlockRunAI/router-core](https://github.com/BlockRunAI/router-core) | `HEAD` (MIT) | MIT | BlockRunAI | `crates/oah-core/src/router/` |
+
+## Design attributions
+
+The following upstream project inspired the architecture and scoring design of original Rust code written in this repository. No upstream files are vendored byte for byte; the revision consulted and upstream license credit are recorded below.
+
+| Component | Upstream | Revision consulted | License | Copyright | Local module |
+|---|---|---|---|---|---|
+| `router-core` (3-stage routing architecture & scoring model) | [BlockRunAI/router-core](https://github.com/BlockRunAI/router-core) | `75b5563ca8f156a87a95d51140797506e13e1fd6` | MIT | Copyright (c) 2026 BlockRun | `crates/oah-core/src/router/` |

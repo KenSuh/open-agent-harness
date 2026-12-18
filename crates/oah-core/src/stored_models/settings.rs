@@ -148,6 +148,18 @@ impl SelectionSettings {
     pub(super) fn stages(&self) -> &StageSettings {
         self.stages.as_ref().expect("validated stages")
     }
+
+    pub(crate) fn router_profile(&self) -> crate::router::ranker::RouterProfile {
+        match self.profile.unwrap_or(Profile::Balanced) {
+            Profile::Balanced => crate::router::ranker::RouterProfile::Auto,
+            Profile::Efficient => crate::router::ranker::RouterProfile::Eco,
+            Profile::Performance => crate::router::ranker::RouterProfile::Premium,
+        }
+    }
+
+    pub(crate) fn fetch_scores_enabled(&self) -> bool {
+        self.fetch_scores
+    }
 }
 
 const SOURCE_STAGES: [(&str, &str, AgentId); 3] = [

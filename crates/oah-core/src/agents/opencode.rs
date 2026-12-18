@@ -25,7 +25,7 @@ pub struct OpenCodeDetails {
     pub default_model: Option<String>,
 }
 
-pub(super) fn supports(detection: &Detection) -> bool {
+pub(crate) fn supports(detection: &Detection) -> bool {
     detection.agent == AgentId::Opencode
         && detection.status == Status::SignInUnknown
         && detection
@@ -94,7 +94,7 @@ fn read_json<T: DeserializeOwned>(
     serde_json::from_str(&run.stdout).ok()
 }
 
-pub(super) fn read(probe: &dyn Probe, query: OpenCodeQuery) -> OpenCodeDetails {
+pub(crate) fn read(probe: &dyn Probe, query: OpenCodeQuery) -> OpenCodeDetails {
     let Resolution::Found(program) = super::resolve_agent_command(probe, "opencode") else {
         return OpenCodeDetails {
             checked: true,

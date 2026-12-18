@@ -286,12 +286,33 @@ fn codex_models(env: &Env) -> Vec<Model> {
                     .flatten()
                     .filter_map(|value| value.as_str().or_else(|| value["effort"].as_str())),
             );
+            let context_window = row["context_window"]
+                .as_u64()
+                .or_else(|| row["max_context_tokens"].as_u64())
+                .and_then(|v| usize::try_from(v).ok());
+            let max_output_tokens = row["max_output_tokens"]
+                .as_u64()
+                .and_then(|v| usize::try_from(v).ok());
+            let supports_vision = row["supports_vision"].as_bool().or_else(|| {
+                row["input_modalities"]
+                    .as_array()
+                    .map(|mods| mods.iter().any(|m| m.as_str() == Some("image")))
+            });
             Some(Model {
                 name: name.into(),
                 default: row["is_default"].as_bool() == Some(true)
                     || row["default"].as_bool() == Some(true),
                 listed,
                 efforts,
+                supports_tools: row["supports_tools"].as_bool(),
+                supports_vision,
+                supports_structured_output: row["supports_structured_output"].as_bool(),
+                context_window,
+                max_output_tokens,
+                shared_context_window: row["shared_context_window"].as_bool(),
+                available: row["available"].as_bool(),
+                marked_dead: row["marked_dead"].as_bool(),
+                ..Model::default()
             })
         })
         .collect()
@@ -331,12 +352,8 @@ fn claude_models(text: &str) -> Vec<Model> {
         .captures_iter(&block("--model"))
         .filter_map(|row| {
             let name = row.get(1)?.as_str();
-            seen.insert(name.to_owned()).then(|| Model {
-                name: name.to_owned(),
-                default: false,
-                listed: true,
-                efforts: efforts.clone(),
-            })
+            seen.insert(name.to_owned())
+                .then(|| Model::basic(name.to_owned(), efforts.clone(), false, true))
         })
         .collect()
 }
@@ -361,12 +378,11 @@ fn current_claude_models(env: &Env, base: &[OsString], bare: bool) -> (Vec<Model
         "claude --help + alias check"
     };
     if let Some(efforts) = models.first().map(|row| row.efforts.clone()) {
-        models.extend(confirmed.into_iter().map(|name| Model {
-            name: name.to_owned(),
-            default: false,
-            listed: true,
-            efforts: efforts.clone(),
-        }));
+        models.extend(
+            confirmed
+                .into_iter()
+                .map(|name| Model::basic(name.to_owned(), efforts.clone(), false, true)),
+        );
     }
     (models, source)
 }

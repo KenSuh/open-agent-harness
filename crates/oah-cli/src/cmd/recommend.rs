@@ -11,7 +11,10 @@ use oah_core::app::Session;
 use oah_core::intent::python_repr;
 use oah_core::paths::Env;
 use oah_core::recommend_request::{self as request, Jev};
-use oah_core::stored_models::{Engine, ModelPreview, recommend_model};
+use oah_core::router::{
+    RouterOutput, RouterRefusal, filter::AgentFamily, signals::Stage1Result,
+};
+use oah_core::stored_models::{ModelPreview, ProjectRouteRequest, route_model_for_project};
 use oah_core::tasks::{CancelToken, NoProgress};
 use oah_core::worker_tier::{
     Axes, INTENSITY_SCORES, KIND_SCORES, REASONING_SCORES, RISK_SCORES, Recommendation, Tier,
@@ -25,8 +28,21 @@ const USAGE: &str = "usage: oah recommend [-h]
                      [--intensity {low,medium,high,max}]
                      [--reasoning {low,medium,high,xhigh,max}]
                      [--risk {low,normal,high,critical}] [--request-file PATH]
-                     [--task TASK] [--scope PATH] [--engine {claude,codex}]
+                     [--task TASK] [--scope PATH]
+                     [--engine {claude,codex,antigravity,cursor,copilot,opencode,gemini,grok}]
                      [--stage {initial,review,correction}] [--json]";
+
+const ENGINE_CHOICES: &[&str] = &[
+    "claude",
+    "codex",
+    "antigravity",
+    "agy",
+    "cursor",
+    "copilot",
+    "opencode",
+    "gemini",
+    "grok",
+];
 
 const OPTIONS: &[&str] = &[
     "--help",
@@ -55,16 +71,16 @@ options:
                         how much thinking it needs
   --risk {{low,normal,high,critical}}
                         how bad a mistake would be
-  --request-file PATH   with --kind design or packet: Jev judges the work from
+  --request-file PATH   with --kind design or packet: local Pure Rust router judges the work from
                         the user's request in this UTF-8 file (at most 1 MB);
                         the other axes become optional
   --task TASK           the task the judgement is recorded under (with
                         --request-file)
-  --scope PATH          a path the work may change, sent after the request;
+  --scope PATH          a path the work may change, evaluated locally after the request;
                         repeat for more (with --request-file)
-  --engine {{claude,codex}}
-                        also show the model this engine would use (launches
-                        nothing)
+  --engine {{claude,codex,antigravity,cursor,copilot,opencode,gemini,grok}}
+                        route through the local 3-stage router for this signed-in engine
+                        (alias 'agy' maps to 'antigravity'; launches nothing)
   --stage {{initial,review,correction}}
                         the stage to apply, with its floor; alone, it names
                         its engine
@@ -235,7 +251,7 @@ fn parse_source_args<'a>(args: &[&'a str]) -> Result<Option<Options<'a>>, String
                 continue;
             }
             "--engine" => {
-                check_choice(flag, value, ["claude", "codex"].into_iter())
+                check_choice(flag, value, ENGINE_CHOICES.iter().copied())
                     .map_err(|e| error(&e))?;
                 options.engine = Some(value);
                 continue;
@@ -264,6 +280,19 @@ fn parse_source_args<'a>(args: &[&'a str]) -> Result<Option<Options<'a>>, String
 }
 
 #[derive(Serialize)]
+#[serde(tag = "status", rename_all = "lowercase")]
+enum RouterSummary {
+    Selected {
+        #[serde(flatten)]
+        output: RouterOutput,
+    },
+    Refused {
+        #[serde(flatten)]
+        refusal: RouterRefusal,
+    },
+}
+
+#[derive(Serialize)]
 struct Report<'a> {
     tier: Tier,
     score: u8,
@@ -272,6 +301,10 @@ struct Report<'a> {
     axes: Axes<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     model: Option<ModelPreview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_router: Option<Stage1Result>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    router: Option<RouterSummary>,
     #[serde(flatten)]
     judgement: Option<Judgement<'a>>,
 }
@@ -300,6 +333,8 @@ impl<'a> Report<'a> {
             axes,
             judgement: None,
             model: None,
+            local_router: None,
+            router: None,
         };
         if axes.kind == "design" {
             report.tier = Tier::Max;
@@ -326,8 +361,9 @@ impl fmt::Display for Report<'_> {
         if let Some(judgement) = &self.judgement {
             write!(
                 f,
-                " rule_tier={} jev={}",
+                " rule_tier={} source={} jev={}",
                 judgement.rule_tier.as_str(),
+                judgement.tier_source,
                 judgement.jev.status
             )?;
         }
@@ -401,7 +437,7 @@ fn report<'a>(options: &Options<'a>) -> Result<Report<'a>, String> {
         } else {
             None
         };
-    let (mut report, warning) = if let Some(file) = options.request_file {
+    let (mut report, warning, request_prompt) = if let Some(file) = options.request_file {
         let session = Session::new(env.as_ref().expect("request needs environment").clone());
         let task = options.task.expect("validated request task");
         let judged = request::judge(
@@ -417,6 +453,10 @@ fn report<'a>(options: &Options<'a>) -> Result<Report<'a>, String> {
             },
             stderr,
         )?;
+        let router_summary = judged.routing.map(|res| match res {
+            Ok(output) => RouterSummary::Selected { output },
+            Err(refusal) => RouterSummary::Refused { refusal },
+        });
         (
             Report {
                 tier: judged.tier,
@@ -425,34 +465,50 @@ fn report<'a>(options: &Options<'a>) -> Result<Report<'a>, String> {
                 reasons: judged.rule.reasons,
                 axes: judged.axes,
                 model: None,
+                local_router: judged.local_router,
+                router: router_summary,
                 judgement: Some(Judgement {
                     rule_tier: judged.rule.tier,
-                    tier_source: if judged.used { "jev" } else { "rules" },
+                    tier_source: judged.tier_source,
                     jev: judged.jev,
                     reasons: judged.reasons,
                     task: Some(task),
                 }),
             },
             judged.warning,
+            Some((judged.work_text, judged.full_bytes)),
         )
     } else {
         let axes = options.axes().expect("validated plain recommendation");
         let rule = recommend(axes).map_err(|error| error.to_string())?;
-        (Report::from_rules(axes, rule), None)
+        (Report::from_rules(axes, rule), None, None)
     };
     if options.engine.is_some() || options.stage.is_some() {
-        let engine = options.engine.map(|name| match name {
-            "claude" => Engine::Claude,
-            "codex" => Engine::Codex,
-            _ => unreachable!("engine is validated by the parser"),
-        });
-        report.model = Some(recommend_model(
-            env.as_ref().expect("preview needs environment"),
-            engine,
-            options.stage,
-            report.tier,
-            report.axes.kind,
-        )?);
+        let engine = options
+            .engine
+            .map(|name| AgentFamily::parse(name).expect("engine is validated by the parser"));
+        let (prompt, full_prompt_bytes) = match &request_prompt {
+            Some((text, full_bytes)) => (text.as_str(), Some(*full_bytes)),
+            None => ("", None),
+        };
+        let preview = route_model_for_project(
+            env.as_ref().expect("routing needs environment"),
+            ProjectRouteRequest {
+                prompt,
+                full_prompt_bytes,
+                kind: report.axes.kind,
+                tier: report.tier,
+                engine,
+                stage: options.stage,
+                ..ProjectRouteRequest::default()
+            },
+        )?;
+        if let Some(routed) = &preview.router {
+            report.router = Some(RouterSummary::Selected {
+                output: routed.clone(),
+            });
+        }
+        report.model = Some(preview);
     }
     if let Some(warning) = warning {
         stderr(&warning);

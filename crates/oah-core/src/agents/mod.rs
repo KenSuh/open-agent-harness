@@ -15,7 +15,7 @@ mod cursor;
 mod detection;
 pub mod doctor;
 mod facts;
-mod opencode;
+pub(crate) mod opencode;
 mod probe;
 mod problem;
 mod steps;

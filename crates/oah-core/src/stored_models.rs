@@ -18,7 +18,10 @@ use self::{
     prepared::Prepared,
 };
 pub use crate::{worker_scoring::Profile, worker_tier::Tier};
-pub use preview::{ModelPreview, recommend_model};
+pub use preview::{
+    ModelPreview, ProjectRouteRequest, recommend_model, route_model_for_project,
+    route_model_for_project_with_probe,
+};
 pub use report::{CatalogReport, model_catalog};
 use serde::Serialize;
 pub(crate) use settings::stage_settings;
@@ -362,79 +365,474 @@ pub(crate) fn shown(name: &str) -> &str {
     }
 }
 
-/// Build router [`CandidateModel`]s from the live `stored_models` catalog and benchmark scores.
+/// Pool of router candidates built from live catalog entries and validated benchmark scores,
+/// along with benchmark provenance metadata.
+#[derive(Clone, Debug, Default)]
+pub struct RouterCandidatePool {
+    pub candidates: Vec<crate::router::filter::CandidateModel>,
+    pub score_source: Option<String>,
+    pub score_date: Option<String>,
+    pub score_credit: Option<String>,
+    pub notices: Vec<String>,
+}
+
+/// Build router [`CandidateModel`]s from the live `stored_models` catalog across all 8 agent
+/// families and the validated local benchmark cache (`benchmarks-aa.json` -> `benchmarks-epoch.json`
+/// -> packaged `PACKAGED`).
 ///
 /// Newly refreshed or discovered models in `catalog.json` automatically enter the router's
-/// candidate pool without hardcoded model-ID allowlists.
-pub fn router_candidates(oah_home: &Path) -> Vec<crate::router::filter::CandidateModel> {
+/// candidate pool without hardcoded model-ID allowlists. Advertised efforts and capabilities are
+/// never invented or clamped upward; missing metadata remains `None` / empty so Stage 2 fails
+/// closed on unmet requirements.
+pub fn router_candidates(state_dir: &Path) -> Vec<crate::router::filter::CandidateModel> {
+    router_candidates_checked(state_dir, true, None)
+        .map(|pool| pool.candidates)
+        .unwrap_or_default()
+}
+
+/// Checked variant of [`router_candidates`] that propagates `OAH_STATE_CORRUPT` / `OAH_STATE_IO`
+/// and honors project `SelectionSettings` (such as `fetch_scores`, `allowed_models`, and
+/// `effort_caps`).
+pub fn router_candidates_checked(
+    state_dir: &Path,
+    fetch_scores: bool,
+    settings: Option<&SelectionSettings>,
+) -> Result<RouterCandidatePool, String> {
+    let models_dir = state_dir.join("models");
+    let entries = catalog::read_all_agent_catalogs(&models_dir)?;
+    Ok(router_candidates_from_entries(
+        &models_dir,
+        &entries,
+        fetch_scores,
+        settings,
+    ))
+}
+
+pub(crate) fn router_candidates_from_entries(
+    models_dir: &Path,
+    entries: &BTreeMap<crate::router::filter::AgentFamily, catalog::Entry>,
+    fetch_scores: bool,
+    settings: Option<&SelectionSettings>,
+) -> RouterCandidatePool {
     use crate::router::{filter::AgentFamily, filter::CandidateModel, signals::RouterEffort};
 
-    let models_dir = oah_home.join("models");
-    let catalog_entries = catalog::read_catalog(&models_dir).ok();
+    let stored = fetch_scores.then(|| StoredBenchmarks::read(models_dir));
+    let notices = stored
+        .as_ref()
+        .map_or_else(Vec::new, |benchmarks| benchmarks.notices.clone());
+
     let mut out = Vec::new();
+    let mut score_source: Option<String> = None;
+    let mut score_date: Option<String> = None;
+    let mut score_credit: Option<String> = None;
 
-    if let Some(entries) = catalog_entries {
-        for (engine, entry_res) in Engine::ALL.into_iter().zip(entries) {
-            let Ok(Some(entry)) = entry_res else {
+    for (&agent, entry) in entries {
+        let legacy_engine = match agent {
+            AgentFamily::Claude => Some(Engine::Claude),
+            AgentFamily::Codex => Some(Engine::Codex),
+            _ => None,
+        };
+
+        let active_benchmark = match (legacy_engine, &stored) {
+            (Some(engine), Some(benchmarks)) => benchmarks
+                .aa
+                .as_ref()
+                .filter(|data| families::covers(engine, entry, data))
+                .or(benchmarks.epoch.as_ref())
+                .unwrap_or(&PACKAGED),
+            (None, Some(benchmarks)) => benchmarks
+                .aa
+                .as_ref()
+                .or(benchmarks.epoch.as_ref())
+                .unwrap_or(&PACKAGED),
+            (_, None) => &PACKAGED,
+        };
+
+        if score_source.is_none() && !active_benchmark.source.is_empty() {
+            score_source = Some(active_benchmark.source.clone());
+            score_date = Some(active_benchmark.date.clone());
+            score_credit = Some(active_benchmark.credit.clone());
+        }
+
+        let engine_settings =
+            settings.and_then(|s| legacy_engine.map(|e| &s.engines[e as usize]));
+
+        let total = entry.models.len().max(1) as f64;
+        for (idx, model) in entry.models.iter().enumerate() {
+            if !model.listed {
                 continue;
-            };
-            let agent = match engine {
-                Engine::Claude => AgentFamily::Claude,
-                Engine::Codex => AgentFamily::Codex,
-            };
-            let total = entry.models.len().max(1) as f64;
-            for (idx, model) in entry.models.iter().enumerate() {
-                if !model.listed {
-                    continue;
-                }
-                let mut efforts: Vec<RouterEffort> = model
-                    .efforts
-                    .iter()
-                    .filter_map(|e| RouterEffort::parse_capped(e))
-                    .collect();
-                efforts.sort();
-                efforts.dedup();
-                if efforts.is_empty() {
-                    efforts = vec![RouterEffort::Low, RouterEffort::Medium, RouterEffort::High];
-                }
-
-                let bench_score = PACKAGED
-                    .scores
-                    .get(&model.name)
-                    .and_then(|tasks| {
-                        let sum: f64 = tasks.values().copied().sum();
-                        let count = tasks.len();
-                        (count > 0).then_some((sum / count as f64 / 100.0).clamp(0.0, 1.0))
-                    })
-                    .unwrap_or(0.75);
-
-                let lower = model.name.to_ascii_lowercase();
-                let is_mini = lower.contains("mini") || lower.contains("haiku") || lower.contains("flash");
-                let estimated_cost = if is_mini { 0.20 } else { 0.65 };
-                let speed = if is_mini { 0.90 } else { 0.65 };
-                let curated_order = (1.0 - (idx as f64 / total) * 0.5).clamp(0.0, 1.0);
-
-                out.push(CandidateModel {
-                    agent,
-                    model_id: model.name.clone(),
-                    supported_efforts: efforts,
-                    supports_tools: true,
-                    supports_vision: !lower.contains("mini"),
-                    supports_structured_output: true,
-                    context_window: 200_000,
-                    max_output_tokens: 16_384,
-                    available: true,
-                    marked_dead: false,
-                    task_quality: bench_score,
-                    capability: bench_score,
-                    estimated_cost,
-                    speed,
-                    reliability: 0.90,
-                    curated_order,
-                });
             }
+
+            // L1R-C6: Never clamp or invent advertised effort levels!
+            let supported_efforts = model.efforts.clone();
+
+            let mut config_allowed = engine_settings
+                .is_none_or(|cfg| cfg.allowed.is_empty() || cfg.allowed.contains(&model.name));
+
+            let max_allowed_effort = engine_settings.and_then(|cfg| {
+                cfg.caps
+                    .iter()
+                    .find(|(name, _)| name == &model.name)
+                    .and_then(|(_, cap)| cap.as_deref())
+                    .map(|raw_cap| match RouterEffort::cap_requested(raw_cap) {
+                        Some(capped) => Some(capped),
+                        None => {
+                            // Unknown configured effort cap fails closed.
+                            config_allowed = false;
+                            None
+                        }
+                    })
+                    .flatten()
+            });
+
+            // L1R-C5: Resolve live benchmark scores via validated cache & source precedence.
+            let tasks = lookup_benchmark_tasks(
+                agent,
+                legacy_engine,
+                &model.name,
+                active_benchmark,
+                stored.as_ref(),
+            );
+            let (task_quality, capability) = derive_quality_and_capability(model, tasks);
+
+            // Real pricing from catalog or packaged `families.json`; never name-based guessing.
+            let total_price = model
+                .input_cost_per_mtok
+                .zip(model.output_cost_per_mtok)
+                .map(|(i, o)| (i + o).max(0.0))
+                .or_else(|| legacy_engine.and_then(|e| families::price_for(e, &model.name)));
+
+            let estimated_cost = total_price
+                .map(|price| ((1.0 + price).ln() / (1.0 + 60.0_f64).ln()).clamp(0.0, 1.0))
+                .unwrap_or(0.50);
+
+            let speed = model.speed.unwrap_or_else(|| {
+                total_price
+                    .map(|_| (1.0 - estimated_cost * 0.75).clamp(0.15, 0.95))
+                    .unwrap_or(0.50)
+            });
+
+            let reliability = model.reliability.unwrap_or(0.90);
+            let curated_order = (1.0 - (idx as f64 / total) * 0.5).clamp(0.0, 1.0);
+
+            // L1R-C7: Source real capability metadata only; metadata-free models stay `None`.
+            let available = model.listed && model.available.unwrap_or(true);
+            let marked_dead = model.marked_dead.unwrap_or(false);
+
+            out.push(CandidateModel {
+                agent,
+                model_id: model.name.clone(),
+                supported_efforts,
+                max_allowed_effort,
+                config_allowed,
+                supports_tools: model.supports_tools,
+                supports_vision: model.supports_vision,
+                supports_structured_output: model.supports_structured_output,
+                context_window: model.context_window,
+                max_output_tokens: model.max_output_tokens,
+                shared_context_window: model.shared_context_window.unwrap_or(true),
+                available,
+                marked_dead,
+                task_quality,
+                capability,
+                estimated_cost,
+                speed,
+                reliability,
+                curated_order,
+            });
         }
     }
 
-    out
+    RouterCandidatePool {
+        candidates: out,
+        score_source,
+        score_date,
+        score_credit,
+        notices,
+    }
+}
+
+fn lookup_benchmark_tasks<'a>(
+    _agent: crate::router::filter::AgentFamily,
+    legacy_engine: Option<Engine>,
+    model_name: &'a str,
+    active: &'a benchmarks::Benchmark,
+    stored: Option<&'a StoredBenchmarks>,
+) -> Option<&'a benchmarks::Tasks> {
+    let lookup_in = |data: &'a benchmarks::Benchmark| -> Option<&'a benchmarks::Tasks> {
+        if let Some(tasks) = data.scores.get(model_name) {
+            return Some(tasks);
+        }
+        if let Some(engine) = legacy_engine {
+            return families::candidate(engine, model_name, data).and_then(|c| c.tasks);
+        }
+        None
+    };
+
+    if let Some(tasks) = lookup_in(active) {
+        return Some(tasks);
+    }
+    if let Some(benchmarks) = stored {
+        if let Some(aa) = &benchmarks.aa
+            && let Some(tasks) = lookup_in(aa)
+        {
+            return Some(tasks);
+        }
+        if let Some(epoch) = &benchmarks.epoch
+            && let Some(tasks) = lookup_in(epoch)
+        {
+            return Some(tasks);
+        }
+    }
+    lookup_in(&PACKAGED)
+}
+
+fn derive_quality_and_capability(
+    model: &catalog::Model,
+    tasks: Option<&benchmarks::Tasks>,
+) -> (f64, f64) {
+    if let (Some(q), Some(cap)) = (model.task_quality, model.capability) {
+        return (q, cap);
+    }
+    let Some(tasks) = tasks.filter(|t| !t.is_empty()) else {
+        // Conservative unscored prior so unscored IDs never silently outrank benchmarked models.
+        return (
+            model.task_quality.unwrap_or(0.25),
+            model.capability.unwrap_or(0.20),
+        );
+    };
+
+    let coding = tasks.get("Coding Index").copied();
+    let intelligence = tasks.get("Intelligence Index").copied();
+    if coding.is_some() || intelligence.is_some() {
+        let q = coding.or(intelligence).unwrap_or(0.25).clamp(0.0, 1.0);
+        let cap = match (coding, intelligence) {
+            (Some(_), Some(intel)) => intel.clamp(0.0, 1.0),
+            (Some(c), None) => capability_composite(c, model),
+            (None, Some(i)) => capability_composite(i, model),
+            (None, None) => 0.20,
+        };
+        return (
+            model.task_quality.unwrap_or(q),
+            model.capability.unwrap_or(cap),
+        );
+    }
+
+    let values: Vec<f64> = tasks.values().copied().filter(|v| v.is_finite()).collect();
+    if values.is_empty() {
+        return (
+            model.task_quality.unwrap_or(0.25),
+            model.capability.unwrap_or(0.20),
+        );
+    }
+    let mean = (values.iter().sum::<f64>() / values.len() as f64).clamp(0.0, 1.0);
+    let peak = values
+        .iter()
+        .copied()
+        .fold(0.0_f64, f64::max)
+        .clamp(0.0, 1.0);
+    // Distinct capability score combining frontier peak performance with verified breadth.
+    let cap = (peak * 0.65 + mean * 0.35).clamp(0.0, 1.0);
+    (
+        model.task_quality.unwrap_or(mean),
+        model.capability.unwrap_or(cap),
+    )
+}
+
+fn capability_composite(base_score: f64, model: &catalog::Model) -> f64 {
+    let mut breadth = 0.0_f64;
+    let mut checks = 0.0_f64;
+    for flag in [
+        model.supports_tools,
+        model.supports_vision,
+        model.supports_structured_output,
+    ] {
+        if let Some(supported) = flag {
+            checks += 1.0;
+            if supported {
+                breadth += 1.0;
+            }
+        }
+    }
+    if let Some(ctx) = model.context_window {
+        checks += 1.0;
+        breadth += (ctx as f64 / 200_000.0).clamp(0.0, 1.0);
+    }
+    if checks > 0.0 {
+        let breadth_norm = (breadth / checks).clamp(0.0, 1.0);
+        (base_score * 0.80 + breadth_norm * 0.20).clamp(0.0, 1.0)
+    } else {
+        // Distinct conservative adjustment when only a single benchmark axis is available.
+        (base_score * 0.95).clamp(0.0, 1.0)
+    }
+}
+
+#[cfg(test)]
+mod router_candidate_tests {
+    use super::*;
+    use crate::router::{
+        RouterInput, filter::AgentFamily, ranker::RouterProfile, route, signals::RouterEffort,
+    };
+    use serde_json::json;
+    use std::collections::BTreeSet;
+    use std::fs;
+
+    fn write_aa_scores(models_dir: &Path, terra_score: f64, sol_score: f64) {
+        let payload = json!({
+            "schema": 1,
+            "source": "Artificial Analysis",
+            "date": "2026-12-18",
+            "credit": "Artificial Analysis, https://artificialanalysis.ai/",
+            "url": "https://artificialanalysis.ai/",
+            "source_url": "https://artificialanalysis.ai/api/v2/data/llms/models",
+            "fetched_at": "2026-12-18T00:00:00Z",
+            "min_tasks": 1,
+            "scores": {
+                "gpt-6.1-terra": {"Coding Index": terra_score},
+                "gpt-6.1-sol": {"Coding Index": sol_score}
+            }
+        });
+        fs::write(
+            models_dir.join("benchmarks-aa.json"),
+            serde_json::to_vec(&payload).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn benchmark_cache_refresh_changes_the_winning_candidate_offline() {
+        let dir = tempfile::tempdir().unwrap();
+        let models_dir = dir.path().join("models");
+        fs::create_dir_all(&models_dir).unwrap();
+        fs::write(
+            models_dir.join("catalog.json"),
+            serde_json::to_vec(&json!({
+                "codex": {
+                    "models": [
+                        {
+                            "name": "gpt-6.1-terra",
+                            "listed": true,
+                            "efforts": ["low", "medium", "high"],
+                            "supports_tools": true,
+                            "context_window": 200000,
+                            "max_output_tokens": 32768
+                        },
+                        {
+                            "name": "gpt-6.1-sol",
+                            "listed": true,
+                            "efforts": ["low", "medium", "high"],
+                            "supports_tools": true,
+                            "context_window": 200000,
+                            "max_output_tokens": 32768
+                        }
+                    ]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut signed_in = BTreeSet::new();
+        signed_in.insert(AgentFamily::Codex);
+        let input = RouterInput {
+            prompt: "Prove lock invariants and design a concurrent migration protocol.",
+            profile: RouterProfile::Premium,
+            requires_tools: true,
+            ..Default::default()
+        };
+
+        // Pass 1: terra leads in refreshed AA cache -> terra wins
+        write_aa_scores(&models_dir, 0.96, 0.25);
+        let candidates_a = router_candidates(dir.path());
+        let winner_a = route(&input, &candidates_a, &signed_in).unwrap();
+        assert_eq!(winner_a.selected.model_id, "gpt-6.1-terra");
+
+        // Pass 2: offline AA cache refresh flips lead to sol -> sol wins
+        write_aa_scores(&models_dir, 0.20, 0.98);
+        let candidates_b = router_candidates(dir.path());
+        let winner_b = route(&input, &candidates_b, &signed_in).unwrap();
+        assert_eq!(winner_b.selected.model_id, "gpt-6.1-sol");
+    }
+
+    #[test]
+    fn enumerates_all_eight_families_and_never_invents_efforts_or_capabilities() {
+        let dir = tempfile::tempdir().unwrap();
+        let models_dir = dir.path().join("models");
+        fs::create_dir_all(&models_dir).unwrap();
+        fs::write(
+            models_dir.join("catalog.json"),
+            serde_json::to_vec(&json!({
+                "gemini": {
+                    "models": [{
+                        "name": "gemini-2.5-pro",
+                        "listed": true,
+                        "efforts": ["low", "medium", "high"],
+                        "supports_vision": true,
+                        "context_window": 1000000,
+                        "max_output_tokens": 65536
+                    }]
+                },
+                "grok": {
+                    "models": [{
+                        "name": "grok-4",
+                        "listed": true,
+                        "efforts": ["xhigh", "low"]
+                    }]
+                },
+                "antigravity": {
+                    "models": [{
+                        "name": "gemini-4-neon-high",
+                        "listed": true,
+                        "efforts": []
+                    }]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let candidates = router_candidates(dir.path());
+        assert_eq!(candidates.len(), 3);
+
+        let gemini = candidates
+            .iter()
+            .find(|c| c.agent == AgentFamily::Gemini)
+            .expect("gemini must be enumerated");
+        assert_eq!(gemini.model_id, "gemini-2.5-pro");
+        assert_eq!(gemini.supports_vision, Some(true));
+        assert_eq!(gemini.context_window, Some(1_000_000));
+
+        // L1R-C6: xhigh+low must NOT invent high support!
+        let grok = candidates
+            .iter()
+            .find(|c| c.agent == AgentFamily::Grok)
+            .expect("grok must be enumerated");
+        assert_eq!(grok.supported_efforts, vec!["xhigh", "low"]);
+        // L1R-C7: metadata-free grok must have None capabilities!
+        assert_eq!(grok.supports_vision, None);
+        assert_eq!(grok.supports_tools, None);
+        assert_eq!(grok.context_window, None);
+
+        // L1R-C6: empty efforts must remain empty (never invent low/medium/high)
+        let agy = candidates
+            .iter()
+            .find(|c| c.agent == AgentFamily::Antigravity)
+            .expect("antigravity must be enumerated");
+        assert!(agy.supported_efforts.is_empty());
+
+        let mut signed_in = BTreeSet::new();
+        signed_in.insert(AgentFamily::Grok);
+        signed_in.insert(AgentFamily::Antigravity);
+        let err = route(
+            &RouterInput {
+                prompt: "Hello",
+                required_effort_override: Some(RouterEffort::High),
+                ..Default::default()
+            },
+            &candidates,
+            &signed_in,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "OAH_ROUTER_NO_ELIGIBLE_CANDIDATE");
+    }
 }

@@ -202,6 +202,18 @@ impl<'a> Prepared<'a> {
         Ok((model, source, effort))
     }
 
+    pub(super) fn admit_model_meets_floor(&self, model: &str, floor: Tier) -> bool {
+        let Some(bounds) = self.scores.scale else {
+            return true;
+        };
+        let threshold = crate::worker_scoring::required_score(bounds, floor as u8);
+        self.scores
+            .models
+            .iter()
+            .find(|row| row.model == model)
+            .is_some_and(|row| row.score + 1e-9 >= threshold)
+    }
+
     pub(super) fn admit_preview(
         &self,
         stage: Option<&str>,
@@ -276,7 +288,7 @@ impl<'a> Prepared<'a> {
         warnings.extend(self.cap_warning(tier, floor, &model, &effort, worker_admission::shown));
         warnings.extend(admitted.warnings);
         Ok(super::ModelPreview {
-            engine: self.engine,
+            engine: self.engine.as_str().to_owned(),
             stage: stage.map(str::to_owned),
             tier,
             model: worker_admission::shown(&model).to_owned(),
@@ -289,6 +301,7 @@ impl<'a> Prepared<'a> {
             score_date: admitted.score_date.map(str::to_owned),
             score_credit: admitted.score_credit.map(str::to_owned),
             effort,
+            router: None,
             warnings,
         })
     }

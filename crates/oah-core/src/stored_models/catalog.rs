@@ -3,10 +3,12 @@ use crate::{
     fsx::{RegularOpenError, open_regular},
     intent::io_description,
     lease_document::core_decode_reason,
+    router::filter::AgentFamily,
 };
 use serde::Serialize;
 use serde_json::Value;
 use std::{
+    collections::BTreeMap,
     io::{self, Read as _},
     path::Path,
 };
@@ -21,12 +23,52 @@ pub(super) struct Entry {
     pub models: Vec<Model>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub(super) struct Model {
     pub name: String,
     pub efforts: Vec<String>,
     pub default: bool,
     pub listed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supports_tools: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supports_vision: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supports_structured_output: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_context_window: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marked_dead: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_cost_per_mtok: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_cost_per_mtok: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reliability: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_quality: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capability: Option<f64>,
+}
+
+impl Model {
+    pub(super) fn basic(name: String, efforts: Vec<String>, default: bool, listed: bool) -> Self {
+        Self {
+            name,
+            efforts,
+            default,
+            listed,
+            ..Self::default()
+        }
+    }
 }
 
 impl Entry {
@@ -38,6 +80,36 @@ impl Entry {
 pub(super) fn read_catalog(dir: &Path) -> Result<[Result<Option<Entry>, ()>; 2], String> {
     let data = read_json(&dir.join("catalog.json"))?;
     Ok(Engine::ALL.map(|engine| decode_entry(&data[engine.as_str()])))
+}
+
+/// Read catalog entries for all 8 [`AgentFamily`] variants from `catalog.json`.
+///
+/// Propagates `OAH_STATE_CORRUPT` and `OAH_STATE_IO` on unreadable or malformed catalog files.
+pub(super) fn read_all_agent_catalogs(dir: &Path) -> Result<BTreeMap<AgentFamily, Entry>, String> {
+    let path = dir.join("catalog.json");
+    let data = read_json(&path)?;
+    let mut entries = BTreeMap::new();
+    for family in AgentFamily::ALL {
+        let raw = if family == AgentFamily::Antigravity && data["antigravity"].is_null() {
+            &data["agy"]
+        } else {
+            &data[family.as_str()]
+        };
+        match decode_entry(raw) {
+            Ok(Some(entry)) => {
+                entries.insert(family, entry);
+            }
+            Ok(None) => {}
+            Err(()) => {
+                return Err(format!(
+                    "OAH_STATE_CORRUPT: {} contains invalid {} model entries. oah never resets it; repair or remove the file by hand.",
+                    path.display(),
+                    family.as_str()
+                ));
+            }
+        }
+    }
+    Ok(entries)
 }
 
 pub(super) fn read_json(path: &Path) -> Result<Value, String> {
@@ -79,7 +151,12 @@ fn decode_entry(value: &Value) -> Result<Option<Entry>, ()> {
     };
     let mut models = Vec::new();
     for row in rows {
-        let Some(name) = row["name"].as_str() else {
+        let Some(name) = row["provider_model_id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| row["name"].as_str().filter(|s| !s.is_empty()))
+            .or_else(|| row["id"].as_str().filter(|s| !s.is_empty()))
+        else {
             continue;
         };
         let Some(listed) = row["listed"].as_bool() else {
@@ -96,11 +173,34 @@ fn decode_entry(value: &Value) -> Result<Option<Entry>, ()> {
             Some(Value::String(text)) => text.chars().map(|unit| unit.to_string()).collect(),
             Some(_) => return Err(()),
         };
+        let usize_field = |key: &str| {
+            row.get(key)
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+        };
+        let f64_field = |key: &str| row.get(key).and_then(Value::as_f64);
         models.push(Model {
             name: name.to_owned(),
             default: row["default"].as_bool() == Some(true),
             listed,
             efforts,
+            supports_tools: row.get("supports_tools").and_then(Value::as_bool),
+            supports_vision: row.get("supports_vision").and_then(Value::as_bool),
+            supports_structured_output: row
+                .get("supports_structured_output")
+                .and_then(Value::as_bool),
+            context_window: usize_field("context_window")
+                .or_else(|| usize_field("max_context_tokens")),
+            max_output_tokens: usize_field("max_output_tokens"),
+            shared_context_window: row.get("shared_context_window").and_then(Value::as_bool),
+            available: row.get("available").and_then(Value::as_bool),
+            marked_dead: row.get("marked_dead").and_then(Value::as_bool),
+            input_cost_per_mtok: f64_field("input_cost_per_mtok"),
+            output_cost_per_mtok: f64_field("output_cost_per_mtok"),
+            speed: f64_field("speed"),
+            reliability: f64_field("reliability"),
+            task_quality: f64_field("task_quality"),
+            capability: f64_field("capability"),
         });
     }
     Ok(Some(Entry {

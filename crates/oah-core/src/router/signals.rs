@@ -1,9 +1,17 @@
 //! Stage 1: 15-dimension weighted local signal scorer and task shape classifier.
 //!
-//! Modeled on `BlockRunAI/router-core` (MIT). Zero external API calls, zero model
-//! downloads, deterministic `<1ms` local execution.
+//! Inspired by `BlockRunAI/router-core` (MIT, Copyright (c) 2026 BlockRun). Zero
+//! external API calls, zero model downloads, bounded Unicode-safe scanning, and
+//! deterministic `<1ms` local execution.
 
 use serde::{Deserialize, Serialize};
+
+/// Maximum number of Unicode scalar values scanned for keyword/signal heuristics.
+///
+/// Full untruncated prompt byte length is tracked separately so `estimated_tokens`
+/// and `TaskShape::LongContext` remain accurate even for 1 MiB prompts while keeping
+/// scanning strictly `<1ms`.
+pub const PROMPT_SCAN_CHAR_LIMIT: usize = 8_192;
 
 /// Complexity tier produced by Stage 1 scoring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -28,10 +36,13 @@ impl RouterTier {
 
 /// Reasoning effort level recommended by the router.
 /// Strictly capped at `High` (`effort <= high`) per OAH v1.9.1 policy.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum RouterEffort {
     Low,
+    #[default]
     Medium,
     High,
 }
@@ -45,8 +56,23 @@ impl RouterEffort {
         }
     }
 
-    /// Cap any effort string to `low | medium | high`.
-    pub fn parse_capped(raw: &str) -> Option<Self> {
+    /// Parse ONLY an exact literal effort level (`low`, `medium`, `high`).
+    ///
+    /// Never clamps `"xhigh"` or `"max"` into `High`; use this when checking
+    /// advertised capabilities or exact literal configuration values.
+    pub fn parse_literal(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            _ => None,
+        }
+    }
+
+    /// Cap a *requested* effort string to `low | medium | high`.
+    ///
+    /// Must ONLY be applied to requested effort, never to advertised provider capabilities.
+    pub fn cap_requested(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "low" => Some(Self::Low),
             "medium" => Some(Self::Medium),
@@ -111,11 +137,20 @@ pub struct SignalDimensions {
 /// Output of Stage 1 classification.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stage1Result {
+    /// Final tier after applying any explicit policy floor.
     pub tier: RouterTier,
+    /// Prompt-only tier classified before applying any kind policy floor.
+    pub raw_tier: RouterTier,
+    /// Explicit policy floor derived from `kind_hint`, if any.
+    pub floor_tier: Option<RouterTier>,
+    /// Recommended effort (strictly capped at `High`).
     pub effort: RouterEffort,
     pub shape: TaskShape,
     pub weighted_score: f64,
+    /// Estimated token count derived from full untruncated byte length.
     pub estimated_tokens: usize,
+    /// Whether the scanned text window was bounded at `PROMPT_SCAN_CHAR_LIMIT`.
+    pub sample_truncated: bool,
     pub signals: SignalDimensions,
 }
 
@@ -124,6 +159,9 @@ pub struct Stage1Result {
 pub struct SignalInput<'a> {
     pub prompt: &'a str,
     pub system_prompt: Option<&'a str>,
+    /// Optional untruncated prompt byte length if caller already bounded `prompt`.
+    /// When `None`, `prompt.len()` is used.
+    pub full_prompt_bytes: Option<usize>,
     pub has_tools: bool,
     pub has_vision: bool,
     pub structured_output: bool,
@@ -131,91 +169,306 @@ pub struct SignalInput<'a> {
 }
 
 const WEIGHTS: [f64; 15] = [
-    0.10, // token_count
-    0.12, // code_presence
-    0.15, // reasoning_markers
-    0.08, // technical_terms
-    0.04, // creative_markers
+    0.10,  // token_count
+    0.12,  // code_presence
+    0.15,  // reasoning_markers
+    0.08,  // technical_terms
+    0.04,  // creative_markers
     -0.14, // simple_indicators (reduces complexity)
-    0.10, // multi_step_patterns
-    0.06, // question_complexity
-    0.06, // imperative_verbs
-    0.07, // constraint_count
-    0.05, // output_format
-    0.06, // reference_complexity
-    0.05, // negation_complexity
-    0.08, // domain_specificity
-    0.12, // agentic_task
+    0.10,  // multi_step_patterns
+    0.06,  // question_complexity
+    0.06,  // imperative_verbs
+    0.07,  // constraint_count
+    0.05,  // output_format
+    0.06,  // reference_complexity
+    0.05,  // negation_complexity
+    0.08,  // domain_specificity
+    0.12,  // agentic_task
 ];
 
-/// Score the prompt across 15 dimensions and classify tier, effort (<= high), and task shape.
+/// Return a Unicode-safe prefix of at most `max_chars` scalar values plus whether truncation occurred.
+pub fn bound_scan_window(text: &str, max_chars: usize) -> (&str, bool) {
+    if text.len() <= max_chars {
+        return (text, false);
+    }
+    match text.char_indices().nth(max_chars) {
+        Some((byte_idx, _)) => (&text[..byte_idx], true),
+        None => (text, false),
+    }
+}
+
+/// Explicit policy floor for a task `kind` aligned with `crate::worker_tier::floor_tier`.
+///
+/// This is a *floor* (`raw_tier.max(floor)`), never an unconditional override.
+pub fn policy_floor(kind_hint: Option<&str>) -> Option<RouterTier> {
+    let kind = kind_hint?.trim().to_ascii_lowercase();
+    match kind.as_str() {
+        "broad-audit" | "migration" | "security" | "high-risk-review" | "design" => {
+            Some(RouterTier::Complex)
+        }
+        "research" | "review" | "implementation" | "refactor" | "adversarial-review" | "packet" => {
+            Some(RouterTier::Medium)
+        }
+        "quick" | "docs" => Some(RouterTier::Simple),
+        _ => None,
+    }
+}
+
+/// Score the prompt across 15 dimensions and classify tier, effort (`<= high`), and task shape.
 pub fn score_stage1(input: &SignalInput<'_>) -> Stage1Result {
-    let combined_len = input.prompt.len() + input.system_prompt.map_or(0, str::len);
+    let full_prompt_bytes = input.full_prompt_bytes.unwrap_or(input.prompt.len());
+    let combined_len = full_prompt_bytes.saturating_add(input.system_prompt.map_or(0, str::len));
     let estimated_tokens = (combined_len / 4).max(1);
-    let lower = input.prompt.to_ascii_lowercase();
+    let (sample, sample_truncated) = bound_scan_window(input.prompt, PROMPT_SCAN_CHAR_LIMIT);
+    let lower = sample.to_ascii_lowercase();
 
     let signals = SignalDimensions {
         token_count: (estimated_tokens as f64 / 4000.0).clamp(0.0, 1.0),
-        code_presence: keyword_density(&lower, &[
-            "fn ", "impl ", "struct ", "enum ", "pub ", "async ", "await", "const ", "let ",
-            "function ", "class ", "import ", "export ", "```", "cargo ", "npm ", "pytest",
-            "git ", "diff ", "patch ", "compile", "syntax", "type ", "interface ",
-        ]),
-        reasoning_markers: keyword_density(&lower, &[
-            "prove", "proof", "derive", "theorem", "invariant", "formal", "tradeoff",
-            "trade-off", "architecture", "root cause", "why does", "analyze", "evaluate",
-            "compare", "deduce", "reasoning", "step by step", "first principles",
-        ]),
-        technical_terms: keyword_density(&lower, &[
-            "mutex", "lock", "deadlock", "race condition", "memory", "latency", "throughput",
-            "protocol", "schema", "migration", "sql", "rpc", "grpc", "http", "tls", "auth",
-            "token", "encryption", "hash", "cache", "index", "compiler", "ast",
-        ]),
-        creative_markers: keyword_density(&lower, &[
-            "story", "poem", "brainstorm", "metaphor", "narrative", "tone", "voice",
-            "slogan", "creative", "rewrite", "polish",
-        ]),
+        code_presence: keyword_density(
+            &lower,
+            &[
+                "fn ",
+                "impl ",
+                "struct ",
+                "enum ",
+                "pub ",
+                "async ",
+                "await",
+                "const ",
+                "let ",
+                "function ",
+                "class ",
+                "import ",
+                "export ",
+                "```",
+                "cargo ",
+                "npm ",
+                "pytest",
+                "git ",
+                "diff ",
+                "patch ",
+                "compile",
+                "syntax",
+                "type ",
+                "interface ",
+            ],
+        ),
+        reasoning_markers: keyword_density(
+            &lower,
+            &[
+                "prove",
+                "proof",
+                "derive",
+                "theorem",
+                "invariant",
+                "formal",
+                "tradeoff",
+                "trade-off",
+                "architecture",
+                "root cause",
+                "why does",
+                "analyze",
+                "evaluate",
+                "compare",
+                "deduce",
+                "reasoning",
+                "step by step",
+                "first principles",
+            ],
+        ),
+        technical_terms: keyword_density(
+            &lower,
+            &[
+                "mutex",
+                "lock",
+                "deadlock",
+                "race condition",
+                "memory",
+                "latency",
+                "throughput",
+                "protocol",
+                "schema",
+                "migration",
+                "sql",
+                "rpc",
+                "grpc",
+                "http",
+                "tls",
+                "auth",
+                "token",
+                "encryption",
+                "hash",
+                "cache",
+                "index",
+                "compiler",
+                "ast",
+            ],
+        ),
+        creative_markers: keyword_density(
+            &lower,
+            &[
+                "story",
+                "poem",
+                "brainstorm",
+                "metaphor",
+                "narrative",
+                "tone",
+                "voice",
+                "slogan",
+                "creative",
+                "rewrite",
+                "polish",
+            ],
+        ),
         simple_indicators: simple_score(&lower, estimated_tokens),
-        multi_step_patterns: keyword_density(&lower, &[
-            "first", "then", "next", "after that", "finally", "step 1", "step 2",
-            "1.", "2.", "3.", "pipeline", "workflow", "end-to-end", "end to end",
-        ]),
+        multi_step_patterns: keyword_density(
+            &lower,
+            &[
+                "first",
+                "then",
+                "next",
+                "after that",
+                "finally",
+                "step 1",
+                "step 2",
+                "1.",
+                "2.",
+                "3.",
+                "pipeline",
+                "workflow",
+                "end-to-end",
+                "end to end",
+            ],
+        ),
         question_complexity: question_score(&lower),
-        imperative_verbs: keyword_density(&lower, &[
-            "implement", "refactor", "build", "create", "design", "fix", "debug",
-            "migrate", "audit", "verify", "test", "optimize", "wire", "integrate",
-        ]),
-        constraint_count: keyword_density(&lower, &[
-            "must", "never", "always", "only", "strictly", "without", "at most",
-            "at least", "cannot", "do not", "don't", "required", "forbidden",
-        ]),
+        imperative_verbs: keyword_density(
+            &lower,
+            &[
+                "implement",
+                "refactor",
+                "build",
+                "create",
+                "design",
+                "fix",
+                "debug",
+                "migrate",
+                "audit",
+                "verify",
+                "test",
+                "optimize",
+                "wire",
+                "integrate",
+            ],
+        ),
+        constraint_count: keyword_density(
+            &lower,
+            &[
+                "must",
+                "never",
+                "always",
+                "only",
+                "strictly",
+                "without",
+                "at most",
+                "at least",
+                "cannot",
+                "do not",
+                "don't",
+                "required",
+                "forbidden",
+            ],
+        ),
         output_format: if input.structured_output {
             1.0
         } else {
-            keyword_density(&lower, &["json", "toml", "yaml", "csv", "markdown", "table", "schema"])
+            keyword_density(
+                &lower,
+                &["json", "toml", "yaml", "csv", "markdown", "table", "schema"],
+            )
         },
-        reference_complexity: keyword_density(&lower, &[
-            "crates/", "src/", ".rs", ".ts", ".py", "http://", "https://", "line ",
-            "module", "crate", "package", "file", "directory",
-        ]),
-        negation_complexity: keyword_density(&lower, &[
-            "not ", "no ", "never", "neither", "nor", "except", "unless", "without",
-            "avoid", "exclude", "fail-closed",
-        ]),
-        domain_specificity: keyword_density(&lower, &[
-            "oah", "orca", "jev", "router", "stored_models", "benchmark", "agent",
-            "claude", "codex", "antigravity", "opencode", "grok", "cursor", "copilot",
-        ]),
+        reference_complexity: keyword_density(
+            &lower,
+            &[
+                "crates/",
+                "src/",
+                ".rs",
+                ".ts",
+                ".py",
+                "http://",
+                "https://",
+                "line ",
+                "module",
+                "crate",
+                "package",
+                "file",
+                "directory",
+            ],
+        ),
+        negation_complexity: keyword_density(
+            &lower,
+            &[
+                "not ",
+                "no ",
+                "never",
+                "neither",
+                "nor",
+                "except",
+                "unless",
+                "without",
+                "avoid",
+                "exclude",
+                "fail-closed",
+            ],
+        ),
+        domain_specificity: keyword_density(
+            &lower,
+            &[
+                "oah",
+                "orca",
+                "jev",
+                "router",
+                "stored_models",
+                "benchmark",
+                "agent",
+                "claude",
+                "codex",
+                "antigravity",
+                "opencode",
+                "grok",
+                "cursor",
+                "copilot",
+            ],
+        ),
         agentic_task: if input.has_tools {
-            (0.6 + keyword_density(&lower, &[
-                "run ", "execute", "edit ", "write ", "commit", "tool", "shell", "terminal",
-            ]) * 0.4)
+            (0.6 + keyword_density(
+                &lower,
+                &[
+                    "run ",
+                    "execute",
+                    "edit ",
+                    "write ",
+                    "commit",
+                    "tool",
+                    "shell",
+                    "terminal",
+                ],
+            ) * 0.4)
                 .clamp(0.0, 1.0)
         } else {
-            keyword_density(&lower, &[
-                "agent", "autonomous", "multi-step", "worktree", "run ", "execute",
-                "edit ", "commit", "test suite",
-            ])
+            keyword_density(
+                &lower,
+                &[
+                    "agent",
+                    "autonomous",
+                    "multi-step",
+                    "worktree",
+                    "run ",
+                    "execute",
+                    "edit ",
+                    "commit",
+                    "test suite",
+                ],
+            )
         },
     };
 
@@ -242,20 +495,30 @@ pub fn score_stage1(input: &SignalInput<'_>) -> Stage1Result {
     let weighted_score = ((raw_sum + 0.14) / 1.14).clamp(0.0, 1.0);
 
     let shape = classify_shape(&lower, input, estimated_tokens, &signals);
-    let tier = classify_tier(weighted_score, shape, &signals, input.kind_hint);
-    let effort = match tier {
-        RouterTier::Simple => RouterEffort::Low,
-        RouterTier::Medium => RouterEffort::Medium,
-        RouterTier::Complex | RouterTier::Reasoning => RouterEffort::High,
-    };
+    let raw_tier = classify_prompt_tier(weighted_score, shape, &signals);
+    let floor_tier = policy_floor(input.kind_hint);
+    let tier = floor_tier.map_or(raw_tier, |floor| raw_tier.max(floor));
+    let effort = effort_for_tier(tier);
 
     Stage1Result {
         tier,
+        raw_tier,
+        floor_tier,
         effort,
         shape,
         weighted_score,
         estimated_tokens,
+        sample_truncated,
         signals,
+    }
+}
+
+/// Map a [`RouterTier`] to its policy-capped [`RouterEffort`] (`<= High`).
+pub fn effort_for_tier(tier: RouterTier) -> RouterEffort {
+    match tier {
+        RouterTier::Simple => RouterEffort::Low,
+        RouterTier::Medium => RouterEffort::Medium,
+        RouterTier::Complex | RouterTier::Reasoning => RouterEffort::High,
     }
 }
 
@@ -275,8 +538,17 @@ fn simple_score(lower: &str, estimated_tokens: usize) -> f64 {
         score += 0.2;
     }
     let simple_phrases = [
-        "what is", "who is", "when did", "define ", "translate ", "summarize ",
-        "hello", "hi ", "thanks", "yes or no", "quick question",
+        "what is",
+        "who is",
+        "when did",
+        "define ",
+        "translate ",
+        "summarize ",
+        "hello",
+        "hi ",
+        "thanks",
+        "yes or no",
+        "quick question",
     ];
     if simple_phrases.iter().any(|p| lower.contains(p)) {
         score += 0.45;
@@ -333,25 +605,11 @@ fn classify_shape(
     TaskShape::Chat
 }
 
-fn classify_tier(
+fn classify_prompt_tier(
     weighted_score: f64,
     shape: TaskShape,
     signals: &SignalDimensions,
-    kind_hint: Option<&str>,
 ) -> RouterTier {
-    if let Some(kind) = kind_hint {
-        match kind.trim().to_ascii_lowercase().as_str() {
-            "quick" => return RouterTier::Simple,
-            "design" | "security" | "high-risk-review" | "adversarial-review" | "migration" => {
-                return RouterTier::Reasoning;
-            }
-            "broad-audit" | "packet" | "refactor" => {
-                return RouterTier::Complex;
-            }
-            _ => {}
-        }
-    }
-
     if signals.reasoning_markers >= 0.65 || shape == TaskShape::Reasoning {
         return RouterTier::Reasoning;
     }
@@ -372,6 +630,7 @@ fn classify_tier(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn simple_prompt_routes_to_simple_low() {
@@ -379,9 +638,11 @@ mod tests {
             prompt: "What is the capital of France?",
             ..Default::default()
         });
+        assert_eq!(res.raw_tier, RouterTier::Simple);
         assert_eq!(res.tier, RouterTier::Simple);
         assert_eq!(res.effort, RouterEffort::Low);
         assert_eq!(res.shape, TaskShape::Chat);
+        assert!(!res.sample_truncated);
     }
 
     #[test]
@@ -391,15 +652,97 @@ mod tests {
             has_tools: true,
             ..Default::default()
         });
-        assert!(matches!(res.tier, RouterTier::Complex | RouterTier::Reasoning));
+        assert!(matches!(
+            res.tier,
+            RouterTier::Complex | RouterTier::Reasoning
+        ));
         assert_eq!(res.effort, RouterEffort::High);
         assert_eq!(res.shape, TaskShape::CodeAgent);
     }
 
     #[test]
-    fn effort_parse_capped_never_exceeds_high() {
-        assert_eq!(RouterEffort::parse_capped("xhigh"), Some(RouterEffort::High));
-        assert_eq!(RouterEffort::parse_capped("max"), Some(RouterEffort::High));
-        assert_eq!(RouterEffort::parse_capped("low"), Some(RouterEffort::Low));
+    fn effort_literal_vs_capped_requested() {
+        assert_eq!(RouterEffort::parse_literal("low"), Some(RouterEffort::Low));
+        assert_eq!(
+            RouterEffort::parse_literal("medium"),
+            Some(RouterEffort::Medium)
+        );
+        assert_eq!(
+            RouterEffort::parse_literal("high"),
+            Some(RouterEffort::High)
+        );
+        // Never invent high support from xhigh or max
+        assert_eq!(RouterEffort::parse_literal("xhigh"), None);
+        assert_eq!(RouterEffort::parse_literal("max"), None);
+        // Only requested effort caps xhigh/max at high
+        assert_eq!(
+            RouterEffort::cap_requested("xhigh"),
+            Some(RouterEffort::High)
+        );
+        assert_eq!(RouterEffort::cap_requested("max"), Some(RouterEffort::High));
+        assert_eq!(RouterEffort::cap_requested("low"), Some(RouterEffort::Low));
+    }
+
+    #[test]
+    fn kind_hint_is_a_policy_floor_not_an_unconditional_override() {
+        let low = score_stage1(&SignalInput {
+            prompt: "Fix typo in README.",
+            kind_hint: Some("packet"),
+            ..Default::default()
+        });
+        let high = score_stage1(&SignalInput {
+            prompt: "First analyze the deadlock and race condition in crates/oah-core/src/router/mod.rs, prove lock invariants, evaluate architecture tradeoffs, and implement a fail-closed fix with cargo test.",
+            kind_hint: Some("packet"),
+            ..Default::default()
+        });
+        assert_eq!(low.raw_tier, RouterTier::Simple);
+        assert_eq!(low.floor_tier, Some(RouterTier::Medium));
+        assert_eq!(low.tier, RouterTier::Medium);
+        assert_eq!(low.effort, RouterEffort::Medium);
+
+        assert!(matches!(
+            high.raw_tier,
+            RouterTier::Complex | RouterTier::Reasoning
+        ));
+        assert!(matches!(
+            high.tier,
+            RouterTier::Complex | RouterTier::Reasoning
+        ));
+        assert_eq!(high.effort, RouterEffort::High);
+        assert!(high.weighted_score > low.weighted_score);
+
+        // Quick kind must NOT force a complex prompt down to Simple
+        let complex_quick = score_stage1(&SignalInput {
+            prompt: "Prove formal invariants and evaluate architecture tradeoffs for distributed lock-free migrations.",
+            kind_hint: Some("quick"),
+            ..Default::default()
+        });
+        assert_eq!(complex_quick.floor_tier, Some(RouterTier::Simple));
+        assert_eq!(complex_quick.raw_tier, RouterTier::Reasoning);
+        assert_eq!(complex_quick.tier, RouterTier::Reasoning);
+    }
+
+    #[test]
+    fn one_mib_prompt_bounds_scan_window_and_preserves_long_context() {
+        let one_mib = "😀".repeat(262_144); // 1 MiB UTF-8
+        assert_eq!(one_mib.len(), 1024 * 1024);
+
+        let start = Instant::now();
+        let res = score_stage1(&SignalInput {
+            prompt: &one_mib,
+            ..Default::default()
+        });
+        let elapsed = start.elapsed();
+
+        assert!(res.sample_truncated);
+        assert_eq!(res.estimated_tokens, 262_144);
+        assert_eq!(res.shape, TaskShape::LongContext);
+        assert_eq!(res.tier, RouterTier::Complex);
+        assert_eq!(res.effort, RouterEffort::High);
+        // Bounded scan remains fast even in debug builds
+        assert!(
+            elapsed.as_millis() < 250,
+            "bounded scan took unexpectedly long: {elapsed:?}"
+        );
     }
 }

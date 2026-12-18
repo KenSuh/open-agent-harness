@@ -1,7 +1,8 @@
 //! Stage 3: 6-factor bounded ranking with profile support and fallback chain.
 //!
 //! Factors: `task_quality`, `capability`, `estimated_cost` (inverted: lower cost = higher score),
-//! `speed`, `reliability`, `curated_order`.
+//! `speed`, `reliability`, `curated_order`. Any non-finite (`NaN` / `±inf`) factor is rejected
+//! fail-closed before ranking.
 
 use super::filter::{AgentFamily, CandidateModel};
 use super::signals::{RouterEffort, RouterTier, Stage1Result};
@@ -114,8 +115,21 @@ fn weights_for(profile: RouterProfile, tier: RouterTier) -> ProfileWeights {
     }
 }
 
+/// Returns `true` iff every ranking factor on `c` is finite (neither `NaN` nor `±inf`).
+pub fn has_finite_factors(c: &CandidateModel) -> bool {
+    c.task_quality.is_finite()
+        && c.capability.is_finite()
+        && c.estimated_cost.is_finite()
+        && c.speed.is_finite()
+        && c.reliability.is_finite()
+        && c.curated_order.is_finite()
+}
+
 /// Rank eligible candidates using the 6-factor bounded formula and return
 /// an ordered fallback chain with explainable reasoning.
+///
+/// Candidates with any non-finite (`NaN` / `±inf`) factor are rejected before ranking.
+/// Ties on finite scores break deterministically by `(agent, model_id)`.
 pub fn rank_candidates(
     eligible: &[CandidateModel],
     stage1: &Stage1Result,
@@ -124,7 +138,8 @@ pub fn rank_candidates(
     let w = weights_for(profile, stage1.tier);
     let mut ranked: Vec<RankedCandidate> = eligible
         .iter()
-        .map(|c| {
+        .filter(|c| has_finite_factors(c))
+        .filter_map(|c| {
             let cost_saving = (1.0 - c.estimated_cost.clamp(0.0, 1.0)).clamp(0.0, 1.0);
             let score = (c.task_quality.clamp(0.0, 1.0) * w.task_quality
                 + c.capability.clamp(0.0, 1.0) * w.capability
@@ -133,6 +148,10 @@ pub fn rank_candidates(
                 + c.reliability.clamp(0.0, 1.0) * w.reliability
                 + c.curated_order.clamp(0.0, 1.0) * w.curated_order)
                 .clamp(0.0, 1.0);
+
+            if !score.is_finite() {
+                return None;
+            }
 
             let reasoning = format!(
                 "tier={} shape={} profile={} agent={} model={} effort={} score={:.3} (q={:.2}, cap={:.2}, cost={:.2}, spd={:.2}, rel={:.2})",
@@ -150,13 +169,13 @@ pub fn rank_candidates(
                 c.reliability,
             );
 
-            RankedCandidate {
+            Some(RankedCandidate {
                 agent: c.agent,
                 model_id: c.model_id.clone(),
                 effort: stage1.effort,
                 score,
                 reasoning,
-            }
+            })
         })
         .collect();
 
@@ -178,12 +197,15 @@ mod tests {
         CandidateModel {
             agent,
             model_id: model_id.to_string(),
-            supported_efforts: vec![RouterEffort::Low, RouterEffort::Medium, RouterEffort::High],
-            supports_tools: true,
-            supports_vision: false,
-            supports_structured_output: true,
-            context_window: 128_000,
-            max_output_tokens: 16_384,
+            supported_efforts: vec!["low".into(), "medium".into(), "high".into()],
+            max_allowed_effort: None,
+            config_allowed: true,
+            supports_tools: Some(true),
+            supports_vision: Some(false),
+            supports_structured_output: Some(true),
+            context_window: Some(128_000),
+            max_output_tokens: Some(16_384),
+            shared_context_window: true,
             available: true,
             marked_dead: false,
             task_quality: quality,
@@ -201,14 +223,42 @@ mod tests {
             prompt: "Summarize this short note.",
             ..Default::default()
         });
-        let cheap = make_candidate(AgentFamily::Codex, "gpt-5.4-mini", 0.65, 0.10);
-        let pricey = make_candidate(AgentFamily::Claude, "claude-opus-4-6", 0.95, 0.95);
+        let cheap = make_candidate(AgentFamily::Codex, "gpt-6-luna", 0.65, 0.10);
+        let pricey = make_candidate(AgentFamily::Claude, "opus", 0.95, 0.95);
         let pool = vec![cheap, pricey];
 
         let eco = rank_candidates(&pool, &stage1, RouterProfile::Eco);
-        assert_eq!(eco[0].model_id, "gpt-5.4-mini");
+        assert_eq!(eco[0].model_id, "gpt-6-luna");
 
         let prem = rank_candidates(&pool, &stage1, RouterProfile::Premium);
-        assert_eq!(prem[0].model_id, "claude-opus-4-6");
+        assert_eq!(prem[0].model_id, "opus");
+    }
+
+    #[test]
+    fn rejects_nonfinite_factors_and_preserves_deterministic_tie_break() {
+        let stage1 = score_stage1(&SignalInput {
+            prompt: "Summarize this short note.",
+            ..Default::default()
+        });
+        let nan_candidate = make_candidate(AgentFamily::Codex, "nan-model", f64::NAN, 0.2);
+        let inf_candidate = make_candidate(AgentFamily::Claude, "inf-model", f64::INFINITY, 0.2);
+        let tie_b = make_candidate(AgentFamily::Codex, "model-b", 0.8, 0.3);
+        let tie_a = make_candidate(AgentFamily::Codex, "model-a", 0.8, 0.3);
+        let tie_claude = make_candidate(AgentFamily::Claude, "model-z", 0.8, 0.3);
+
+        let ranked = rank_candidates(
+            &[nan_candidate, inf_candidate, tie_b, tie_a, tie_claude],
+            &stage1,
+            RouterProfile::Auto,
+        );
+        assert_eq!(ranked.len(), 3);
+        assert!(ranked.iter().all(|r| r.score.is_finite()));
+        // AgentFamily::Claude < AgentFamily::Codex, then model-a < model-b
+        assert_eq!(ranked[0].agent, AgentFamily::Claude);
+        assert_eq!(ranked[0].model_id, "model-z");
+        assert_eq!(ranked[1].agent, AgentFamily::Codex);
+        assert_eq!(ranked[1].model_id, "model-a");
+        assert_eq!(ranked[2].agent, AgentFamily::Codex);
+        assert_eq!(ranked[2].model_id, "model-b");
     }
 }
