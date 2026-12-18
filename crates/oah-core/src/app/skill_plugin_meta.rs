@@ -191,9 +191,9 @@ fn canonical_or_self(path: &Path) -> PathBuf {
 fn normalize_target_path(install_root: &Path, target: &Path) -> (PathBuf, PathBuf) {
     let root_canon = canonical_or_self(install_root);
     let target_norm = if let Ok(rel) = target.strip_prefix(install_root) {
-        root_canon.join(rel)
+        root_canon.join(rel.components().collect::<PathBuf>())
     } else if let Ok(rel) = target.strip_prefix(&root_canon) {
-        root_canon.join(rel)
+        root_canon.join(rel.components().collect::<PathBuf>())
     } else if let (Some(parent), Some(name)) = (target.parent(), target.file_name()) {
         canonical_or_self(parent).join(name)
     } else {
