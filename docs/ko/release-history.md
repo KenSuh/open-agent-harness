@@ -4,6 +4,12 @@
 
 [README 및 최신 버전 다운로드](../../README.ko.md) · [GitHub Releases에서 전체 버전 보기](https://github.com/KenSuh/open-agent-harness/releases)
 
+## v1.9.2 락 안정화, Linux 스폰 재시도, README 개선
+
+- Unix/macOS 전반(`lease_document`, `impact_map_store`, `wiki_build_lock`, `fsx/staging`)에 명시적 `flock(LOCK_UN)` `Drop` 해제와 duplicate-fd 회귀 테스트를 추가해 병렬 `fork/exec` 중 zero-wait 락 경합 플레이크를 근본 해소했습니다.
+- `proc::capture`와 `proc::tree::run_with_stdio`에 Linux 일시적 `ETXTBSY`(`ExecutableFileBusy`) 오류에 대한 데드라인 내 제한된 스폰 재시도를 추가했습니다.
+- GitHub Sponsors(`.github/FUNDING.yml` 및 README 링크)를 활성화하고, README 아키텍처 다이어그램을 라이트/다크 자동 전환 SVG로 반영했습니다. [v1.9.2 전체 릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.2)
+
 ## v1.7.15 네이티브 CLI 확대와 데스크톱 도구
 
 - 내장 Rust CLI에서 프로젝트 초기화, 설계 작업, 리스와 작업 완료, 스킬과 소스 관리를 지원하는 범위를 넓혔습니다.

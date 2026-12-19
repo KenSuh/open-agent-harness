@@ -14,7 +14,7 @@ Open the [latest stable release](https://github.com/KenSuh/open-agent-harness/re
 | `OAH_<version>_amd64.deb` | Debian, Ubuntu, Linux Mint, Pop!_OS | System package (`/usr/bin/oah-desktop` and `/usr/bin/oah`) |
 | `OAH_<version>_amd64.AppImage` | Portable desktop app across Linux distributions | Self-contained executable AppImage |
 
-Replace `<version>` in the commands below with the numeric release version listed in `SHA256SUMS` (for example `1.9.1`).
+Replace `<version>` in the commands below with the numeric release version listed in `SHA256SUMS` (for example `1.9.2`).
 
 ### Verify the checksum first
 

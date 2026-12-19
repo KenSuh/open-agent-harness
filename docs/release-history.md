@@ -4,6 +4,12 @@
 
 [README and current downloads](../README.md) · [Full release index on GitHub Releases](https://github.com/KenSuh/open-agent-harness/releases)
 
+## Stabilization, lock parity, and README updates in v1.9.2
+
+- Added explicit `flock(LOCK_UN)` `Drop` releases and duplicate-fd regression tests across Unix/macOS (`lease_document`, `impact_map_store`, `wiki_build_lock`, `fsx/staging`) to eliminate zero-wait lock contention flakes during concurrent `fork/exec`.
+- Added bounded-deadline retry on transient Linux `ETXTBSY` (`ExecutableFileBusy`) spawn errors in `proc::capture` and `proc::tree::run_with_stdio`.
+- Enabled GitHub Sponsors (`.github/FUNDING.yml` and README links) and updated README architecture diagrams to light/dark auto-switching SVGs. [Full v1.9.2 release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.2)
+
 ## Native CLI expansion and Desktop tools in v1.7.15
 
 - The bundled Rust CLI expanded native coverage across project initialization, design tasks, leases and finish, and skill and source management.
