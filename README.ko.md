@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-ko-dark.svg">
-    <img src="docs/assets/banner-ko-light.svg" alt="Open Agent Harness. AI 개발팀 구성하기. Git 프로젝트를 열고 역할을 배정한 뒤 규칙을 동기화합니다. 선택한 에이전트 도구에서 작업을 시작합니다. macOS, Windows 및 Linux용 OAH 데스크톱." width="100%">
+    <img src="docs/assets/banner-ko-light.svg" alt="Open Agent Harness. 에이전트 감시는 끝, 믿고 맡기세요. 규칙, 경로 리스, 검증 게이트가 환경을 알아서 지킵니다. macOS, Windows 및 Linux용 OAH 데스크톱." width="100%">
   </picture>
 </p>
 
@@ -18,7 +18,7 @@
 
 # open-agent-harness (`oah`)
 
-**`v1.9.3` · `100% Pure Rust` · `macOS / Windows / Linux`** — 자동 시작 로컬 Supervisor, 결정적 영향 지도, 경로 예약 리스, 증거 게이트로 AI 개발팀을 운영합니다. **Orca, tmux, VS Code, Cursor, 단독 터미널** 어디서든 **로그인된 에이전트 하나만 있으면** 바로 시작할 수 있습니다.
+**`v1.9.3` · `100% Pure Rust` · `macOS / Windows / Linux`** — **에이전트 감시는 끝, 믿고 맡기세요.** 워커가 잘 돌고 있는지, 코드를 망치지 않았는지 일일이 들여다볼 필요 없습니다. 토큰 0원 내장 Rust 자동 Supervisor, 결정적 영향 지도, 경로 예약 리스, 증거 게이트가 환경을 알아서 지킵니다. **Orca, tmux, VS Code, Cursor, 단독 터미널** 어디서든 **로그인된 에이전트 하나만 있으면** 바로 시작할 수 있습니다.
 
 <p>
   <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.3/OAH_1.9.3_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="macOS 13 이상 Apple Silicon Mac용 OAH 다운로드"></a>

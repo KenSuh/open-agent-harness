@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
-    <img src="docs/assets/banner-light.svg" alt="Open Agent Harness. Set up your AI team. Open a Git project, assign roles and sync its rules. Then work in the agent tools you chose. OAH Desktop for macOS, Windows, and Linux." width="100%">
+    <img src="docs/assets/banner-light.svg" alt="Open Agent Harness. Stop babysitting AI agents. Rules, file leases, and verification gates enforced automatically. OAH Desktop for macOS, Windows, and Linux." width="100%">
   </picture>
 </p>
 
@@ -18,7 +18,7 @@
 
 # open-agent-harness (`oah`)
 
-**`v1.9.3` · `100% Pure Rust` · `macOS / Windows / Linux`** — Set up your AI coding team with an auto-starting local supervisor, deterministic impact maps, path-reserving leases, and evidence gates. Works with **any signed-in agent** across **Orca, tmux, VS Code, Cursor, or standalone terminals**.
+**`v1.9.3` · `100% Pure Rust` · `macOS / Windows / Linux`** — **Stop babysitting AI agents.** No more watching every worker or checking every diff — OAH locks down rules, path-reserving leases, deterministic impact maps, and evidence gates with an auto-starting 0-token local Rust Supervisor. Works with **any signed-in agent** across **Orca, tmux, VS Code, Cursor, or standalone terminals**.
 
 <p>
   <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.9.3/OAH_1.9.3_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="Download OAH for macOS 13 or later on Apple silicon"></a>
