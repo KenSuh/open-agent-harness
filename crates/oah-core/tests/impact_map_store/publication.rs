@@ -188,6 +188,9 @@ fn lock_contention_is_bounded_and_preserves_the_map() {
     );
     assert!(started.elapsed() >= Duration::from_millis(20));
     assert_eq!(fs::read(&built.path).unwrap(), prior);
+    // Unlock explicitly before closing so a parallel test's in-flight fork/exec cannot
+    // transiently keep the flock alive across the immediate 20ms-timeout refresh below.
+    lock.unlock().unwrap();
     drop(lock);
     assert_eq!(
         refresh::<()>(&ctx, &id, NATIVE, false, |_, _, _| panic!(

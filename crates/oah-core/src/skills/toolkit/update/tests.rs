@@ -306,7 +306,9 @@ fn schedule_reports_both_lock_contentions_and_releases_the_project_lock() {
             .unwrap(),
         Scheduled::Busy
     );
-    assert!(project_lock(&fixture.state, cache.lock_options).is_ok());
+    let reacquired = project_lock(&fixture.state, cache.lock_options)
+        .expect("project lock should be released immediately after user lock contention");
+    drop(reacquired);
     assert!(!fixture.state.join("toolkit").exists());
     drop(guard);
 }
