@@ -4,6 +4,12 @@
 
 [README and current downloads](../README.md) · [Full release index on GitHub Releases](https://github.com/KenSuh/open-agent-harness/releases)
 
+## macOS Bridge Full Disk Access guidance and cross-platform Chrome setup in v1.9.3
+
+- Prioritized **Full Disk Access** (`Privacy_AllFiles`) from initial Bridge setup on ad-hoc signed macOS builds, adding a one-click System Settings button (`bridge_open_macos_settings`), explicit `Cmd + Q` quit/reopen steps, and a **Restart OAH** action (`app_restart`).
+- Added automatic fallback to the **Full Disk Access** step on Developer ID signed macOS builds (which start on the **Files & Folders** path) immediately after one failed **Check again** attempt.
+- Added Linux Chrome detection for `XDG_CONFIG_HOME` and `/opt/google/chrome/google-chrome` alongside clearer Windows and Linux `chrome_debugging_unavailable` guidance. [Full v1.9.3 release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.3)
+
 ## Stabilization, lock parity, and README updates in v1.9.2
 
 - Added explicit `flock(LOCK_UN)` `Drop` releases and duplicate-fd regression tests across Unix/macOS (`lease_document`, `impact_map_store`, `wiki_build_lock`, `fsx/staging`) to eliminate zero-wait lock contention flakes during concurrent `fork/exec`.

@@ -4,6 +4,12 @@
 
 [README 및 최신 버전 다운로드](../../README.ko.md) · [GitHub Releases에서 전체 버전 보기](https://github.com/KenSuh/open-agent-harness/releases)
 
+## v1.9.3 macOS Bridge 전체 디스크 접근 권한 안내 및 크로스플랫폼 Chrome 설정 개선
+
+- macOS ad-hoc 서명 빌드에서 초기 Bridge 셋업부터 **전체 디스크 접근 권한**(`Privacy_AllFiles`)을 우선 안내하고, 원클릭 설정 열기 버튼(`bridge_open_macos_settings`)·`Cmd + Q` 종료 후 재실행 단계·**OAH 재시작** 버튼(`app_restart`)을 제공합니다.
+- Developer ID 서명 빌드(**파일 및 폴더** 기본 경로)에서도 **다시 확인**이 1회 실패하면 즉시 **전체 디스크 접근 권한** 단계로 자동 전환됩니다.
+- Linux에서 `XDG_CONFIG_HOME` 및 `/opt/google/chrome/google-chrome` 경로의 Chrome 탐지를 지원하고, Windows/Linux 환경의 `chrome_debugging_unavailable` 안내를 보강했습니다. [v1.9.3 전체 릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.3)
+
 ## v1.9.2 락 안정화, Linux 스폰 재시도, README 개선
 
 - Unix/macOS 전반(`lease_document`, `impact_map_store`, `wiki_build_lock`, `fsx/staging`)에 명시적 `flock(LOCK_UN)` `Drop` 해제와 duplicate-fd 회귀 테스트를 추가해 병렬 `fork/exec` 중 zero-wait 락 경합 플레이크를 근본 해소했습니다.
