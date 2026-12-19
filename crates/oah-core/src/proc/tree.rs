@@ -260,7 +260,7 @@ fn run_with_stdio<G>(
     if guarded.is_some() {
         check_budget_until(deadline, cancelled)?;
     }
-    let started = os::Tree::spawn(&mut command);
+    let started = super::retry_spawn_busy(deadline, cancelled, || os::Tree::spawn(&mut command));
     drop(guarded);
     let mut tree = started.map_err(TreeError::Spawn)?;
     let mut stdout = Pipe::new(tree.take_stdout(), run.stdout_limit);

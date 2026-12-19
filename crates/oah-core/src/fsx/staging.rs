@@ -129,33 +129,27 @@ pub(super) mod protected {
             let private = rx::openat(&directory, PRIVATE, DIRECTORY, Mode::empty())
                 .map_err(|err| authority_open_error(&path, err))?;
             drop(directory);
-            let ns = Self {
+            let mount = stat.stx_mnt_id;
+            verify_directory(
+                &private,
+                &path,
+                0o700,
+                &enrollment.private,
+                enrollment.writer,
+                mount,
+            )?;
+            drop(open_public_folder(anchor, &private, mount, &enrollment)?);
+            acquire_lock(&private, &path)?;
+            Ok(Self {
                 anchor,
                 private,
-                mount: stat.stx_mnt_id,
+                mount,
                 enrollment,
-            };
-            ns.verify_directory(&ns.private, &path, 0o700, &ns.enrollment.private)?;
-            drop(ns.public_folder()?);
-            match rx::flock(&ns.private, rx::FlockOperation::NonBlockingLockExclusive) {
-                Ok(()) => Ok(ns),
-                Err(Errno::WOULDBLOCK) => Err(FsxError::io(
-                    FsxErrorKind::Busy,
-                    &path,
-                    "the enrolled writer lock is busy",
-                    Errno::WOULDBLOCK.into(),
-                )),
-                Err(err) => Err(io(&path, "cannot lock the enrolled journal directory", err)),
-            }
+            })
         }
 
         pub fn public_folder(&self) -> Result<OwnedFd, FsxError> {
-            let path = self.anchor.join(PUBLIC);
-            // The enrolled directories are siblings whose names can only be changed by the provisioner.
-            let fd = rx::openat(&self.private, "../links", DIRECTORY, Mode::empty())
-                .map_err(|err| authority_open_error(&path, err))?;
-            self.verify_directory(&fd, &path, 0o755, &self.enrollment.public)?;
-            Ok(fd)
+            open_public_folder(self.anchor, &self.private, self.mount, &self.enrollment)
         }
 
         pub fn private_path(&self, name: &str) -> PathBuf {
@@ -169,27 +163,70 @@ pub(super) mod protected {
         pub fn incarnation(&self) -> Fingerprint {
             self.enrollment.incarnation
         }
+    }
 
-        fn verify_directory(
-            &self,
-            fd: &OwnedFd,
-            path: &Path,
-            mode: u16,
-            binding: &Binding,
-        ) -> Result<(), FsxError> {
-            let stat = descriptor(fd, path)?;
-            if (stat.stx_uid, stat.stx_gid) != self.writer()
-                || stat.stx_mode != 0o040000 | mode
-                || stat.stx_mnt_id != self.mount
-                || !binding.matches(&stat)
-            {
-                return Err(refuse(
-                    path,
-                    "the writer directory does not match its enrollment",
-                ));
-            }
-            mode_only(fd, path, true)
+    impl Drop for Namespace<'_> {
+        fn drop(&mut self) {
+            // Explicitly unlock the open file description before closing so a concurrently
+            // forked child holding a transient O_CLOEXEC duplicate cannot keep flock alive.
+            let _ = rx::flock(&self.private, rx::FlockOperation::Unlock);
         }
+    }
+
+    fn acquire_lock(private: &OwnedFd, path: &Path) -> Result<(), FsxError> {
+        match rx::flock(private, rx::FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => Ok(()),
+            Err(Errno::WOULDBLOCK) => Err(FsxError::io(
+                FsxErrorKind::Busy,
+                path,
+                "the enrolled writer lock is busy",
+                Errno::WOULDBLOCK.into(),
+            )),
+            Err(err) => Err(io(path, "cannot lock the enrolled journal directory", err)),
+        }
+    }
+
+    fn open_public_folder(
+        anchor: &Path,
+        private: &OwnedFd,
+        mount: u64,
+        enrollment: &Enrollment,
+    ) -> Result<OwnedFd, FsxError> {
+        let path = anchor.join(PUBLIC);
+        // The enrolled directories are siblings whose names can only be changed by the provisioner.
+        let fd = rx::openat(private, "../links", DIRECTORY, Mode::empty())
+            .map_err(|err| authority_open_error(&path, err))?;
+        verify_directory(
+            &fd,
+            &path,
+            0o755,
+            &enrollment.public,
+            enrollment.writer,
+            mount,
+        )?;
+        Ok(fd)
+    }
+
+    fn verify_directory(
+        fd: &OwnedFd,
+        path: &Path,
+        mode: u16,
+        binding: &Binding,
+        writer: (u32, u32),
+        mount: u64,
+    ) -> Result<(), FsxError> {
+        let stat = descriptor(fd, path)?;
+        if (stat.stx_uid, stat.stx_gid) != writer
+            || stat.stx_mode != 0o040000 | mode
+            || stat.stx_mnt_id != mount
+            || !binding.matches(&stat)
+        {
+            return Err(refuse(
+                path,
+                "the writer directory does not match its enrollment",
+            ));
+        }
+        mode_only(fd, path, true)
     }
 
     pub(in crate::fsx) fn canonical_absolute(path: &Path) -> bool {
@@ -389,5 +426,52 @@ pub(super) mod protected {
         err: impl Into<std::io::Error>,
     ) -> FsxError {
         FsxError::io(FsxErrorKind::Io, path, action, err.into())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn test_namespace(anchor: &Path, private: OwnedFd) -> Namespace<'_> {
+            Namespace {
+                anchor,
+                private,
+                mount: 0,
+                enrollment: Enrollment {
+                    writer: (1000, 1000),
+                    incarnation: Fingerprint::of(b"test-incarnation"),
+                    anchor: Binding(0, 0, 0, 0, 0),
+                    public: Binding(0, 0, 0, 0, 0),
+                    private: Binding(0, 0, 0, 0, 0),
+                },
+            }
+        }
+
+        #[test]
+        fn drop_releases_flock_even_when_a_duplicate_descriptor_outlives_namespace() {
+            let dir = tempfile::tempdir().unwrap();
+            let private_path = dir.path().join(PRIVATE);
+            std::fs::create_dir(&private_path).unwrap();
+
+            let first = rx::open(&private_path, DIRECTORY, Mode::empty()).unwrap();
+            acquire_lock(&first, &private_path).unwrap();
+            // Models another thread's fork/posix_spawn transiently duplicating the open file
+            // description before exec closes O_CLOEXEC descriptors.
+            let inherited = first.try_clone().unwrap();
+            let ns = test_namespace(dir.path(), first);
+
+            let contender = rx::open(&private_path, DIRECTORY, Mode::empty()).unwrap();
+            let busy = acquire_lock(&contender, &private_path).unwrap_err();
+            assert_eq!(busy.kind(), FsxErrorKind::Busy);
+
+            drop(ns);
+
+            acquire_lock(&contender, &private_path).expect(
+                "explicit flock unlock on drop must release lock before duplicate fd closes",
+            );
+            let _ = rx::flock(&contender, rx::FlockOperation::Unlock);
+            drop(contender);
+            drop(inherited);
+        }
     }
 }

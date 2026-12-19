@@ -102,7 +102,7 @@ fn opencode_reads_jsonc_and_local_declarations_without_starting_the_plugin_runti
 
     let result = opencode_project_inventory(env, &project);
 
-    assert_eq!(result.status, PluginListStatus::Ready);
+    assert_eq!(result.status, PluginListStatus::Ready, "{result:?}");
     assert!(result.message.is_some());
     let mut declarations: Vec<_> = result
         .plugins
@@ -576,7 +576,7 @@ esac
             agent: AgentIdDto(AgentId::Gemini),
         },
     );
-    assert_eq!(result.status, PluginListStatus::Ready);
+    assert_eq!(result.status, PluginListStatus::Ready, "{result:?}");
     assert_eq!(result.plugins.len(), 4);
     for plugin in result.plugins {
         assert_eq!(
@@ -748,7 +748,7 @@ esac
     let session = Session::new(env);
     let agent = AgentIdDto(AgentId::Claude);
     let result = plugins_installed(&session, PluginsInstalledReq { agent });
-    assert_eq!(result.status, PluginListStatus::Ready);
+    assert_eq!(result.status, PluginListStatus::Ready, "{result:?}");
     assert_eq!(result.plugins.len(), 5);
     for plugin in &result.plugins {
         assert_eq!(
@@ -895,7 +895,7 @@ esac
             repository: Some("dietrichgebert/ponytail".to_owned()),
         },
     );
-    assert_eq!(result.status, PluginListStatus::Ready);
+    assert_eq!(result.status, PluginListStatus::Ready, "{result:?}");
     let [installed, candidate, external] = result.plugins.as_slice() else {
         panic!("expected exact installed and catalog rows: {result:?}")
     };

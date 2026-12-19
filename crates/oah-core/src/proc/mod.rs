@@ -178,22 +178,72 @@ fn configured_command(
     command
 }
 
+/// Retries a transient Linux `ETXTBSY` (`ExecutableFileBusy`) error on spawn.
+///
+/// On Linux, a freshly written executable can briefly fail `execve` with `ETXTBSY` while a
+/// sibling thread's concurrently forked child still holds an inherited `O_CLOEXEC` writable
+/// descriptor before calling `execve`. Retrying briefly within the existing deadline clears
+/// that race without weakening security or timeout contracts.
+pub(super) fn retry_spawn_busy<T>(
+    deadline: Instant,
+    cancelled: &dyn Fn() -> bool,
+    mut spawn: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    retry_spawn_busy_with(
+        cfg!(target_os = "linux"),
+        deadline,
+        cancelled,
+        10,
+        Duration::from_millis(10),
+        &mut spawn,
+    )
+}
+
+fn retry_spawn_busy_with<T>(
+    retry_on_busy: bool,
+    deadline: Instant,
+    cancelled: &dyn Fn() -> bool,
+    max_retries: u32,
+    backoff: Duration,
+    spawn: &mut impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    let mut attempts = 0;
+    loop {
+        match spawn() {
+            Err(error)
+                if retry_on_busy
+                    && error.kind() == io::ErrorKind::ExecutableFileBusy
+                    && attempts < max_retries
+                    && !cancelled() =>
+            {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(error);
+                }
+                attempts += 1;
+                std::thread::sleep(backoff.min(remaining));
+            }
+            other => return other,
+        }
+    }
+}
+
 fn capture(
     mut command: Command,
     deadline: Instant,
     [stdout_limit, stderr_limit]: [usize; 2],
     input: Input<'_>,
 ) -> Result<Output, ProcError> {
-    let mut child = command
+    command
         .stdin(if matches!(input, Input::Absent) {
             Stdio::null()
         } else {
             Stdio::piped()
         })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(ProcError::Spawn)?;
+        .stderr(Stdio::piped());
+    let mut child =
+        retry_spawn_busy(deadline, &|| false, || command.spawn()).map_err(ProcError::Spawn)?;
     let (sender, receiver) = mpsc::channel();
     let readers = [
         drain(
@@ -431,5 +481,131 @@ mod tests {
         );
         assert!(matches!(failed, Err(ProcError::TooLarge)), "{failed:?}");
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn retry_spawn_busy_clears_transient_etxtbsy_and_preserves_other_errors() {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut tries = 0;
+        let value = retry_spawn_busy_with(
+            true,
+            deadline,
+            &|| false,
+            5,
+            Duration::from_millis(1),
+            &mut || {
+                tries += 1;
+                if tries < 3 {
+                    Err(io::Error::new(
+                        io::ErrorKind::ExecutableFileBusy,
+                        "text file busy",
+                    ))
+                } else {
+                    Ok("spawned")
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(value, "spawned");
+        assert_eq!(tries, 3);
+
+        let mut non_busy_tries = 0;
+        let err = retry_spawn_busy_with::<()>(
+            true,
+            deadline,
+            &|| false,
+            5,
+            Duration::from_millis(1),
+            &mut || {
+                non_busy_tries += 1;
+                Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied"))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(non_busy_tries, 1);
+
+        let mut cancelled_tries = 0;
+        let err = retry_spawn_busy_with::<()>(
+            true,
+            deadline,
+            &|| true,
+            5,
+            Duration::from_millis(1),
+            &mut || {
+                cancelled_tries += 1;
+                Err(io::Error::new(
+                    io::ErrorKind::ExecutableFileBusy,
+                    "text file busy",
+                ))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::ExecutableFileBusy);
+        assert_eq!(cancelled_tries, 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn run_and_tree_recover_from_transient_linux_etxtbsy() {
+        use std::fs::{self, OpenOptions};
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let make_busy = |name: &str| {
+            let script = dir.path().join(name);
+            let mut writer = OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(&script)
+                .unwrap();
+            writer.write_all(b"#!/bin/sh\nprintf 'ok\\n'\n").unwrap();
+            writer.flush().unwrap();
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+            let holder = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(25));
+                drop(writer);
+            });
+            (script, holder)
+        };
+
+        let (script, holder) = make_busy("transient-busy-run");
+        let output = run(
+            &env(),
+            &Run {
+                program: &script,
+                args: &[],
+                deadline: Duration::from_secs(5),
+                limit: 64,
+            },
+        )
+        .expect("proc::run should recover from transient Linux ETXTBSY");
+        holder.join().unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"ok\n");
+
+        let (tree_script, tree_holder) = make_busy("transient-busy-tree");
+        let vars = [(
+            std::ffi::OsString::from("PATH"),
+            std::ffi::OsString::from("/usr/bin:/bin"),
+        )];
+        let tree_output = tree::run_tree(
+            &tree::TreeRun {
+                program: &tree_script,
+                args: &[],
+                env: &vars,
+                cwd: dir.path(),
+                deadline: Duration::from_secs(5),
+                stdout_limit: 64,
+                stderr_limit: 64,
+                grace: Duration::from_millis(200),
+            },
+            &oah_core::tasks::CancelToken::new(),
+        )
+        .expect("proc::tree::run_tree should recover from transient Linux ETXTBSY");
+        tree_holder.join().unwrap();
+        assert!(tree_output.status.success());
+        assert_eq!(tree_output.stdout, b"ok\n");
     }
 }
