@@ -1012,7 +1012,7 @@ export const ko = {
   "Copied": "복사됨",
   "Quit OAH completely ({shortcut}).": "{shortcut}로 OAH를 완전히 종료하세요.",
   "Open System Settings → Privacy & Security → Full Disk Access, click +, add {app}, and turn the switch on.": "시스템 설정 → 개인정보 보호 및 보안 → 전체 디스크 접근 권한에서 + 버튼을 눌러 {app}을 추가하고 스위치를 켜세요.",
-  "Reopen OAH (or use Restart OAH after turning the switch on), then choose Check again.": "OAH를 다시 실행하거나(스위치를 켠 뒤 OAH 재시작 버튼 사용) 다시 확인을 누르세요.",
+  "Reopen OAH (or use Restart OAH after turning the switch on), then choose Check again.": "OAH를 다시 실행한 뒤(또는 스위치를 켠 뒤 OAH 재시작 버튼을 누른 뒤) 다시 확인을 누르세요.",
   "Open macOS System Settings from the main OAH window.": "OAH 기본 창에서 macOS 시스템 설정을 여세요.",
   "macOS System Settings can only be opened on macOS.": "macOS 시스템 설정은 macOS에서만 열 수 있습니다.",
   "OAH could not open macOS System Settings.": "macOS 시스템 설정을 열지 못했습니다.",

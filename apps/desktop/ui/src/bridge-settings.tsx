@@ -613,13 +613,13 @@ export function BridgeSettings({ transport }: { transport: Transport }) {
             >
               {preferFullDiskAccess ? (
                 <ol className="bridge-steps">
-                  <li>{rich(t("Quit OAH completely ({shortcut})."), { shortcut: <kbd translate="no">Cmd + Q</kbd> })}</li>
                   <li>
                     {rich(
                       t("Open System Settings → Privacy & Security → Full Disk Access, click +, add {app}, and turn the switch on."),
                       { app: <code translate="no">OAH.app</code> },
                     )}
                   </li>
+                  <li>{rich(t("Quit OAH completely ({shortcut})."), { shortcut: <kbd translate="no">Cmd + Q</kbd> })}</li>
                   <li>{t("Reopen OAH (or use Restart OAH after turning the switch on), then choose Check again.")}</li>
                 </ol>
               ) : null}
