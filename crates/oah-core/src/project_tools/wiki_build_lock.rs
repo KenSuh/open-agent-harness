@@ -42,7 +42,7 @@ pub(super) fn acquire<'a>(state: &'a File, index_id: &'a str) -> Result<Guard<'a
     Ok(guard)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 fn try_lock(file: &File) -> io::Result<bool> {
     use rustix::fs::{FlockOperation, flock};
     use rustix::io::Errno;
@@ -54,11 +54,14 @@ fn try_lock(file: &File) -> io::Result<bool> {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 impl Drop for Guard<'_> {
     fn drop(&mut self) {
-        // A forked child may briefly retain this descriptor before exec closes it.
-        let _ = rustix::fs::flock(&self.file, rustix::fs::FlockOperation::Unlock);
+        use rustix::fs::{FlockOperation, flock};
+
+        // Explicitly unlock the open file description before closing so a concurrently
+        // forked child holding a transient O_CLOEXEC duplicate cannot keep flock alive.
+        let _ = flock(&self.file, FlockOperation::Unlock);
     }
 }
 

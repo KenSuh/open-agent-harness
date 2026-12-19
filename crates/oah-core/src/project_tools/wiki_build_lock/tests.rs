@@ -42,7 +42,7 @@ impl Fixture {
 }
 
 fn private_dir(path: &Path) {
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
         fs::DirBuilder::new().mode(0o700).create(path).unwrap();
@@ -58,7 +58,7 @@ fn rust_writers_contend_and_reuse_the_persistent_file() {
     let first = f.acquire().unwrap();
     assert!(matches!(f.acquire(), Err(Error::Busy)));
     assert!(path.is_file());
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     let inherited = first.file.try_clone().unwrap();
     drop(first);
     assert!(path.is_file());
@@ -66,10 +66,26 @@ fn rust_writers_contend_and_reuse_the_persistent_file() {
     fs::write(&path, b"existing lock bytes").unwrap();
     let second = f.acquire().unwrap();
     assert!(matches!(f.acquire(), Err(Error::Busy)));
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     drop(inherited);
     drop(second);
     assert_eq!(fs::read(&path).unwrap(), b"existing lock bytes");
+}
+
+#[cfg(unix)]
+#[test]
+fn drop_releases_flock_even_when_a_duplicate_descriptor_outlives_guard() {
+    let f = Fixture::new();
+    let guard = f.acquire().unwrap();
+    // Models another thread's fork/posix_spawn transiently duplicating the open file
+    // description before exec closes O_CLOEXEC descriptors.
+    let inherited = guard.file.try_clone().unwrap();
+    drop(guard);
+    let reacquired = f
+        .acquire()
+        .expect("explicit flock unlock on drop must release lock before duplicate fd closes");
+    drop(reacquired);
+    drop(inherited);
 }
 
 #[cfg(windows)]
@@ -145,7 +161,7 @@ fn refuses_a_redirected_index_even_with_a_private_target() {
     let f = Fixture::new();
     let target = f.index.with_file_name("renamed-index");
     fs::rename(&f.index, &target).unwrap();
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&target, &f.index).unwrap();
     #[cfg(windows)]
     junction::create(&target, &f.index).unwrap();
