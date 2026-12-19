@@ -73,6 +73,7 @@ import type {
 import type { OpenRecentReq, ProjectActivityDto, ProjectActivityReq, RecentProjectDto } from "../projectActivity";
 import type { InstallStarterSkillsReq, StarterSkillGroupDto } from "../starterSkills";
 import type {
+  BridgeOpenMacosSettingsReq,
   BridgeSetReq,
   BridgeSettingsDto,
   BridgeSetupDto,
@@ -224,6 +225,13 @@ export interface Transport extends SupervisorTransport {
    * connection. Nothing is sent to Gemini. Sends `{ req: { action } }`.
    */
   bridgeSetup(req: BridgeSetupReq): Promise<BridgeSetupDto>;
+  /**
+   * Opens one allowlisted macOS Privacy & Security pane directly (`full_disk_access` or `files_and_folders`).
+   * Sends `{ req: { pane } }`.
+   */
+  bridgeOpenMacosSettings(req: BridgeOpenMacosSettingsReq): Promise<void>;
+  /** Requests a clean restart of OAH Desktop so newly granted macOS permissions take effect. Sends `{ req: {} }`. */
+  appRestart(): Promise<void>;
   /**
    * Whether agents OAH launches in the open project may use Bridge on Gemini. `status` only reads; `allow` and
    * `revoke` change it. Core refuses a `project_id` that is not the open project's. Sends `{ req: { project_id, action } }`.

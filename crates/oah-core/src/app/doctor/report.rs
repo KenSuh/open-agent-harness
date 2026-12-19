@@ -274,7 +274,9 @@ fn printable(text: &str) -> String {
 
 const SETUP_STEPS: &[&str] = &[
     "1. Enable remote debugging in chrome://inspect/#remote-debugging.",
-    "2. In System Settings > Privacy & Security > Files & Folders, grant Google Chrome access to the host app. If the host is not listed, use Full Disk Access. Restart the host if needed.",
+    "2. Grant Chrome file access to the host app. On ad-hoc signed builds (or if the Files & Folders toggle resets), add the host app in System Settings > Privacy & Security > Full Disk Access, quit the host completely (Cmd+Q), and reopen it:",
+    r#"   open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles""#,
+    "   On Developer ID signed builds, you can allow Google Chrome under Files & Folders instead:",
     r#"   open "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders""#,
     "3. Use a verified session or run oah bridge workers allow in the project, then oah bridge run agy.",
     "4. Request Chrome access from OAH Desktop and choose Allow for OAH in Chrome. Confirm with oah bridge setup --status --json and bridge_status in the agent.",
@@ -353,5 +355,24 @@ impl BridgeReport {
             writeln!(output, "  {step}").unwrap();
         }
         output.push('\n');
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SETUP_STEPS;
+
+    #[test]
+    fn macos_setup_steps_prioritize_full_disk_access_and_complete_quit() {
+        let joined = SETUP_STEPS.join("\n");
+        let fda_pos = joined
+            .find("Privacy_AllFiles")
+            .expect("Full Disk Access command present");
+        let faf_pos = joined
+            .find("Privacy_FilesAndFolders")
+            .expect("Files & Folders command present");
+        assert!(fda_pos < faf_pos);
+        assert!(joined.contains("Full Disk Access"));
+        assert!(joined.contains("Cmd+Q"));
     }
 }

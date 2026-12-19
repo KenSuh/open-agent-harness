@@ -12,7 +12,9 @@ pub use broker::register_desktop;
 pub use broker::serve_local;
 pub use requests::{Prompt, ask};
 pub use session::{interactive, interactive_setup};
-pub use setup::{MACOS_SETTINGS_COMMAND, SetupAction, SetupStatus, setup};
+pub use setup::{
+    MACOS_FULL_DISK_ACCESS_COMMAND, MACOS_SETTINGS_COMMAND, SetupAction, SetupStatus, setup,
+};
 pub use workers::{
     WorkerAccess, WorkerStatus, run_worker, worker_access, worker_access_from_desktop,
 };

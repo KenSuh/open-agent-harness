@@ -1407,7 +1407,21 @@ strong.project-name {
 
 .bridge-settings .bridge-command {
   display: grid;
+  gap: 8px;
+}
+
+.bridge-settings .bridge-steps {
+  margin: 0;
+  padding-left: 20px;
+  display: grid;
   gap: 4px;
+}
+
+.bridge-settings .bridge-command-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
 .bridge-settings .bridge-command code {

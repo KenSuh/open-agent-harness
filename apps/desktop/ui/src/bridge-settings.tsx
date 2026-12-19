@@ -5,12 +5,13 @@ import {
   isAbsoluteLocalPath,
   parseBridgeSettings,
   parseBridgeSetup,
+  type BridgeMacosSettingsPane,
   type BridgeSetReq,
   type BridgeSettingsDto,
   type BridgeSetupAction,
   type BridgeSetupPhase,
 } from "./bridgeContract";
-import { CoreText, useT, type MessageId } from "./i18n";
+import { CoreText, rich, useT, type MessageId } from "./i18n";
 import { toErrorDto, type Transport } from "./transport/types";
 
 /** What turning it on means in full, one press away under Details; the short version stays beside the switch. */
@@ -51,6 +52,10 @@ const WATCH_READS = 30;
 
 interface SetupView {
   phase: BridgeSetupPhase | null;
+  /** `true` when Desktop reports a macOS ad-hoc signed build (Files & Folders toggle does not persist). */
+  macosAdhocSigned: boolean;
+  /** Count of explicit user rechecks that remained in `needs_macos_permission`. */
+  macosPermissionRetries: number;
   busy: BridgeSetupAction | null;
   error: ErrorDto | null;
   /** The step "Try again" repeats after an error. */
@@ -63,7 +68,17 @@ interface SetupView {
   watchEnded: boolean;
 }
 
-const SETUP_IDLE: SetupView = { phase: null, busy: null, error: null, last: "status", found: null, watching: false, watchEnded: false };
+const SETUP_IDLE: SetupView = {
+  phase: null,
+  macosAdhocSigned: false,
+  macosPermissionRetries: 0,
+  busy: null,
+  error: null,
+  last: "status",
+  found: null,
+  watching: false,
+  watchEnded: false,
+};
 
 /** How a step was started: by the user or the save (explicit), as the one automatic check, or only to look. */
 type SetupMode = "explicit" | "auto" | "observe";
@@ -101,12 +116,13 @@ function useBridgeSetup(transport: Transport) {
       timer = setTimeout(() => {
         timer = undefined;
         void (async () => {
-          let phase: BridgeSetupPhase | null = null;
+          let reply = null;
           try {
-            phase = (await ask("status"))?.phase ?? null;
+            reply = await ask("status");
           } catch {
-            phase = null;
+            reply = null;
           }
+          const phase = reply?.phase ?? null;
           if (step !== ticket) return;
           // An unreadable answer counts as "not yet": the watch keeps its one-minute limit either way.
           if (phase === null || phase === "needs_chrome_debugging") {
@@ -116,7 +132,14 @@ function useBridgeSetup(transport: Transport) {
             return;
           }
           running = false;
-          setView((view) => ({ ...view, phase, found: "status", watching: false }));
+          setView((view) => ({
+            ...view,
+            phase,
+            macosAdhocSigned: reply?.macos_adhoc_signed ?? view.macosAdhocSigned,
+            macosPermissionRetries: phase === "needs_macos_permission" ? view.macosPermissionRetries : 0,
+            found: "status",
+            watching: false,
+          }));
           if (phase === "chrome_approval_required") checkOnce();
         })();
       }, WATCH_EVERY_MS);
@@ -129,11 +152,13 @@ function useBridgeSetup(transport: Transport) {
       if (mode === "explicit") autoCheck = action !== "status";
       setView((view) => ({ ...view, busy: action, error: null, last: action, watching: false, watchEnded: false }));
       let phase: BridgeSetupPhase;
+      let macosAdhocSigned = false;
       try {
         const reply = await ask(action);
         if (step !== ticket) return;
         if (!reply) throw SETUP_UNREADABLE;
         phase = reply.phase;
+        macosAdhocSigned = reply.macos_adhoc_signed ?? false;
       } catch (error) {
         if (step !== ticket) return;
         running = false;
@@ -142,7 +167,25 @@ function useBridgeSetup(transport: Transport) {
       }
       const watching = action !== "status" && phase === "needs_chrome_debugging";
       running = watching;
-      setView((view) => ({ ...view, phase, found: action, busy: null, watching }));
+      setView((view) => {
+        const repeatedMacosPermission =
+          mode === "explicit" && view.phase === "needs_macos_permission" && phase === "needs_macos_permission";
+        const macosPermissionRetries =
+          phase === "needs_macos_permission"
+            ? repeatedMacosPermission
+              ? view.macosPermissionRetries + 1
+              : view.macosPermissionRetries
+            : 0;
+        return {
+          ...view,
+          phase,
+          macosAdhocSigned,
+          macosPermissionRetries,
+          found: action,
+          busy: null,
+          watching,
+        };
+      });
       if (watching) watch(step, WATCH_READS);
       else if (action === "prepare" && phase === "chrome_approval_required") checkOnce();
     };
@@ -171,7 +214,7 @@ const PHASE_TEXT: Record<BridgeSetupPhase, MessageId> = {
     "macOS has not let the app that runs OAH use Google Chrome’s files. In System Settings → Privacy & Security → Files & Folders, find that app and turn on Google Chrome. Use Full Disk Access only if the app is not listed there.",
   needs_chrome_debugging: "In the Chrome page OAH opened, allow remote debugging for this browser. OAH notices when it is on.",
   chrome_debugging_unavailable:
-    "OAH found Chrome’s remote debugging address but could not reach or read it. Check that Chrome is still open with remote debugging allowed, then try again.",
+    "OAH found Chrome’s remote debugging address but could not reach or read it. Check that Chrome is running as the same user with remote debugging allowed (not elevated differently, and not blocked by Windows Controlled Folder Access or Linux sandbox/file permissions), restart Chrome completely if needed, then try again.",
   chrome_approval_required: "Chrome needs your permission for the connection. Request access, then choose Allow in Chrome’s own window.",
   gemini_sign_in_required: "Sign in to Google in the Gemini page Chrome opened. OAH never sees your account.",
   gemini_sign_in_unverified: "OAH could not confirm the Gemini sign-in. Check that Gemini is signed in in Chrome, then check again.",
@@ -184,8 +227,10 @@ const BUSY_TEXT: Record<BridgeSetupAction, MessageId> = {
   check: "Checking the Chrome connection and Gemini sign-in. This can take up to a minute; answer Chrome’s and Google’s own windows.",
 };
 
-/** Opens the Files & Folders page of macOS Privacy & Security; shown for the person to run, never run by OAH. */
+/** Opens the Files & Folders page of macOS Privacy & Security. */
 const FILES_AND_FOLDERS_COMMAND = 'open "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"';
+/** Opens the Full Disk Access page of macOS Privacy & Security. */
+const FULL_DISK_ACCESS_COMMAND = 'open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"';
 
 /** A retry that repeats the step which found the phase, but only a status read when a status read found it. */
 const REPEAT: Record<BridgeSetupAction, { action: BridgeSetupAction; label: MessageId }> = {
@@ -239,6 +284,9 @@ export function BridgeSettings({ transport }: { transport: Transport }) {
   const [advanced, setAdvanced] = useState(false);
   /** Turning off was refused after core had already saved OFF: the same OFF save stays available to finish the cleanup. */
   const [offUnfinished, setOffUnfinished] = useState(false);
+  const [macosActionBusy, setMacosActionBusy] = useState<"settings" | "restart" | null>(null);
+  const [macosActionError, setMacosActionError] = useState<ErrorDto | null>(null);
+  const [copiedCommand, setCopiedCommand] = useState(false);
   const ticket = useRef(0);
   const active = useRef(false);
   const feedbackRef = useRef<HTMLDivElement>(null);
@@ -407,6 +455,62 @@ export function BridgeSettings({ transport }: { transport: Transport }) {
   };
 
   const setupStep = setup.error ? { action: setup.last, label: "Try this step again" as MessageId } : phaseAction(setup.phase, setup.found);
+  const fallbackToFullDiskAccess =
+    setup.phase === "needs_macos_permission" && !setup.macosAdhocSigned && setup.macosPermissionRetries >= 1;
+  const preferFullDiskAccess =
+    setup.phase === "needs_macos_permission" && (setup.macosAdhocSigned || setup.macosPermissionRetries >= 1);
+  const macosSettingsPane: BridgeMacosSettingsPane = preferFullDiskAccess ? "full_disk_access" : "files_and_folders";
+  const macosCommand = preferFullDiskAccess ? FULL_DISK_ACCESS_COMMAND : FILES_AND_FOLDERS_COMMAND;
+
+  useEffect(() => {
+    setMacosActionError(null);
+    setCopiedCommand(false);
+  }, [setup.phase, preferFullDiskAccess]);
+
+  const openMacosSettings = async (pane: BridgeMacosSettingsPane) => {
+    if (macosActionBusy !== null) return;
+    setMacosActionBusy("settings");
+    setMacosActionError(null);
+    try {
+      await transport.bridgeOpenMacosSettings({ pane });
+    } catch (error) {
+      setMacosActionError(toErrorDto(error));
+    } finally {
+      setMacosActionBusy(null);
+    }
+  };
+
+  const restartOah = async () => {
+    if (macosActionBusy !== null) return;
+    setMacosActionBusy("restart");
+    setMacosActionError(null);
+    try {
+      await transport.appRestart();
+    } catch (error) {
+      setMacosActionError(toErrorDto(error));
+    } finally {
+      setMacosActionBusy(null);
+    }
+  };
+
+  const copyMacosCommand = async () => {
+    try {
+      await navigator.clipboard?.writeText(macosCommand);
+      setCopiedCommand(true);
+    } catch {
+      setCopiedCommand(false);
+    }
+  };
+
+  const setupStatusMessage: MessageId = setup.busy
+    ? BUSY_TEXT[setup.busy]
+    : setup.phase === "needs_macos_permission" && setup.macosAdhocSigned
+      ? "This macOS build is ad-hoc signed, so the Files & Folders toggle for Google Chrome does not stay on. Grant Full Disk Access to OAH instead, quit OAH completely, then reopen OAH and check again."
+      : fallbackToFullDiskAccess
+        ? "macOS is still blocking Chrome’s files after checking again. On some builds, the Files & Folders switch resets itself. Grant Full Disk Access instead, quit OAH completely, then reopen OAH and check again."
+        : setup.phase
+          ? PHASE_TEXT[setup.phase]
+          : "Chrome setup has not been checked yet.";
 
   const titleId = BRIDGE_SETTINGS_TITLE_ID;
   const switchId = `${ids}-switch`;
@@ -497,19 +601,71 @@ export function BridgeSettings({ transport }: { transport: Transport }) {
           data-setup-busy={setup.busy ?? ""} data-setup-watching={setup.watching ? "true" : undefined}>
           <h3 id={setupTitleId}>{t("Chrome setup")}</h3>
           <p role="status" className="bridge-setup-state">
-            {setup.busy
-              ? t(BUSY_TEXT[setup.busy])
-              : setup.phase
-                ? t(PHASE_TEXT[setup.phase])
-                : t("Chrome setup has not been checked yet.")}
+            {t(setupStatusMessage)}
             {!setup.busy && setup.watching ? <> {t("Checking every 2 seconds for up to a minute.")}</> : null}
             {!setup.busy && setup.watchEnded ? <> {t("OAH stopped checking after a minute. Open the setting again when you are ready.")}</> : null}
           </p>
           {!setup.busy && setup.phase === "needs_macos_permission" ? (
-            <div className="bridge-command" data-setup-help="macos-permission">
+            <div
+              className="bridge-command"
+              data-setup-help="macos-permission"
+              data-macos-permission-mode={preferFullDiskAccess ? "full-disk-access" : "files-and-folders"}
+            >
+              {preferFullDiskAccess ? (
+                <ol className="bridge-steps">
+                  <li>{rich(t("Quit OAH completely ({shortcut})."), { shortcut: <kbd translate="no">Cmd + Q</kbd> })}</li>
+                  <li>
+                    {rich(
+                      t("Open System Settings → Privacy & Security → Full Disk Access, click +, add {app}, and turn the switch on."),
+                      { app: <code translate="no">OAH.app</code> },
+                    )}
+                  </li>
+                  <li>{t("Reopen OAH (or use Restart OAH after turning the switch on), then choose Check again.")}</li>
+                </ol>
+              ) : null}
+              <div className="tool-actions">
+                <button
+                  type="button"
+                  className={preferFullDiskAccess ? "btn btn-primary" : "btn"}
+                  data-open-macos-settings={macosSettingsPane}
+                  disabled={macosActionBusy !== null || busy !== null}
+                  onClick={() => void openMacosSettings(macosSettingsPane)}
+                >
+                  {macosActionBusy === "settings"
+                    ? t("Opening System Settings…")
+                    : t(preferFullDiskAccess ? "Open Full Disk Access" : "Open Files & Folders")}
+                </button>
+                {preferFullDiskAccess ? (
+                  <button
+                    type="button"
+                    className="btn"
+                    data-bridge-restart="true"
+                    disabled={macosActionBusy !== null || busy !== null}
+                    onClick={() => void restartOah()}
+                  >
+                    {macosActionBusy === "restart" ? t("Restarting OAH…") : t("Restart OAH")}
+                  </button>
+                ) : null}
+              </div>
               <p className="muted">{t("To open that page, run this command in Terminal:")}</p>
-              <code translate="no">{FILES_AND_FOLDERS_COMMAND}</code>
+              <div className="bridge-command-row">
+                <code translate="no" data-macos-command-code="true">{macosCommand}</code>
+                <button
+                  type="button"
+                  className="btn"
+                  data-copy-macos-command="true"
+                  onClick={() => void copyMacosCommand()}
+                >
+                  {t(copiedCommand ? "Copied" : "Copy command")}
+                </button>
+              </div>
               <p className="muted">{t("OAH does not change this macOS setting. Turn it on yourself, then use the button below.")}</p>
+              {macosActionError ? (
+                <div className="error-box" role="alert">
+                  <strong translate="no">{macosActionError.code}</strong> <CoreText text={macosActionError.message} />
+                  {macosActionError.hint ? <span className="muted"> <CoreText text={macosActionError.hint} /></span> : null}
+                </div>
+              ) : null}
             </div>
           ) : null}
           {!setup.busy && (setup.phase === "chrome_debugging_unavailable" || setup.phase === "chrome_approval_required") ? (

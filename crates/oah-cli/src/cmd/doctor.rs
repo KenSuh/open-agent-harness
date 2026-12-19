@@ -171,7 +171,11 @@ fn print_bridge(env: &Env) {
     if cfg!(target_os = "macos") && needs_attention {
         println!("  1. Enable remote debugging in chrome://inspect/#remote-debugging.");
         println!(
-            "  2. Allow Google Chrome for the host in System Settings > Privacy & Security > Files & Folders. If the host is not listed, use Full Disk Access. Restart the host if needed."
+            "  2. Grant Chrome file access to the host app. On ad-hoc signed builds (or if the Files & Folders toggle resets), add the host app in System Settings > Privacy & Security > Full Disk Access, quit the host completely (Cmd+Q), and reopen it:"
+        );
+        println!("     {}", bridge::MACOS_FULL_DISK_ACCESS_COMMAND);
+        println!(
+            "     On Developer ID signed builds, you can allow Google Chrome under Files & Folders instead:"
         );
         println!("     {}", bridge::MACOS_SETTINGS_COMMAND);
         println!(

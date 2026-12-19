@@ -811,7 +811,7 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
   });
 
   it("Settings: the language choice and the Jev API key", async () => {
-    await korean({ opened: true });
+    const t = await korean({ opened: true });
     await page("settings");
     expect(title()).toBe("설정");
     expect(one("#language-title").textContent).toBe("언어");
@@ -821,6 +821,20 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     await press("#settings-tab-gemini");
     expect(one(".bridge-settings h2").textContent).toBe("Bridge on Gemini 연동");
     expect(leftInEnglish(content())).toEqual([]);
+    // Verify macOS Full Disk Access guidance (ad-hoc and fallback) leaves no English sentence in Korean mode.
+    t.bridgeSetupPhase = "needs_macos_permission";
+    t.bridgeSetupMacosAdhocSigned = true;
+    await press("[data-bridge-connect]");
+    expect(one('[data-macos-permission-mode="full-disk-access"]')).not.toBeNull();
+    expect(leftInEnglish(content()), "bridge macOS ad-hoc full disk access").toEqual([]);
+    t.bridgeSetupMacosAdhocSigned = false;
+    await press("[data-setup-action]");
+    expect(one('[data-macos-permission-mode="full-disk-access"]')).not.toBeNull();
+    expect(leftInEnglish(content()), "bridge macOS fallback full disk access").toEqual([]);
+    t.bridgeSetupPhase = "chrome_debugging_unavailable";
+    await press("[data-setup-action]");
+    expect(document.querySelector('[data-setup-help="macos-permission"]')).toBeNull();
+    expect(leftInEnglish(content()), "bridge chrome debugging unavailable").toEqual([]);
   });
 
   it("Explore: a link, a repository's folders, the review, a user install and core's refusals", async () => {

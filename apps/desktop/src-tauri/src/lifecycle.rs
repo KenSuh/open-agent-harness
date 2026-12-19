@@ -128,6 +128,25 @@ pub fn app_close(
     Ok(())
 }
 
+#[tauri::command]
+pub fn app_restart(
+    req: Empty,
+    window: WebviewWindow,
+    shell: State<'_, Shell>,
+) -> Result<(), ErrorDto> {
+    let Empty {} = req;
+    if window.label() != MAIN_WINDOW {
+        return Err(ErrorDto {
+            code: "OAH_APP_RESTART_WINDOW".into(),
+            message: "Restart OAH from its main window.".into(),
+            hint: None,
+        });
+    }
+    shell.require_project_idle()?;
+    window.app_handle().request_restart();
+    Ok(())
+}
+
 #[cfg(all(test, target_os = "macos"))]
 #[test]
 fn application_menu_quit_requests_confirmation_in_the_main_window() {

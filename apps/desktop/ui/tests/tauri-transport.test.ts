@@ -331,8 +331,31 @@ describe("tauri transport (standalone, mocked @tauri-apps/api)", () => {
     const t = createTauriTransport();
     invoke.mockResolvedValueOnce({ phase: "needs_macos_permission", path: "/fixture/chrome" });
     expect(await t.bridgeSetup({ action: "status" })).toEqual({ phase: "needs_macos_permission" });
+    invoke.mockResolvedValueOnce({ phase: "needs_macos_permission", macos_adhoc_signed: true, path: "/fixture/chrome" });
+    expect(await t.bridgeSetup({ action: "status" })).toEqual({ phase: "needs_macos_permission", macos_adhoc_signed: true });
+    invoke.mockResolvedValueOnce({ phase: "needs_macos_permission", macos_adhoc_signed: false });
+    expect(await t.bridgeSetup({ action: "prepare" })).toEqual({ phase: "needs_macos_permission", macos_adhoc_signed: false });
+    invoke.mockResolvedValueOnce({ phase: "needs_macos_permission", macos_adhoc_signed: "yes" });
+    await expect(t.bridgeSetup({ action: "status" })).rejects.toMatchObject({ code: "UI_BRIDGE_SETUP_REPLY_INVALID" });
     invoke.mockResolvedValueOnce({ phase: "chrome_debugging_unavailable", port: 9222 });
     expect(await t.bridgeSetup({ action: "check" })).toEqual({ phase: "chrome_debugging_unavailable" });
+  });
+
+  it("calls bridge_open_macos_settings with only allowlisted panes and calls app_restart with an empty req", async () => {
+    const t = createTauriTransport();
+    invoke.mockResolvedValue({});
+    await t.bridgeOpenMacosSettings({ pane: "full_disk_access", url: "not-sent" } as never);
+    await t.bridgeOpenMacosSettings({ pane: "files_and_folders" });
+    await t.appRestart();
+    expect(invoke.mock.calls).toEqual([
+      ["bridge_open_macos_settings", { req: { pane: "full_disk_access" } }],
+      ["bridge_open_macos_settings", { req: { pane: "files_and_folders" } }],
+      ["app_restart", { req: {} }],
+    ]);
+    await expect(t.bridgeOpenMacosSettings({ pane: "Privacy_AllFiles" as never })).rejects.toMatchObject({
+      code: "UI_BRIDGE_MACOS_SETTINGS_REQUEST_INVALID",
+    });
+    expect(invoke).toHaveBeenCalledTimes(3);
   });
 
   it("calls bridge_worker_access with exactly project_id and action under req and keeps only the three fields", async () => {
