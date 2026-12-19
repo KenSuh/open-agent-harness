@@ -227,10 +227,45 @@ fn try_lock(file: &File) -> io::Result<bool> {
     }
 }
 
+#[cfg(unix)]
+impl Drop for Guard {
+    fn drop(&mut self) {
+        use rustix::fs::{FlockOperation, flock};
+
+        // Explicitly unlock the open file description before closing so a concurrently
+        // forked child holding a transient O_CLOEXEC duplicate cannot keep flock alive.
+        let _ = flock(&self.lock, FlockOperation::Unlock);
+    }
+}
+
 #[cfg(windows)]
 impl Drop for Guard {
     fn drop(&mut self) {
         // SAFETY: this handle still owns exactly the byte locked by try_lock. Close follows.
         unsafe { UnlockFile(self.lock.as_raw_handle(), 0, 0, 1, 0) };
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn drop_releases_flock_even_when_a_duplicate_descriptor_outlives_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let zero_wait = LockOptions {
+            wait: Duration::ZERO,
+            poll: Duration::ZERO,
+        };
+        let guard = Guard::acquire_named(dir.path(), OsStr::new(".lock"), zero_wait).unwrap();
+        // Models another thread's fork/posix_spawn transiently duplicating the open file
+        // description before exec closes O_CLOEXEC descriptors.
+        let inherited = guard.lock.try_clone().unwrap();
+        drop(guard);
+        let reacquired = Guard::acquire_named(dir.path(), OsStr::new(".lock"), zero_wait)
+            .expect("explicit flock unlock on drop must release lock before duplicate fd closes");
+        drop(reacquired);
+        drop(inherited);
     }
 }

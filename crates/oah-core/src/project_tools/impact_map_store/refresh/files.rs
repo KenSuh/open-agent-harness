@@ -104,12 +104,12 @@ impl<'a> Lock<'a> {
         folder.check()?;
         regular_entry(folder, name)?;
         let file = open(folder, name, true).map_err(PublishError::from)?;
-        let lock = Self { folder, name, file };
         let start = Instant::now();
         loop {
             check()?;
-            lock.check()?;
-            if try_lock(&lock.file).map_err(PublishError::from)? {
+            check_named(folder, name, &file)?;
+            if try_lock(&file).map_err(PublishError::from)? {
+                let lock = Self { folder, name, file };
                 lock.check()?;
                 return Ok(lock);
             }
@@ -126,6 +126,28 @@ impl<'a> Lock<'a> {
 
     pub(in crate::project_tools) fn check(&self) -> Result<(), PublishError> {
         check_named(self.folder, self.name, &self.file)
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl Drop for Lock<'_> {
+    fn drop(&mut self) {
+        use rustix::fs::{FlockOperation, flock};
+
+        // Explicitly unlock the open file description before closing so a concurrently
+        // forked child holding a transient O_CLOEXEC duplicate cannot keep flock alive.
+        let _ = flock(&self.file, FlockOperation::Unlock);
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Lock<'_> {
+    fn drop(&mut self) {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::UnlockFile;
+
+        // SAFETY: this handle still owns exactly the byte locked by try_lock. Close follows.
+        unsafe { UnlockFile(self.file.as_raw_handle(), 0, 0, 1, 0) };
     }
 }
 
@@ -232,5 +254,24 @@ fn try_lock(file: &File) -> io::Result<bool> {
         Ok(false)
     } else {
         Err(err)
+    }
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drop_releases_flock_even_when_a_duplicate_descriptor_outlives_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = crate::paths::canonical_folder(dir.path()).unwrap();
+        let folder = Folder::open_checked(&path).unwrap();
+        let lock = Lock::acquire::<()>(&folder, &path, ".lock", Duration::ZERO, || Ok(())).unwrap();
+        let inherited = lock.file.try_clone().unwrap();
+        drop(lock);
+        let reacquired = Lock::acquire::<()>(&folder, &path, ".lock", Duration::ZERO, || Ok(()))
+            .expect("explicit flock unlock on drop must release lock before duplicate fd closes");
+        drop(reacquired);
+        drop(inherited);
     }
 }
