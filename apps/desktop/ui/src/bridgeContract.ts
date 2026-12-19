@@ -61,20 +61,38 @@ export const BRIDGE_SETUP_PHASES = [
 
 export type BridgeSetupPhase = (typeof BRIDGE_SETUP_PHASES)[number];
 
-/** What `bridge_setup` answers: only the phase. No account, port, page content or credential is part of it. */
+/** What `bridge_setup` answers: the phase plus optional macOS ad-hoc build flag. No account, port, page content or credential is part of it. */
 export interface BridgeSetupDto {
   readonly phase: BridgeSetupPhase;
+  /** `true` on macOS ad-hoc signed builds where Files & Folders toggles for Chrome reset. */
+  readonly macos_adhoc_signed?: boolean;
 }
 
 export function isBridgeSetupAction(value: unknown): value is BridgeSetupAction {
   return value === "status" || value === "prepare" || value === "check";
 }
 
-/** The answer with only its phase kept; `null` when it is not an object holding a known phase. */
+/** The answer with only its phase and optional `macos_adhoc_signed` flag kept; `null` when it has another shape. */
 export function parseBridgeSetup(value: unknown): BridgeSetupDto | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
-  const { phase } = value as Record<string, unknown>;
-  return (BRIDGE_SETUP_PHASES as readonly unknown[]).includes(phase) ? { phase: phase as BridgeSetupPhase } : null;
+  const { phase, macos_adhoc_signed } = value as Record<string, unknown>;
+  if (!(BRIDGE_SETUP_PHASES as readonly unknown[]).includes(phase)) return null;
+  if (macos_adhoc_signed !== undefined && typeof macos_adhoc_signed !== "boolean") return null;
+  return typeof macos_adhoc_signed === "boolean"
+    ? { phase: phase as BridgeSetupPhase, macos_adhoc_signed }
+    : { phase: phase as BridgeSetupPhase };
+}
+
+/** Allowlisted macOS Privacy & Security panes that OAH Desktop can open directly. */
+export type BridgeMacosSettingsPane = "full_disk_access" | "files_and_folders";
+
+/** `bridge_open_macos_settings` takes exactly this under `req`. */
+export interface BridgeOpenMacosSettingsReq {
+  readonly pane: BridgeMacosSettingsPane;
+}
+
+export function isBridgeMacosSettingsPane(value: unknown): value is BridgeMacosSettingsPane {
+  return value === "full_disk_access" || value === "files_and_folders";
 }
 
 /** One project worker access step: `status` only reads; `allow` and `revoke` change it after an explicit press. */

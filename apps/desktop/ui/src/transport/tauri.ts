@@ -46,6 +46,7 @@ import type {
 } from "../contract";
 import { badReply, parseProjectActivity, parseRecentProjects } from "../projectActivity";
 import {
+  isBridgeMacosSettingsPane,
   isBridgeSetupAction,
   isBridgeWorkerAccessAction,
   parseBridgeSetup,
@@ -193,6 +194,19 @@ export function createTauriTransport(): Transport {
       const reply = parseBridgeSetup(await call<unknown>("bridge_setup", { action: req.action }));
       if (!reply) throw { code: "UI_BRIDGE_SETUP_REPLY_INVALID", message: "OAH could not read the Chrome setup state.", hint: null };
       return reply;
+    },
+    async bridgeOpenMacosSettings(req) {
+      if (!isBridgeMacosSettingsPane(req.pane)) {
+        throw {
+          code: "UI_BRIDGE_MACOS_SETTINGS_REQUEST_INVALID",
+          message: "OAH does not know this macOS System Settings page.",
+          hint: null,
+        };
+      }
+      await call<unknown>("bridge_open_macos_settings", { pane: req.pane });
+    },
+    async appRestart() {
+      await call<unknown>("app_restart");
     },
     // Only the opaque project ID and a known action go out, and only the three contract fields come back.
     async bridgeWorkerAccess(req) {

@@ -37,6 +37,8 @@ pub struct SetupStatus {
     pub guidance: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings_command: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub full_disk_access_command: Option<&'static str>,
 }
 
 impl SetupStatus {
@@ -47,31 +49,40 @@ impl SetupStatus {
 
 pub const MACOS_SETTINGS_COMMAND: &str =
     r#"open "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders""#;
+pub const MACOS_FULL_DISK_ACCESS_COMMAND: &str =
+    r#"open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles""#;
 
 pub fn setup(env: &Env, action: SetupAction) -> Result<SetupStatus, BridgeError> {
     let phase = setup_phase(env, action, broker::check)?;
-    let guidance = match phase {
+    let guidance = guidance_for(phase);
+    let settings_command =
+        matches!(phase, Phase::NeedsMacosPermission).then_some(MACOS_SETTINGS_COMMAND);
+    let full_disk_access_command =
+        matches!(phase, Phase::NeedsMacosPermission).then_some(MACOS_FULL_DISK_ACCESS_COMMAND);
+    Ok(SetupStatus {
+        phase,
+        guidance,
+        settings_command,
+        full_disk_access_command,
+    })
+}
+
+fn guidance_for(phase: Phase) -> Option<&'static str> {
+    match phase {
         Phase::NeedsChromeDebugging => {
             Some("Enable remote debugging in chrome://inspect/#remote-debugging, then check again.")
         }
         Phase::NeedsMacosPermission => Some(
-            "macOS blocked the host application from reading Chrome’s DevToolsActivePort file. Allow Google Chrome for the host application in System Settings > Privacy & Security > Files & Folders. If the host is not listed there, use Full Disk Access. Restart the host if needed and check again.",
+            "macOS blocked the host application from reading Chrome’s DevToolsActivePort file. On ad-hoc signed builds (or if the Files & Folders toggle resets), grant Full Disk Access in System Settings > Privacy & Security > Full Disk Access (add the host app with + and turn it on). Otherwise allow Google Chrome under Files & Folders. Quit the host completely (Cmd+Q), reopen it, and check again.",
         ),
         Phase::ChromeDebuggingUnavailable => Some(
-            "Chrome’s DevToolsActivePort file or local debugging endpoint could not be used. Check that Chrome is running and restart its remote debugging setting, then check again.",
+            "Chrome’s DevToolsActivePort file or local debugging endpoint could not be reached or read. Check that Chrome is running as the same user with remote debugging enabled (not elevated differently, and not blocked by Windows Controlled Folder Access or Linux sandbox/file permissions), restart Chrome completely if needed, and check again.",
         ),
         Phase::ChromeApprovalRequired => Some(
             "In OAH Desktop select Request Chrome access, or run oah bridge setup --check from a supported local terminal. Choose Allow for OAH’s own connection in Chrome, even if you already approved another DevTools client.",
         ),
         _ => None,
-    };
-    let settings_command =
-        matches!(phase, Phase::NeedsMacosPermission).then_some(MACOS_SETTINGS_COMMAND);
-    Ok(SetupStatus {
-        phase,
-        guidance,
-        settings_command,
-    })
+    }
 }
 
 pub(super) fn ready(env: &Env) -> Result<bool, BridgeError> {
@@ -234,6 +245,16 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn chrome_debugging_unavailable_guidance_covers_non_macos_causes() {
+        let guidance = super::guidance_for(Phase::ChromeDebuggingUnavailable)
+            .expect("chrome_debugging_unavailable has guidance");
+        assert!(guidance.contains("same user"));
+        assert!(guidance.contains("Controlled Folder Access"));
+        assert!(guidance.contains("Linux sandbox/file permissions"));
+        assert!(guidance.contains("restart Chrome completely"));
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_endpoint_reports_both_permission_errnos() {
@@ -291,7 +312,14 @@ mod tests {
         let denied = super::setup(&env, SetupAction::Status).unwrap();
         assert!(matches!(denied.phase, Phase::NeedsMacosPermission));
         assert_eq!(denied.settings_command, Some(super::MACOS_SETTINGS_COMMAND));
-        assert!(denied.guidance.unwrap().contains("Files & Folders"));
+        assert_eq!(
+            denied.full_disk_access_command,
+            Some(super::MACOS_FULL_DISK_ACCESS_COMMAND)
+        );
+        let guidance = denied.guidance.unwrap();
+        assert!(guidance.contains("Full Disk Access"));
+        assert!(guidance.contains("Files & Folders"));
+        assert!(guidance.contains("Cmd+Q"));
         fs::set_permissions(&endpoint, fs::Permissions::from_mode(0o600)).unwrap();
         assert!(matches!(
             setup_phase(&env, SetupAction::Check, |_, _| Ok(Phase::Ready)),

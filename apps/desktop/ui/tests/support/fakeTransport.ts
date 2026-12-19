@@ -58,6 +58,7 @@ import type {
 } from "../../src/contract";
 import type { StarterEngine } from "../../src/starterSkills";
 import type {
+  BridgeOpenMacosSettingsReq,
   BridgeSetReq,
   BridgeSettingsDto,
   BridgeSetupPhase,
@@ -345,6 +346,12 @@ export interface FakeTransport extends Transport {
    * this value (`ready` by default). Nothing reaches Chrome or Gemini.
    */
   bridgeSetupPhase: BridgeSetupPhase;
+  /** Optional `macos_adhoc_signed` flag returned by `bridgeSetup` when no override is set. */
+  bridgeSetupMacosAdhocSigned?: boolean;
+  /** Every `bridge_open_macos_settings` call, in order, with the allowlisted pane requested. */
+  bridgeMacosSettingsRequests: BridgeOpenMacosSettingsReq[];
+  /** Count of `app_restart` calls received. */
+  appRestartRequests: number;
   /** Every `bridge_worker_access` call, in order, with the `req` the production transport would send. */
   bridgeWorkerAccessRequests: BridgeWorkerAccessReq[];
   /** Project IDs whose OAH-launched agents may use the bridge; none is allowed until an `allow` arrives. */
@@ -839,6 +846,9 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
     bridge: { enabled: false, checkout: null },
     bridgeSetupRequests: [],
     bridgeSetupPhase: "ready",
+    bridgeSetupMacosAdhocSigned: undefined,
+    bridgeMacosSettingsRequests: [],
+    appRestartRequests: 0,
     bridgeWorkerAccessRequests: [],
     bridgeWorkerAllowed: new Set(),
     cliPathRequests: [],
@@ -884,7 +894,18 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
     async bridgeSetup(req) {
       fake.bridgeSetupRequests.push({ action: req.action });
       if (fake.override.bridgeSetup) return fake.override.bridgeSetup(req);
-      return { phase: fake.bridge.enabled ? fake.bridgeSetupPhase : "off" };
+      const phase = fake.bridge.enabled ? fake.bridgeSetupPhase : "off";
+      return fake.bridgeSetupMacosAdhocSigned === undefined
+        ? { phase }
+        : { phase, macos_adhoc_signed: fake.bridgeSetupMacosAdhocSigned };
+    },
+    async bridgeOpenMacosSettings(req) {
+      fake.bridgeMacosSettingsRequests.push({ pane: req.pane });
+      if (fake.override.bridgeOpenMacosSettings) return fake.override.bridgeOpenMacosSettings(req);
+    },
+    async appRestart() {
+      fake.appRestartRequests += 1;
+      if (fake.override.appRestart) return fake.override.appRestart();
     },
     async bridgeWorkerAccess(req) {
       fake.bridgeWorkerAccessRequests.push({ project_id: req.project_id, action: req.action });

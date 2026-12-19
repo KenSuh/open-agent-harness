@@ -655,29 +655,53 @@ describe("first use of Bridge on Gemini", () => {
 
 describe("Chrome setup diagnostics for Bridge on Gemini", () => {
   const command = 'open "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"';
+  const fullDiskAccessCommand = 'open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"';
   const help = (name: string) => setupBox()?.querySelector(`[data-setup-help="${name}"]`) ?? null;
+  const openSettingsButton = () => setupBox()?.querySelector<HTMLButtonElement>("[data-open-macos-settings]") ?? null;
+  const restartButton = () => setupBox()?.querySelector<HTMLButtonElement>("[data-bridge-restart]") ?? null;
+  const commandCode = () => setupBox()?.querySelector<HTMLElement>("[data-macos-command-code]") ?? null;
 
-  it("explains a missing macOS permission found by a status read and retries with a status read only", async () => {
+  it("explains a missing macOS permission found by a status read, falls back to Full Disk Access after one failed recheck, and retries with a status read only", async () => {
     const t = createFakeTransport();
     t.bridge = { enabled: true, checkout };
     t.bridgeSetupPhase = "needs_macos_permission";
+    t.bridgeSetupMacosAdhocSigned = false;
     await settings(t);
     expect(actions(t)).toEqual(["status"]);
     expect(phase()).toBe("needs_macos_permission");
+    expect(help("macos-permission")?.getAttribute("data-macos-permission-mode")).toBe("files-and-folders");
     expect(setupText()).toContain("System Settings → Privacy & Security → Files & Folders");
     expect(setupText()).toContain("turn on Google Chrome");
     expect(setupText()).toContain("Use Full Disk Access only if the app is not listed there.");
-    expect(help("macos-permission")?.querySelector("code")?.textContent).toBe(command);
-    expect(help("macos-permission")?.querySelector("code")?.getAttribute("translate")).toBe("no");
+    expect(openSettingsButton()?.textContent).toBe("Open Files & Folders");
+    expect(openSettingsButton()?.getAttribute("data-open-macos-settings")).toBe("files_and_folders");
+    expect(restartButton()).toBeNull();
+    expect(commandCode()?.textContent).toBe(command);
+    expect(commandCode()?.getAttribute("translate")).toBe("no");
     expect(help("macos-permission")?.textContent).toContain("OAH does not change this macOS setting.");
+    // One-click button opens the allowlisted Files & Folders pane.
+    await click(openSettingsButton()!);
+    expect(t.bridgeMacosSettingsRequests).toEqual([{ pane: "files_and_folders" }]);
     // Nothing claims an approval: no "allowed", "approved" or "ready" wording.
     expect(setupBox()?.textContent ?? "").not.toMatch(/approved|Ready\./);
     expect(setupButton()?.textContent).toBe("Check again");
     expect(setupButton()?.getAttribute("data-setup-action")).toBe("status");
-    // Still blocked: the retry reads the status again and asks Chrome for nothing.
+    // Still blocked after one recheck: automatically falls back to Full Disk Access (Privacy_AllFiles).
     await click(setupButton()!);
     expect(actions(t)).toEqual(["status", "status"]);
     expect(phase()).toBe("needs_macos_permission");
+    expect(help("macos-permission")?.getAttribute("data-macos-permission-mode")).toBe("full-disk-access");
+    expect(setupText()).toContain("Grant Full Disk Access instead");
+    expect(help("macos-permission")?.textContent).toContain("Cmd + Q");
+    expect(help("macos-permission")?.textContent).toContain("OAH.app");
+    expect(openSettingsButton()?.textContent).toBe("Open Full Disk Access");
+    expect(openSettingsButton()?.getAttribute("data-open-macos-settings")).toBe("full_disk_access");
+    expect(restartButton()?.textContent).toBe("Restart OAH");
+    expect(commandCode()?.textContent).toBe(fullDiskAccessCommand);
+    await click(openSettingsButton()!);
+    await click(restartButton()!);
+    expect(t.bridgeMacosSettingsRequests).toEqual([{ pane: "files_and_folders" }, { pane: "full_disk_access" }]);
+    expect(t.appRestartRequests).toBe(1);
     // After the person allows it in macOS, the status read finds Chrome's approval missing: it never requests it.
     t.bridgeSetupPhase = "chrome_approval_required";
     await click(setupButton()!);
@@ -689,6 +713,59 @@ describe("Chrome setup diagnostics for Bridge on Gemini", () => {
     await click(setupButton()!);
     expect(actions(t)).toEqual(["status", "status", "status", "check"]);
     expect(phase()).toBe("ready");
+  });
+
+  it("defaults to Full Disk Access immediately on ad-hoc signed macOS builds with one-click open and restart actions", async () => {
+    const t = createFakeTransport();
+    t.bridge = { enabled: true, checkout };
+    t.bridgeSetupPhase = "needs_macos_permission";
+    t.bridgeSetupMacosAdhocSigned = true;
+    await settings(t);
+    expect(actions(t)).toEqual(["status"]);
+    expect(phase()).toBe("needs_macos_permission");
+    expect(help("macos-permission")?.getAttribute("data-macos-permission-mode")).toBe("full-disk-access");
+    expect(setupText()).toContain("ad-hoc signed");
+    expect(setupText()).toContain("Grant Full Disk Access to OAH instead");
+    expect(help("macos-permission")?.textContent).toContain("Cmd + Q");
+    expect(help("macos-permission")?.textContent).toContain("OAH.app");
+    expect(openSettingsButton()?.textContent).toBe("Open Full Disk Access");
+    expect(openSettingsButton()?.getAttribute("data-open-macos-settings")).toBe("full_disk_access");
+    expect(restartButton()?.textContent).toBe("Restart OAH");
+    expect(commandCode()?.textContent).toBe(fullDiskAccessCommand);
+    expect(setupBox()?.textContent ?? "").not.toMatch(/approved|Ready\./);
+
+    await click(openSettingsButton()!);
+    await click(restartButton()!);
+    expect(t.bridgeMacosSettingsRequests).toEqual([{ pane: "full_disk_access" }]);
+    expect(t.appRestartRequests).toBe(1);
+
+    // Korean copy renders cleanly for ad-hoc Full Disk Access flow.
+    await choose("ko");
+    expect(setupText()).toContain("전체 디스크 접근 권한을 허용하고");
+    expect(openSettingsButton()?.textContent).toBe("전체 디스크 접근 권한 열기");
+    expect(restartButton()?.textContent).toBe("OAH 재시작");
+    expect(help("macos-permission")?.textContent).toContain("Cmd + Q");
+    expect(help("macos-permission")?.textContent).toContain("OAH.app");
+    expect(commandCode()?.textContent).toBe(fullDiskAccessCommand);
+  });
+
+  it("shows IPC errors from opening System Settings or restarting OAH without dropping the setup guidance", async () => {
+    const t = createFakeTransport();
+    t.bridge = { enabled: true, checkout };
+    t.bridgeSetupPhase = "needs_macos_permission";
+    t.bridgeSetupMacosAdhocSigned = true;
+    t.override.bridgeOpenMacosSettings = async () => {
+      throw { code: "OAH_BRIDGE_MACOS_SETTINGS_OPEN", message: "OAH could not open macOS System Settings.", hint: "Run the Terminal command shown below instead." };
+    };
+    t.override.appRestart = async () => {
+      throw { code: "OAH_APP_CLOSE_BUSY", message: "A project operation is still applying changes.", hint: null };
+    };
+    await settings(t);
+    await click(openSettingsButton()!);
+    expect(help("macos-permission")?.querySelector('[role="alert"]')?.textContent).toContain("OAH_BRIDGE_MACOS_SETTINGS_OPEN");
+    await click(restartButton()!);
+    expect(help("macos-permission")?.querySelector('[role="alert"]')?.textContent).toContain("OAH_APP_CLOSE_BUSY");
+    expect(phase()).toBe("needs_macos_permission");
   });
 
   it("retries a missing macOS permission found while preparing with prepare, keeping the one automatic check", async () => {
@@ -728,6 +805,13 @@ describe("Chrome setup diagnostics for Bridge on Gemini", () => {
     await click(button("Request Chrome access"));
     expect(phase()).toBe("chrome_debugging_unavailable");
     expect(setupText()).toContain("could not reach or read it");
+    expect(setupText()).toContain("Windows Controlled Folder Access");
+    expect(setupText()).toContain("Linux sandbox/file permissions");
+    expect(setupText()).toContain("restart Chrome completely");
+    // macOS-only Full Disk Access and Cmd+Q controls never appear on non-macOS phases.
+    expect(help("macos-permission")).toBeNull();
+    expect(openSettingsButton()).toBeNull();
+    expect(restartButton()).toBeNull();
     expect(help("devtools")?.textContent).toContain("does not allow this OAH connection");
     expect(help("devtools")?.textContent).toContain("needs no browser extension, Node.js or separate DevTools server");
     expect(setupButton()?.textContent).toBe("Try the connection again");
@@ -751,20 +835,34 @@ describe("Chrome setup diagnostics for Bridge on Gemini", () => {
     expect(phase()).toBe("chrome_approval_required");
   });
 
-  it("shows the macOS permission and the unreachable endpoint in Korean", async () => {
+  it("shows the macOS permission, automatic Full Disk Access fallback, and unreachable endpoint in Korean", async () => {
     const t = createFakeTransport();
     t.bridge = { enabled: true, checkout };
     t.bridgeSetupPhase = "needs_macos_permission";
+    t.bridgeSetupMacosAdhocSigned = false;
     await settings(t);
     await choose("ko");
     expect(setupText()).toContain("시스템 설정 → 개인정보 보호 및 보안 → 파일 및 폴더");
     expect(setupText()).toContain("전체 디스크 접근 권한");
-    expect(help("macos-permission")?.querySelector("code")?.textContent).toBe(command);
+    expect(openSettingsButton()?.textContent).toBe("파일 및 폴더 설정 열기");
+    expect(commandCode()?.textContent).toBe(command);
     expect(help("macos-permission")?.textContent).toContain("터미널에서 이 명령을 실행하세요.");
     expect(setupButton()?.textContent).toBe("다시 확인");
+    // One failed recheck in Korean switches to Full Disk Access fallback.
+    await click(setupButton()!);
+    expect(help("macos-permission")?.getAttribute("data-macos-permission-mode")).toBe("full-disk-access");
+    expect(setupText()).toContain("다시 확인한 뒤에도 macOS가 Chrome 파일 접근을 막고 있습니다");
+    expect(openSettingsButton()?.textContent).toBe("전체 디스크 접근 권한 열기");
+    expect(restartButton()?.textContent).toBe("OAH 재시작");
+    expect(commandCode()?.textContent).toBe(fullDiskAccessCommand);
     t.bridgeSetupPhase = "chrome_debugging_unavailable";
     await click(setupButton()!);
     expect(setupText()).toContain("연결하거나 읽지 못했습니다");
+    expect(setupText()).toContain("Windows 제어된 폴더 액세스");
+    expect(setupText()).toContain("리눅스 샌드박스/파일 권한");
+    expect(help("macos-permission")).toBeNull();
+    expect(openSettingsButton()).toBeNull();
+    expect(restartButton()).toBeNull();
     expect(help("devtools")?.textContent).toContain("다른 개발자 도구 클라이언트를 허용해도");
   });
 });

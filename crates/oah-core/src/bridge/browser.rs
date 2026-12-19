@@ -28,10 +28,7 @@ pub(super) fn installed(env: &Env) -> Option<PathBuf> {
     #[cfg(not(any(target_os = "macos", windows)))]
     let candidates = {
         let _ = env;
-        [
-            Some(PathBuf::from("/usr/bin/google-chrome-stable")),
-            Some(PathBuf::from("/usr/bin/google-chrome")),
-        ]
+        LINUX_CHROME_CANDIDATES.map(|path| Some(PathBuf::from(path)))
     };
     candidates
         .into_iter()
@@ -102,8 +99,27 @@ pub(super) fn endpoint_file(env: &Env) -> Result<PathBuf, BridgeError> {
         .unwrap_or_else(|| home.join("AppData/Local"))
         .join("Google/Chrome/User Data");
     #[cfg(not(any(target_os = "macos", windows)))]
-    let directory = home.join(".config/google-chrome");
-    Ok(directory.join("DevToolsActivePort"))
+    let endpoint = linux_endpoint_file(env, &home);
+    #[cfg(any(target_os = "macos", windows))]
+    let endpoint = directory.join("DevToolsActivePort");
+    Ok(endpoint)
+}
+
+#[cfg(any(not(any(target_os = "macos", windows)), test))]
+const LINUX_CHROME_CANDIDATES: [&str; 3] = [
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/google-chrome",
+    "/opt/google/chrome/google-chrome",
+];
+
+#[cfg(any(not(any(target_os = "macos", windows)), test))]
+fn linux_endpoint_file(env: &Env, home: &Path) -> PathBuf {
+    let config_root = env
+        .non_empty("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home.join(".config"));
+    config_root.join("google-chrome/DevToolsActivePort")
 }
 
 pub(super) fn open(env: &Env, chrome: &Path, url: &'static str) -> Result<(), BridgeError> {
@@ -344,4 +360,50 @@ fn run(
 
 fn failed(message: &'static str) -> BridgeError {
     BridgeError::Refused("OAH_BRIDGE_CHROME_SETUP", message.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LINUX_CHROME_CANDIDATES, linux_endpoint_file};
+    use crate::paths::Env;
+
+    #[test]
+    fn linux_endpoint_file_honors_absolute_xdg_config_home_and_falls_back_to_home_config() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let custom_xdg = temp.path().join("xdg-config");
+
+        let base = Env::new(temp.path())
+            .unwrap()
+            .without("XDG_CONFIG_HOME")
+            .with("HOME", &home);
+        assert_eq!(
+            linux_endpoint_file(&base, &home),
+            home.join(".config/google-chrome/DevToolsActivePort")
+        );
+
+        let relative = base.clone().with("XDG_CONFIG_HOME", "relative/config");
+        assert_eq!(
+            linux_endpoint_file(&relative, &home),
+            home.join(".config/google-chrome/DevToolsActivePort")
+        );
+
+        let absolute = base.with("XDG_CONFIG_HOME", &custom_xdg);
+        assert_eq!(
+            linux_endpoint_file(&absolute, &home),
+            custom_xdg.join("google-chrome/DevToolsActivePort")
+        );
+    }
+
+    #[test]
+    fn linux_installed_candidates_include_opt_google_chrome_after_usr_bin() {
+        assert_eq!(
+            LINUX_CHROME_CANDIDATES,
+            [
+                "/usr/bin/google-chrome-stable",
+                "/usr/bin/google-chrome",
+                "/opt/google/chrome/google-chrome",
+            ]
+        );
+    }
 }
