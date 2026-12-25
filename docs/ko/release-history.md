@@ -4,6 +4,12 @@
 
 [README 및 최신 버전 다운로드](../../README.ko.md) · [GitHub Releases에서 전체 버전 보기](https://github.com/KenSuh/open-agent-harness/releases)
 
+## v1.9.4 최신 모델 벤치마크, 8개 에이전트 실시간 라우팅, `low` 추론 및 스킬 자동 선택 강화
+
+- 내장 Epoch AI 벤치마크를 `2026-12-25` 스냅샷(25개 모델: `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `claude-opus-5-6`, `claude-sonnet-5-6`, `claude-fable-5-2` 포함)으로 갱신하고, 명시 허용/고정이 없는 구세대(`superseded`) 모델을 자동 라우팅에서 제외하며 v1.9.1 이전 `catalog.json` 캐시를 자동 갱신합니다.
+- 로그인된 8개 에이전트(`antigravity`/`agy`, `gemini`, `opencode`, `copilot`, `cursor`, `grok`)의 읽기 전용 실시간 카탈로그 탐색을 추가해 Antigravity 모델의 정확한 추론 접미사(`-low`, `-medium`, `-high`, `-xhigh`)와 CLI `--help` 추론 옵션을 그대로 반영합니다.
+- 한·영 단순 프롬프트와 `oah supervisor` 자동 추론 선택(`--effort` 미지정 시)에서 `low` 추론까지 자연스럽게 선택되도록 개선하고, `code-review`·`design`·`modern-web-guidance` 스킬 자동 선택 규칙과 프로젝트 로컬 스킬을 보존하는 Supervisor attach 모드 자동 주입을 연동했습니다. [v1.9.4 전체 릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.4)
+
 ## v1.9.3 macOS Bridge 전체 디스크 접근 권한 안내 및 크로스플랫폼 Chrome 설정 개선
 
 - macOS ad-hoc 서명 빌드에서 초기 Bridge 셋업부터 **전체 디스크 접근 권한**(`Privacy_AllFiles`)을 우선 안내하고, 원클릭 설정 열기 버튼(`bridge_open_macos_settings`)·`Cmd + Q` 종료 후 재실행 단계·**OAH 재시작** 버튼(`app_restart`)을 제공합니다.
