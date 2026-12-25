@@ -4,6 +4,12 @@
 
 [README and current downloads](../README.md) · [Full release index on GitHub Releases](https://github.com/KenSuh/open-agent-harness/releases)
 
+## Updated model benchmarks, 8-agent live routing, low effort, and auto skill selection in v1.9.4
+
+- Updated packaged Epoch AI benchmarks to the `2026-12-25` snapshot (25 models including `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `claude-opus-5-6`, `claude-sonnet-5-6`, and `claude-fable-5-2`), excluded superseded older generations from automatic local-router selection unless explicitly allowed/pinned, and auto-refreshed pre-v1.9.1 `catalog.json` entries missing liveness metadata.
+- Added live read-only catalog discovery for signed-in non-legacy agents (`antigravity`/`agy`, `gemini`, `opencode`, `copilot`, `cursor`, `grok`), extracting exact literal effort suffixes (`-low`, `-medium`, `-high`, `-xhigh`) for Antigravity models and parsing CLI `--help` effort choices without inventing capabilities.
+- Enabled `low` reasoning effort end-to-end across concise EN/KO Stage-1 prompts and `oah supervisor` automatic effort selection (when `--effort` is omitted), and upgraded automatic skill selection with `code-review`, `design`, and `modern-web-guidance` rules plus attach-mode Supervisor skill injection that preserves all project-local skills. [Full v1.9.4 release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.4)
+
 ## macOS Bridge Full Disk Access guidance and cross-platform Chrome setup in v1.9.3
 
 - Prioritized **Full Disk Access** (`Privacy_AllFiles`) from initial Bridge setup on ad-hoc signed macOS builds, adding a one-click System Settings button (`bridge_open_macos_settings`), explicit `Cmd + Q` quit/reopen steps, and a **Restart OAH** action (`app_restart`).
