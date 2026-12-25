@@ -223,7 +223,7 @@ fn classify_cases() -> Vec<Value> {
 #[test]
 fn tier_file_plan_refreshes_only_generated_bytes() {
     let before = tier_agents(&settings(""), None);
-    assert_eq!(before.scores, "Epoch AI 2026-11-02");
+    assert_eq!(before.scores, "Epoch AI 2026-12-25");
     assert_eq!(
         before.files.each_ref().map(|file| file.path.as_str()),
         [
@@ -248,7 +248,7 @@ fn tier_file_plan_refreshes_only_generated_bytes() {
     else {
         panic!("the old file should be refreshed");
     };
-    assert_eq!((model.as_str(), effort.as_str()), ("sonnet", "high"));
+    assert_eq!((model.as_str(), effort.as_str()), ("opus", "high"));
     assert_eq!(replacement, dos(current).as_bytes());
     assert_eq!(
         classify(Tier::High, &replacement, current),

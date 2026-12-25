@@ -85,7 +85,11 @@ impl StoredModels {
                 if stored
                     .checked_at
                     .as_deref()
-                    .is_some_and(|checked| within_ttl(checked, now, ttl_hours)) =>
+                    .is_some_and(|checked| within_ttl(checked, now, ttl_hours))
+                    && !stored
+                        .models
+                        .iter()
+                        .any(|m| m.listed && m.available.is_none() && m.marked_dead.is_none()) =>
             {
                 return Ok(CurrentCatalog {
                     entry: stored.clone(),
@@ -492,4 +496,273 @@ pub(super) fn codex_models_for_test(env: &Env) -> Vec<Model> {
 #[cfg(test)]
 pub(super) fn claude_models_for_test(text: &str) -> Vec<Model> {
     claude_models(text)
+}
+
+/// Read-only live model discovery for non-legacy agent families (`antigravity`, `gemini`,
+/// `copilot`, `opencode`, `cursor`, `grok`) through the [`crate::agents::Probe`] seam.
+///
+/// Only called when `catalog.json` has no listed models for the signed-in agent.
+/// Never invents unsupported effort levels: Antigravity models with explicit effort suffixes
+/// (`-low`, `-medium`, `-high`, `-xhigh`) advertise only that literal effort; other CLIs
+/// parse advertised effort labels directly from their `--help` output when present.
+pub(super) fn live_agent_entry(
+    family: crate::router::filter::AgentFamily,
+    probe: &dyn crate::agents::Probe,
+    configured_command: Option<&[String]>,
+) -> Option<Entry> {
+    use crate::agents::{Resolution, antigravity, copilot, grok, resolve_agent_command};
+    use crate::router::filter::AgentFamily;
+
+    let run_probe = |resolution: Resolution, args: &[&str]| -> Option<String> {
+        let Resolution::Found(program) = resolution else {
+            return None;
+        };
+        let out = probe.run(&program, args, Duration::from_secs(15)).ok()?;
+        (out.exit == Some(0)).then_some(out.stdout)
+    };
+
+    let resolve_cmd = |default_name: &str| -> Resolution {
+        if let Some(cmd) = configured_command.filter(|c| !c.is_empty()) {
+            let mut res = resolve_agent_command(probe, &cmd[0]);
+            if let Resolution::Found(ref mut prog) = res {
+                prog.argv.extend(cmd.iter().skip(1).map(OsString::from));
+            }
+            return res;
+        }
+        resolve_agent_command(probe, default_name)
+    };
+
+    let (source, models) = match family {
+        AgentFamily::Antigravity => {
+            let resolution = if configured_command.is_some_and(|c| !c.is_empty()) {
+                resolve_cmd("agy")
+            } else {
+                antigravity::resolve(probe)
+            };
+            let output = run_probe(resolution.clone(), &["models"])?;
+            let help_efforts = run_probe(resolution, &["--help"])
+                .map(|text| parse_effort_flag_choices(&text, "--effort"))
+                .unwrap_or_default();
+            let mut seen = BTreeSet::new();
+            let models: Vec<Model> = output
+                .lines()
+                .filter_map(|line| {
+                    let (id, name) = line.split_once('\t')?;
+                    let id = id.trim();
+                    if id.is_empty() || name.trim().is_empty() || !seen.insert(id.to_owned()) {
+                        return None;
+                    }
+                    let efforts = effort_suffix_for_model(id)
+                        .map(|effort| vec![effort.to_owned()])
+                        .unwrap_or_else(|| help_efforts.clone());
+                    Some(Model::live_listed(id.to_owned(), efforts, false))
+                })
+                .collect();
+            ("agy models", models)
+        }
+        AgentFamily::Gemini => {
+            let resolution = resolve_cmd("gemini");
+            let help = run_probe(resolution.clone(), &["--help"])?;
+            if !help.lines().any(|line| line.contains("gemini models ")) {
+                return None;
+            }
+            let raw = run_probe(resolution, &["models", "list", "--output-format", "json"])?;
+            let items: Vec<Value> = serde_json::from_str(&raw).ok()?;
+            let help_efforts = parse_effort_flag_choices(&help, "--effort");
+            let mut seen = BTreeSet::new();
+            let models: Vec<Model> = items
+                .into_iter()
+                .filter_map(|item| {
+                    let id = item["modelId"].as_str()?.trim();
+                    if id.is_empty() || !seen.insert(id.to_owned()) {
+                        return None;
+                    }
+                    Some(Model::live_listed(
+                        id.to_owned(),
+                        help_efforts.clone(),
+                        id == "auto",
+                    ))
+                })
+                .collect();
+            ("gemini models list", models)
+        }
+        AgentFamily::OpenCode => {
+            let resolution = resolve_cmd("opencode");
+            let output = run_probe(
+                resolution.clone(),
+                &["models", "--standalone", "--log-level", "error"],
+            )?;
+            let help_efforts = run_probe(resolution, &["run", "--help"])
+                .map(|text| parse_effort_flag_choices(&text, "--variant"))
+                .unwrap_or_default();
+            let mut seen = BTreeSet::new();
+            let models: Vec<Model> = output
+                .lines()
+                .filter_map(|line| {
+                    let id = line.trim();
+                    let (provider, model) = id.split_once('/')?;
+                    if provider.is_empty() || model.is_empty() || !seen.insert(id.to_owned()) {
+                        return None;
+                    }
+                    Some(Model::live_listed(
+                        id.to_owned(),
+                        help_efforts.clone(),
+                        false,
+                    ))
+                })
+                .collect();
+            ("opencode models", models)
+        }
+        AgentFamily::Copilot => {
+            let list = copilot::models(probe).ok()?;
+            let mut seen = BTreeSet::new();
+            let models: Vec<Model> = list
+                .into_iter()
+                .filter(|id| !id.is_empty() && seen.insert(id.clone()))
+                .map(|id| Model::live_listed(id, Vec::new(), false))
+                .collect();
+            ("copilot models", models)
+        }
+        AgentFamily::Cursor => {
+            let resolution = resolve_cmd("cursor-agent");
+            let help = run_probe(resolution.clone(), &["--help"])?;
+            if !help.contains("Cursor Agent")
+                || !help
+                    .lines()
+                    .any(|line| line.trim_start().starts_with("models "))
+            {
+                return None;
+            }
+            let output = run_probe(resolution, &["models"])?;
+            let mut seen = BTreeSet::new();
+            let models: Vec<Model> = output
+                .lines()
+                .filter_map(|line| {
+                    let (id, _) = line.trim().split_once(" - ")?;
+                    (!id.is_empty() && seen.insert(id.to_owned()))
+                        .then(|| Model::live_listed(id.to_owned(), Vec::new(), false))
+                })
+                .collect();
+            ("cursor-agent models", models)
+        }
+        AgentFamily::Grok => {
+            let resolution = if configured_command.is_some_and(|c| !c.is_empty()) {
+                resolve_cmd("grok")
+            } else {
+                grok::resolve(probe)
+            };
+            let output = run_probe(resolution.clone(), &["models"])?;
+            let help_efforts = run_probe(resolution, &["--help"])
+                .map(|text| parse_effort_flag_choices(&text, "--effort"))
+                .unwrap_or_default();
+            let mut seen = BTreeSet::new();
+            let models: Vec<Model> = output
+                .lines()
+                .filter_map(|line| {
+                    let trimmed = line.trim();
+                    let (recommended, rest) = if let Some(rest) = trimmed.strip_prefix("* ") {
+                        (true, rest)
+                    } else {
+                        (false, trimmed.strip_prefix("- ")?)
+                    };
+                    let id = rest.split_whitespace().next()?;
+                    (!id.is_empty() && seen.insert(id.to_owned())).then(|| {
+                        Model::live_listed(id.to_owned(), help_efforts.clone(), recommended)
+                    })
+                })
+                .collect();
+            ("grok models", models)
+        }
+        AgentFamily::Claude | AgentFamily::Codex => return None,
+    };
+
+    if models.is_empty() {
+        return None;
+    }
+    Some(Entry {
+        cli_version: None,
+        checked_at: Some(timestamp(SystemTime::now())),
+        source: source.to_owned(),
+        models,
+    })
+}
+
+fn effort_suffix_for_model(id: &str) -> Option<&'static str> {
+    if id.ends_with("-xhigh") {
+        Some("xhigh")
+    } else if id.ends_with("-high") {
+        Some("high")
+    } else if id.ends_with("-medium") {
+        Some("medium")
+    } else if id.ends_with("-low") {
+        Some("low")
+    } else if id.ends_with("-minimal") {
+        Some("minimal")
+    } else if id.ends_with("-none") {
+        Some("none")
+    } else {
+        None
+    }
+}
+
+fn parse_effort_flag_choices(help_text: &str, flag: &str) -> Vec<String> {
+    let block = help_text
+        .split(['\n', '\r'])
+        .map(str::trim)
+        .skip_while(|line| {
+            *line != flag
+                && !line
+                    .strip_prefix(flag)
+                    .is_some_and(|rest| rest.starts_with(' ') || rest.starts_with('='))
+        })
+        .enumerate()
+        .take_while(|(index, line)| *index == 0 || !line.starts_with('-'))
+        .map(|(_, line)| line)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let Some((_, tail)) = block.split_once('(') else {
+        return Vec::new();
+    };
+    let Some((list, _)) = tail.split_once(')') else {
+        return Vec::new();
+    };
+    labels(list.split([',', '|']).map(str::trim))
+}
+
+#[cfg(test)]
+mod live_agent_tests {
+    use super::*;
+
+    #[test]
+    fn effort_suffix_extracts_exact_literal_levels_only() {
+        assert_eq!(effort_suffix_for_model("gemini-4-neon-low"), Some("low"));
+        assert_eq!(
+            effort_suffix_for_model("gemini-4-carbon-medium"),
+            Some("medium")
+        );
+        assert_eq!(
+            effort_suffix_for_model("claude-opus-5-5-high"),
+            Some("high")
+        );
+        assert_eq!(
+            effort_suffix_for_model("gemini-4-neon-xhigh"),
+            Some("xhigh")
+        );
+        assert_eq!(effort_suffix_for_model("gemini-pro-orchestrator"), None);
+    }
+
+    #[test]
+    fn parse_effort_flag_choices_handles_pipe_and_comma_lists() {
+        let agy_help =
+            "  --effort   Reasoning effort (none|low|medium|high|xhigh|max)\n  --model  Model\n";
+        assert_eq!(
+            parse_effort_flag_choices(agy_help, "--effort"),
+            vec!["none", "low", "medium", "high", "xhigh", "max"]
+        );
+        let claude_help = "  --effort <level>  Effort level\n                    (low, medium, high, xhigh, max)\n  --model <m>\n";
+        assert_eq!(
+            parse_effort_flag_choices(claude_help, "--effort"),
+            vec!["low", "medium", "high", "xhigh", "max"]
+        );
+    }
 }

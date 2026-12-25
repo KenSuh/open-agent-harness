@@ -200,6 +200,23 @@ pub fn route_model_for_project_with_probe(
     let signed_in = discovery.signed_in_agents();
     let verified_opencode_providers = discovery.verified_opencode_providers();
 
+    // 3b. For non-legacy signed-in agents (Antigravity/agy, Gemini, Copilot, OpenCode, Cursor, Grok),
+    //     populate a live read-only catalog entry via `probe` when `catalog.json` has no listed models.
+    if let Some(only) = only_agent
+        && to_legacy_engine(only).is_none()
+        && signed_in.contains(&only)
+        && !entries
+            .get(&only)
+            .is_some_and(|entry| entry.models.iter().any(|model| model.listed))
+        && let Some(live) = super::current::live_agent_entry(
+            only,
+            probe,
+            configured_commands.get(&only).map(Vec::as_slice),
+        )
+    {
+        entries.insert(only, live);
+    }
+
     // 4. Build live candidates from catalog + validated local benchmark cache (AA -> Epoch -> PACKAGED).
     let mut pool = router_candidates_from_entries(
         &models_dir,

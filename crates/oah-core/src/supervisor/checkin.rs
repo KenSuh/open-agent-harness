@@ -324,12 +324,34 @@ pub fn spawn_governed_worker(
         check_active_scope_conflict(env, project_id.as_deref(), &task, &effective_scope, &opts)?;
     }
 
-    // 4. Build SHA-256 InjectionBundle (enforces rules drift, context-mode Option A, effort <= high)
+    // 4. Auto-select effort (low|medium|high) via local Stage-1 signal scorer when caller omits
+    //    --effort, instead of blindly defaulting to `high`. Explicit `low` is always preserved.
+    let resolved_effort = match requested_effort {
+        Some(raw) if !raw.trim().is_empty() => Some(raw),
+        _ => {
+            let role_lower = role.trim().to_ascii_lowercase();
+            let kind_hint = match role_lower.as_str() {
+                "review" | "reviewer" | "audit" | "gate" => Some("review"),
+                "docs" | "quick" | "chore" => Some("quick"),
+                "design" | "architect" | "security" | "migration" => Some("design"),
+                _ => None,
+            };
+            let stage1 =
+                crate::router::signals::score_stage1(&crate::router::signals::SignalInput {
+                    prompt: &brief,
+                    kind_hint,
+                    ..Default::default()
+                });
+            Some(stage1.effort.as_str().to_owned())
+        }
+    };
+
+    // 5. Build SHA-256 InjectionBundle (enforces rules drift, context-mode Option A, effort <= high)
     let mut inj_req =
         InjectionRequest::new(project_root.to_path_buf(), resolved.adapter.id().clone());
     inj_req.task = Some(task.clone());
     inj_req.role = role.clone();
-    inj_req.requested_effort = requested_effort.clone();
+    inj_req.requested_effort = resolved_effort.clone();
     inj_req.explicit_skills = explicit_skills.clone();
     inj_req.requested_scope = effective_scope.clone();
     inj_req.include_body = true;
@@ -341,8 +363,8 @@ pub fn spawn_governed_worker(
         });
     }
 
-    // 5. Build non-shell SpawnSpec via the selected EngineExecutionAdapter
-    let requested_effort_for_audit = requested_effort.clone();
+    // 6. Build non-shell SpawnSpec via the selected EngineExecutionAdapter
+    let requested_effort_for_audit = resolved_effort.clone();
     let spawn_req = SpawnRequest {
         project_root: project_root.to_path_buf(),
         worktree: worktree
@@ -351,7 +373,7 @@ pub fn spawn_governed_worker(
         task: task.clone(),
         role: role.clone(),
         brief,
-        requested_effort,
+        requested_effort: resolved_effort,
         effort_cap: Some(bundle.effective_effort_cap.clone()),
         model: model.clone(),
         scope: effective_scope.clone(),
