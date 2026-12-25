@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "source": "Epoch AI",
-  "date": "2026-11-02",
+  "date": "2026-12-25",
   "license": "CC BY 4.0",
   "url": "https://epoch.ai/benchmarks/use-this-data",
-  "credit": "Epoch AI, 'Capabilities & benchmarking'. Published online at epoch.ai. Retrieved from 'https://epoch.ai/benchmarks/use-this-data'. Accessed 2 Nov 2026.",
+  "credit": "Epoch AI, 'Capabilities & benchmarking'. Published online at epoch.ai. Retrieved from 'https://epoch.ai/benchmarks/use-this-data'. Accessed 25 Dec 2026.",
   "scores": {
     "claude-fable-5": {
       "Chess Puzzles": 0.47,
@@ -23,6 +23,15 @@
       "Furniture Assembly": 0.7,
       "Mystery Game Puzzles": 0.58,
       "OTIS Mock AIME 2024-2025": 1.0
+    },
+    "claude-fable-5-2": {
+      "Chess Puzzles": 0.79,
+      "EBR-bench": 0.9047619047619048,
+      "FrontierMath-Tier-4-v2-Private": 1.0,
+      "FrontierMath-Tiers-1-3-v2-Private": 0.9508771929824561,
+      "Furniture Assembly": 0.9,
+      "Mystery Game Puzzles": 0.9,
+      "OTIS Mock AIME 2024-2025": 0.9972222222222222
     },
     "claude-haiku-5-5": {
       "Chess Puzzles": 0.55,
@@ -77,6 +86,13 @@
       "Mystery Game Puzzles": 0.71,
       "OTIS Mock AIME 2024-2025": 1.0
     },
+    "claude-opus-5-6": {
+      "Chess Puzzles": 0.8,
+      "EBR-bench": 1.0,
+      "Furniture Assembly": 0.9416666666666667,
+      "Mystery Game Puzzles": 0.98,
+      "OTIS Mock AIME 2024-2025": 1.0
+    },
     "claude-sonnet-4-6": {
       "Chess Puzzles": 0.23,
       "OTIS Mock AIME 2024-2025": 0.7111111111111111
@@ -94,6 +110,13 @@
       "FrontierMath-Tiers-1-3-v2-Private": 0.887719298245614,
       "Furniture Assembly": 0.75,
       "Mystery Game Puzzles": 0.65,
+      "OTIS Mock AIME 2024-2025": 1.0
+    },
+    "claude-sonnet-5-6": {
+      "Chess Puzzles": 0.57,
+      "EBR-bench": 0.8,
+      "Furniture Assembly": 0.875,
+      "Mystery Game Puzzles": 0.86,
       "OTIS Mock AIME 2024-2025": 1.0
     },
     "gpt-5.6-luna": {
@@ -157,11 +180,39 @@
       "OTIS Mock AIME 2024-2025": 1.0
     },
     "gpt-6.1-terra": {
+      "Chess Puzzles": 0.66,
       "EBR-bench": 0.780952380952381,
       "FrontierMath-Tier-4-v2-Private": 0.926829268292683,
       "FrontierMath-Tiers-1-3-v2-Private": 0.9087719298245615,
       "Furniture Assembly": 0.7916666666666666,
       "Mystery Game Puzzles": 0.74,
+      "OTIS Mock AIME 2024-2025": 1.0
+    },
+    "gpt-6.2-astra": {
+      "Chess Puzzles": 0.78,
+      "EBR-bench": 0.9238095238095237,
+      "FrontierMath-Tier-4-v2-Private": 1.0,
+      "FrontierMath-Tiers-1-3-v2-Private": 0.9263157894736842,
+      "Furniture Assembly": 0.8916666666666667,
+      "Mystery Game Puzzles": 0.95,
+      "OTIS Mock AIME 2024-2025": 1.0
+    },
+    "gpt-6.2-sol": {
+      "Chess Puzzles": 0.78,
+      "EBR-bench": 0.6761904761904762,
+      "FrontierMath-Tier-4-v2-Private": 0.9512195121951219,
+      "FrontierMath-Tiers-1-3-v2-Private": 0.9263157894736842,
+      "Furniture Assembly": 0.9083333333333333,
+      "Mystery Game Puzzles": 0.93,
+      "OTIS Mock AIME 2024-2025": 1.0
+    },
+    "gpt-6.3-astra": {
+      "Chess Puzzles": 0.85,
+      "EBR-bench": 1.0,
+      "FrontierMath-Tier-4-v2-Private": 1.0,
+      "FrontierMath-Tiers-1-3-v2-Private": 0.9438596491228071,
+      "Furniture Assembly": 0.8916666666666667,
+      "Mystery Game Puzzles": 0.97,
       "OTIS Mock AIME 2024-2025": 1.0
     }
   }

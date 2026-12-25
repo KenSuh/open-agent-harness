@@ -326,7 +326,14 @@ impl InjectionPlanner {
         // ------------------------------------------------------------------
         // Pillar 2: Deliverable SKILL.md Skills & Optional MCP Policies
         // ------------------------------------------------------------------
-        let skills = collect_pinned_skills(root, &req.explicit_skills, req.include_body);
+        let skills = collect_pinned_skills(
+            env,
+            root,
+            &req.role,
+            &req.requested_scope,
+            &req.explicit_skills,
+            req.include_body,
+        );
 
         let cm_status = context_mode::status(env).ok();
         let pre_tool_use_detected = cm_status
@@ -573,7 +580,10 @@ fn collect_rules_drift(root: &Path, engine: &EngineId) -> Vec<RuleDriftItem> {
 }
 
 fn collect_pinned_skills(
+    env: &Env,
     root: &Path,
+    role: &str,
+    requested_scope: &[String],
     explicit_skills: &[String],
     include_body: bool,
 ) -> Vec<PinnedSkill> {
@@ -583,11 +593,11 @@ fn collect_pinned_skills(
         (".agents/skills", "project", ".agents/skills"),
         ("skills", "project", "skills"),
     ];
-    let mut roots = Vec::new();
+    let mut project_roots = Vec::new();
     for (rel, origin, label) in candidate_dirs {
         let dir = root.join(rel);
         if dir.is_dir() {
-            roots.push(SkillRoot {
+            project_roots.push(SkillRoot {
                 path: dir,
                 origin: origin.to_string(),
                 label: label.to_string(),
@@ -595,17 +605,144 @@ fn collect_pinned_skills(
             });
         }
     }
-    if roots.is_empty() {
+
+    let mut all_roots = project_roots.clone();
+    if let Ok(home) = paths::user_home(env) {
+        for (rel, label) in [
+            (".oah/skills", "~/.oah/skills"),
+            (".claude/skills", "~/.claude/skills"),
+            (".codex/skills", "~/.codex/skills"),
+            (".agents/skills", "~/.agents/skills"),
+        ] {
+            let dir = home.join(rel);
+            if dir.is_dir() && !all_roots.iter().any(|r| r.path == dir) {
+                all_roots.push(SkillRoot {
+                    path: dir,
+                    origin: "user".to_string(),
+                    label: label.to_string(),
+                    ..SkillRoot::default()
+                });
+            }
+        }
+    }
+    if all_roots.is_empty() {
         return Vec::new();
     }
 
-    let set = inventory::installed(&roots);
     let explicit_filter: BTreeSet<String> = explicit_skills
         .iter()
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
         .collect();
 
+    // When no explicit skills are requested, combine deterministic task-aware auto-selection
+    // (`skills::selection::select` in attach mode across project + user roots, using the exact
+    // hashed bytes from `inventory::installed` with zero second disk read) with any custom
+    // project-local skills in `project_roots` (project-local taking precedence by `id`).
+    if explicit_filter.is_empty() {
+        let role_lower = role.trim().to_ascii_lowercase();
+        let (kind, stage) = match role_lower.as_str() {
+            "review" | "reviewer" | "audit" | "gate" => ("review", "review"),
+            "fix" | "correction" | "debugger" => ("fix", "correction"),
+            "design" | "architect" => ("design", "initial"),
+            "docs" | "quick" => ("docs", "initial"),
+            _ => ("implementation", "initial"),
+        };
+        let scope_refs: Vec<&str> = requested_scope.iter().map(String::as_str).collect();
+        let mut sel_settings = crate::config::SourceTable::new();
+        sel_settings.insert(
+            "mode",
+            crate::config::Value::from(if include_body { "attach" } else { "reference" }).into(),
+        );
+        sel_settings.insert(
+            "attach_max_bytes",
+            crate::config::Value::from((AGENTS_BUDGET / 2) as i64).into(),
+        );
+        let selection = crate::skills::selection::select(
+            kind,
+            stage,
+            "normal",
+            &scope_refs,
+            &all_roots,
+            Some(&sel_settings),
+            Some(root),
+        );
+
+        let mut pinned = Vec::new();
+        let mut seen_ids = BTreeSet::new();
+        let mut body_budget = AGENTS_BUDGET / 2;
+
+        // 1. Always preserve project-local skills (project-local takes precedence by `id`).
+        if !project_roots.is_empty() {
+            let project_set = inventory::installed(&project_roots);
+            for skill in project_set.skills {
+                if !seen_ids.insert(skill.id.to_ascii_lowercase()) {
+                    continue;
+                }
+                let rel_path = skill
+                    .path
+                    .strip_prefix(root)
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| skill.path.to_string_lossy().replace('\\', "/"));
+                let body = if include_body && skill.text.len() <= body_budget {
+                    body_budget = body_budget.saturating_sub(skill.text.len());
+                    Some(skill.text)
+                } else {
+                    None
+                };
+                pinned.push(PinnedSkill {
+                    id: skill.id,
+                    name: skill.name,
+                    origin: skill.origin,
+                    path: rel_path,
+                    sha256: skill.digest,
+                    body,
+                });
+            }
+        }
+
+        // 2. Append task-matched skills from project + user roots without duplicating `id`.
+        for skill in selection.skills {
+            if !seen_ids.insert(skill.id.to_ascii_lowercase()) {
+                continue;
+            }
+            let rel_path = skill
+                .path
+                .strip_prefix(root)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| skill.path.to_string_lossy().replace('\\', "/"));
+            let body = if include_body {
+                skill.text.and_then(|text| {
+                    if text.len() <= body_budget {
+                        body_budget = body_budget.saturating_sub(text.len());
+                        Some(text)
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                None
+            };
+            pinned.push(PinnedSkill {
+                id: skill.id,
+                name: skill.name,
+                origin: skill.origin,
+                path: rel_path,
+                sha256: skill.digest,
+                body,
+            });
+        }
+
+        pinned.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.path.cmp(&b.path)));
+        return pinned;
+    }
+
+    let roots_to_scan = &all_roots;
+    if roots_to_scan.is_empty() {
+        return Vec::new();
+    }
+
+    let set = inventory::installed(roots_to_scan);
     let mut pinned = Vec::new();
     let mut body_budget = AGENTS_BUDGET / 2;
     for skill in set.skills {

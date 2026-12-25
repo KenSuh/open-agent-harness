@@ -136,7 +136,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             "corrections check each review finding before acting on it",
         ),
         rule(
-            &["requesting-code-review"],
+            &["requesting-code-review", "code-review"],
             &reviewing,
             &[],
             &[],
@@ -144,12 +144,20 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             "review work follows a review checklist",
         ),
         rule(
-            &["requesting-code-review"],
+            &["requesting-code-review", "code-review"],
             &[],
             &["review"],
             &[],
             &[],
             "review rounds follow a review checklist",
+        ),
+        rule(
+            &["brainstorming", "grilling", "grill-me", "codebase-design"],
+            &["design"],
+            &[],
+            &[],
+            &[],
+            "design work explores alternatives and sharpens decisions before building",
         ),
         rule(
             &["verification-before-completion"],
@@ -192,7 +200,12 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             "the scope has React files",
         ),
         rule(
-            &["frontend-design", "frontend", "ui-ux-pro-max"],
+            &[
+                "frontend-design",
+                "frontend",
+                "ui-ux-pro-max",
+                "modern-web-guidance",
+            ],
             &coding_web,
             &[],
             &[],

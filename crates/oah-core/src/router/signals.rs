@@ -549,6 +549,21 @@ fn simple_score(lower: &str, estimated_tokens: usize) -> f64 {
         "thanks",
         "yes or no",
         "quick question",
+        "fix typo",
+        "typo",
+        "rename ",
+        "format ",
+        "readme",
+        "comment",
+        "changelog",
+        "오타",
+        "간단",
+        "요약",
+        "번역",
+        "문서",
+        "설명",
+        "주석",
+        "이름 변경",
     ];
     if simple_phrases.iter().any(|p| lower.contains(p)) {
         score += 0.45;
@@ -746,5 +761,21 @@ mod tests {
             elapsed.as_millis() < 250,
             "bounded scan took unexpectedly long: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn concise_en_and_ko_typo_or_docs_prompts_route_to_low_effort() {
+        for prompt in [
+            "Fix typo in README",
+            "README 오타 간단히 수정해줘",
+            "간단 요약해줘",
+        ] {
+            let res = score_stage1(&SignalInput {
+                prompt,
+                ..Default::default()
+            });
+            assert_eq!(res.tier, RouterTier::Simple, "prompt={prompt}");
+            assert_eq!(res.effort, RouterEffort::Low, "prompt={prompt}");
+        }
     }
 }

@@ -462,9 +462,17 @@ fn router_candidates_from_entries(
         let engine_settings = settings.and_then(|s| legacy_engine.map(|e| &s.engines[e as usize]));
 
         // L1R-C5: Reuse `scores::prepare` common-task normalization for Claude/Codex so
-        // models evaluated on different task subsets never invert benchmark rankings.
+        // models evaluated on different task subsets never invert benchmark rankings, and
+        // exclude superseded older generations from automatic selection unless explicitly allowed.
+        let mut superseded_models: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
         let prepared_scores = legacy_engine.map(|engine| {
             let prep = scores::prepare((engine, entry), active_benchmark, &[]);
+            for (name, reason) in &prep.left_out {
+                if *reason == "superseded" {
+                    superseded_models.insert((*name).to_owned());
+                }
+            }
             let mut by_model: BTreeMap<String, f64> = BTreeMap::new();
             for row in prep.models {
                 by_model.insert(row.model.to_owned(), (row.score / 100.0).clamp(0.0, 1.0));
@@ -480,6 +488,11 @@ fn router_candidates_from_entries(
         let total = entry.models.len().max(1) as f64;
         for (idx, model) in entry.models.iter().enumerate() {
             if !model.listed {
+                continue;
+            }
+            let explicitly_allowed =
+                engine_settings.is_some_and(|cfg| cfg.allowed.contains(&model.name));
+            if !explicitly_allowed && superseded_models.contains(&model.name) {
                 continue;
             }
             let (candidate, provenance) = build_candidate_from_model(
