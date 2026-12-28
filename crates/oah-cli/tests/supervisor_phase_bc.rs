@@ -1005,5 +1005,102 @@ fn cli_merged_worktree_branch_auto_releases_lease_and_completes_worker() {
         "merged branch lease must be auto-released: {leases_val}"
     );
 
+    // 5. Already-expired (`stale == true`) leases:
+    //    - An unmerged expired lease must remain on disk so its expired warning stays visible.
+    //    - Once that branch merges into `main`, `oah supervisor status` must auto-release it
+    //      even though it is already expired.
+    let wt_exp = dir.path().join("wt-landed-expired");
+    let wt_exp_status = Command::new("git")
+        .current_dir(&repo)
+        .args([
+            "worktree",
+            "add",
+            "-b",
+            "feat/landed-expired",
+            wt_exp.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert!(wt_exp_status.success());
+    fs::create_dir_all(wt_exp.join("src")).unwrap();
+
+    let start_exp = run_shared(
+        &wt_exp,
+        &[
+            "start",
+            "--task",
+            "LANDED-EXP-1",
+            "--agent",
+            "codex",
+            "--scope",
+            "src",
+            "--json",
+        ],
+    );
+    assert!(start_exp.status.success());
+    // Force `expires_at` into the past to simulate an already-expired lease.
+    let leases_path = repo.join(".git/oah/leases.json");
+    let mut leases_doc: Value = serde_json::from_slice(&fs::read(&leases_path).unwrap()).unwrap();
+    for entry in leases_doc["leases"].as_array_mut().unwrap() {
+        if entry["task"] == "LANDED-EXP-1" {
+            entry["expires_at"] = Value::String("2020-01-01T00:00:00Z".into());
+        }
+    }
+    fs::write(
+        &leases_path,
+        serde_json::to_vec_pretty(&leases_doc).unwrap(),
+    )
+    .unwrap();
+
+    fs::write(wt_exp.join("src/expired_feature.rs"), "pub fn exp() {}\n").unwrap();
+    for args in [
+        &["add", "src/expired_feature.rs"][..],
+        &["commit", "-m", "feat: add expired feature"][..],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(&wt_exp)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    // Unmerged expired lease MUST NOT be auto-released.
+    let st_exp_unmerged = run_shared(&repo, &["supervisor", "status", "--json"]);
+    assert!(st_exp_unmerged.status.success());
+    let leases_exp_unmerged = run_shared(&repo, &["status", "--json"]);
+    let exp_unmerged_val: Value = serde_json::from_slice(&leases_exp_unmerged.stdout).unwrap();
+    assert_eq!(
+        exp_unmerged_val["leases"].as_array().unwrap().len(),
+        1,
+        "unmerged expired lease must remain visible: {exp_unmerged_val}"
+    );
+
+    // Merge the expired worktree's branch into main -> now reconcile MUST auto-release it.
+    assert!(
+        Command::new("git")
+            .current_dir(&repo)
+            .args([
+                "merge",
+                "--no-ff",
+                "feat/landed-expired",
+                "-m",
+                "Merge pull request #100",
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let st_exp_merged = run_shared(&repo, &["supervisor", "status", "--json"]);
+    assert!(st_exp_merged.status.success());
+    let leases_exp_merged = run_shared(&repo, &["status", "--json"]);
+    let exp_merged_val: Value = serde_json::from_slice(&leases_exp_merged.stdout).unwrap();
+    assert!(
+        exp_merged_val["leases"].as_array().unwrap().is_empty(),
+        "already-expired lease whose branch merged into main must be auto-released: {exp_merged_val}"
+    );
+
     let _ = run_shared(&repo, &["supervisor", "stop", "--force", "--json"]);
 }

@@ -120,6 +120,7 @@ pub fn run() {
             commands::impact_map::start_impact_map,
             commands::impact_map::project_impact_query,
             commands::optional_tools::project_activity,
+            commands::optional_tools::project_release_lease,
             commands::optional_tools::project_jev_action,
             commands::optional_tools::device_jev_action,
             commands::optional_tools::start_wiki_index,

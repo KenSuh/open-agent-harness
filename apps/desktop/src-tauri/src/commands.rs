@@ -97,6 +97,8 @@ impl Shell {
         };
         tauri::async_runtime::spawn_blocking(move || {
             if matches!(shell.call(app::project_restore_recent), Ok(Some(_))) {
+                supervisor::reconcile_active_project_sync(&shell);
+                let _ = app.emit(supervisor::SUPERVISOR_CHANGED, ());
                 emit_scan_changed(&app);
             }
         });
@@ -336,6 +338,7 @@ pub async fn project_open_dialog(
     };
     let folder = picked.into_path().map_err(|_| not_a_local_folder())?;
     let project = shell.call(|ctx| app::project_open_picked(ctx, &folder))?;
+    supervisor::reconcile_active_project_background(&shell, app.clone());
     emit_scan_changed(&app);
     Ok(Some(project))
 }
@@ -353,6 +356,7 @@ pub async fn project_open_recent(
     shell: State<'_, Shell>,
 ) -> Result<ProjectDto, ErrorDto> {
     let project = shell.call(|ctx| app::project_open_recent(ctx, req))?;
+    supervisor::reconcile_active_project_background(&shell, app.clone());
     emit_scan_changed(&app);
     Ok(project)
 }

@@ -70,7 +70,7 @@ import type {
   WorkflowDto,
   WorkflowProjectReq,
 } from "../contract";
-import type { OpenRecentReq, ProjectActivityDto, ProjectActivityReq, RecentProjectDto } from "../projectActivity";
+import type { OpenRecentReq, ProjectActivityDto, ProjectActivityReq, RecentProjectDto, ReleaseLeaseReq } from "../projectActivity";
 import type { InstallStarterSkillsReq, StarterSkillGroupDto } from "../starterSkills";
 import type {
   BridgeOpenMacosSettingsReq,
@@ -150,6 +150,8 @@ export interface Transport extends SupervisorTransport {
   projectOpenRecent(req: OpenRecentReq): Promise<ProjectDto>;
   /** Reads only: the project's bounded activity (leases and gates), or one session's bounded impact. */
   projectActivity(req: ProjectActivityReq): Promise<ProjectActivityDto>;
+  /** Force-releases one pinned lease ID in the currently open project. */
+  projectReleaseLease(req: ReleaseLeaseReq): Promise<void>;
   startRefresh(onEvent: (event: TaskEvent<RefreshDto>) => void): Promise<TaskId>;
   taskCancel(id: TaskId): Promise<void>;
   tasksList(): Promise<TaskSnapshotDto[]>;

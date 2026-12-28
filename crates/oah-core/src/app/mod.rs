@@ -58,7 +58,8 @@ pub use installed_management::{
     inspect_installed_skill, register_skill_source, remove_installed_skill,
 };
 pub use optional_tools::{
-    device_jev_action, project_activity, project_jev_action, project_wiki_index, wiki_index_key,
+    device_jev_action, project_activity, project_jev_action, project_release_lease,
+    project_wiki_index, wiki_index_key,
 };
 pub use plugins::{plugin_apply, plugins_discover, plugins_installed};
 pub use recent_projects::{

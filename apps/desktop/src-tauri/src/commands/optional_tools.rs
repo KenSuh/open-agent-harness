@@ -1,4 +1,5 @@
 use super::Shell;
+use super::supervisor as supervisor_cmd;
 #[cfg(not(any(target_os = "macos", windows)))]
 use crate::bundled;
 use oah_core::dto::{
@@ -6,9 +7,18 @@ use oah_core::dto::{
     WikiIndexReply, WorkflowProjectReq,
 };
 use oah_core::tasks::{Begin, Listener, TaskEvent, TaskId};
-use oah_core::{ErrorDto, app};
+use oah_core::{ErrorDto, app, supervisor};
+use serde::Deserialize;
 use std::sync::Arc;
-use tauri::{State, ipc::Channel};
+use tauri::{AppHandle, Emitter, State, ipc::Channel};
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseLeaseReq {
+    pub project_id: String,
+    pub session_id: String,
+    pub task: String,
+}
 
 #[tauri::command]
 pub async fn project_activity(
@@ -34,6 +44,41 @@ pub async fn project_activity(
         message: "Reading project activity was interrupted.".to_owned(),
         hint: Some("Refresh the project activity to try again.".to_owned()),
     })?
+}
+
+#[tauri::command]
+pub async fn project_release_lease(
+    req: ReleaseLeaseReq,
+    shell: State<'_, Shell>,
+    app: AppHandle,
+) -> Result<(), ErrorDto> {
+    let shell = Shell {
+        session: Arc::clone(&shell.session),
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let cancel = oah_core::tasks::CancelToken::new();
+        let ctx = shell.session.ctx(&cancel, &oah_core::tasks::NoProgress);
+        let root = app::project_release_lease(&ctx, &req.project_id, &req.session_id, &req.task)?;
+        let env = shell.session.env();
+        let options = supervisor_cmd::client_options(env, Some(root.clone()));
+        supervisor::checkin::release_lease_session(
+            env,
+            &root,
+            &req.task,
+            "oah-desktop",
+            "Released from OAH Desktop Working UI",
+            &options,
+        );
+        Ok::<(), ErrorDto>(())
+    })
+    .await
+    .map_err(|_| ErrorDto {
+        code: "OAH_PROJECT_TOOLS_INTERRUPTED".to_owned(),
+        message: "Releasing the lease was interrupted.".to_owned(),
+        hint: Some("Refresh the Working page to check the lease state.".to_owned()),
+    })??;
+    let _ = app.emit(supervisor_cmd::SUPERVISOR_CHANGED, ());
+    Ok(())
 }
 
 #[tauri::command]

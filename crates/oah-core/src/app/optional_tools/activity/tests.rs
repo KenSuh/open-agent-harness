@@ -588,3 +588,36 @@ fn desktop_impact_refresh_also_refreshes_linked_active_lease_worktrees() {
         "linked active lease worktree map must be fresh right after main Impact Map refresh: {impact}"
     );
 }
+
+#[test]
+fn desktop_project_release_lease_pins_project_and_session_id() {
+    use crate::app::project_release_lease;
+
+    let fixture = Fixture::new();
+    fixture.leases(vec![lease(
+        "expired-id-1",
+        "expired-task",
+        &fixture.root,
+        PAST,
+        PAST,
+        json!(["src"]),
+        json!([]),
+    )]);
+    let main_id = fixture.select(&fixture.root);
+    let ctx = fixture.session.ctx(&fixture.cancel, &NoProgress);
+
+    // Wrong project ID is refused.
+    assert!(project_release_lease(&ctx, "wrong-project", "expired-id-1", "expired-task").is_err());
+    // Wrong session ID is refused without releasing the lease.
+    assert!(project_release_lease(&ctx, &main_id, "other-id", "expired-task").is_err());
+
+    // Exact pinned session ID releases cleanly.
+    let root = project_release_lease(&ctx, &main_id, "expired-id-1", "expired-task").unwrap();
+    assert_eq!(root, fixture.root);
+
+    let after = fixture.read(&main_id).unwrap();
+    assert!(
+        after["sessions"].as_array().unwrap().is_empty(),
+        "released expired lease should no longer appear in activity snapshot: {after}"
+    );
+}

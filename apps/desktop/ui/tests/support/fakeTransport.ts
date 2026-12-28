@@ -68,7 +68,7 @@ import type {
 } from "../../src/bridgeContract";
 import type { JevAction, JevActionReq, JevDeviceInput, JevDeviceReply, JevReply, JevScope, JevScopeName } from "../../src/jevContract";
 import type { GraphOpenReq, ScanChanged, Transport } from "../../src/transport/types";
-import type { OpenRecentReq, ProjectActivityReq, RecentProjectDto } from "../../src/projectActivity";
+import type { OpenRecentReq, ProjectActivityReq, RecentProjectDto, ReleaseLeaseReq } from "../../src/projectActivity";
 import type { GithubTrendingDto, GithubTrendingReq, PluginApplyReq, PluginListDto } from "../../src/pluginContract";
 import type { SupervisorEvent, SupervisorStatusDto } from "../../src/supervisorContract";
 import appInfo from "../../../../../crates/oah-core/tests/dto_samples/app/app_info.json";
@@ -309,6 +309,8 @@ export interface FakeTransport extends Transport {
   openRecentRequests: OpenRecentReq[];
   /** Every `project_activity` request, in order. Without an override each one answers that no activity source is set up. */
   activityRequests: ProjectActivityReq[];
+  /** Every `project_release_lease` request, in order. */
+  releaseLeaseRequests: ReleaseLeaseReq[];
   settingsEdits: SettingsEdit[][];
   /** Replace a handler to control timing or failure of one command. */
   override: Partial<Transport>;
@@ -550,6 +552,7 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
     recentProjects: {},
     openRecentRequests: [],
     activityRequests: [],
+    releaseLeaseRequests: [],
     async projectRecent() {
       fake.calls.push("project_recent");
       return fake.override.projectRecent ? fake.override.projectRecent() : fake.recent.map((item) => ({ ...item }));
@@ -571,6 +574,11 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
       return req.input.kind === "snapshot"
         ? { ...empty, kind: "snapshot", sessions: [], gates: [] }
         : { ...empty, kind: "impact", session_id: req.input.session_id, checkout: null, changed: [], first: [], second: [] };
+    },
+    async projectReleaseLease(req) {
+      fake.calls.push("project_release_lease");
+      fake.releaseLeaseRequests.push(req);
+      if (fake.override.projectReleaseLease) return fake.override.projectReleaseLease(req);
     },
     async appInfo() {
       fake.calls.push("app_info");

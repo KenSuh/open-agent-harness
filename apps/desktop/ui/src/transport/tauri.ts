@@ -113,6 +113,13 @@ export function createTauriTransport(): Transport {
       if (!reply || reply.kind !== input.kind) throw badReply();
       return reply;
     },
+    async projectReleaseLease(req) {
+      await call<unknown>("project_release_lease", {
+        project_id: req.project_id,
+        session_id: req.session_id,
+        task: req.task,
+      });
+    },
     startRefresh(onEvent) {
       const channel = new Channel<TaskEvent<RefreshDto>>();
       channel.onmessage = onEvent;

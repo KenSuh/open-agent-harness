@@ -429,6 +429,10 @@ describe("tauri transport: remembered projects and project activity", () => {
     await expect(t.projectActivity({ project_id: "p1", input: { kind: "impact", session_id: "s1", secondary: false } })).rejects.toMatchObject({ code: "UI_REPLY_INVALID" });
     invoke.mockResolvedValue({ ...imp, first: [{ from: "a.ts", to: "b.ts", binding: "guess" }] });
     await expect(t.projectActivity({ project_id: "p1", input: { kind: "impact", session_id: "s1", secondary: false } })).rejects.toMatchObject({ code: "UI_REPLY_INVALID" });
+    invoke.mockReset();
+    invoke.mockResolvedValue(null);
+    await t.projectReleaseLease({ project_id: "p1", session_id: "s1", task: "task-1", extra: "x" } as never);
+    expect(invoke.mock.calls).toEqual([["project_release_lease", { req: { project_id: "p1", session_id: "s1", task: "task-1" } }]]);
   });
 
   it("calls Supervisor commands under req and subscribes to supervisor-event and supervisor-changed", async () => {
