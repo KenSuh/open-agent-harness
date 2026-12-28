@@ -94,7 +94,12 @@ fn environment() -> Result<(Env, Option<PathBuf>), Diagnostic> {
     Ok((env, state_override))
 }
 
-fn open_project(ctx: &app::Ctx<'_>) -> Result<oah_core::dto::ProjectDto, Diagnostic> {
+struct OpenedProject {
+    id: String,
+    root: PathBuf,
+}
+
+fn open_project(ctx: &app::Ctx<'_>) -> Result<OpenedProject, Diagnostic> {
     let cwd = ctx.env.cwd();
     let not_repo = || {
         (
@@ -112,7 +117,16 @@ fn open_project(ctx: &app::Ctx<'_>) -> Result<oah_core::dto::ProjectDto, Diagnos
     if project.kind != ProjectKindDto::Git {
         return Err(not_repo());
     }
-    Ok(project)
+    let root = ctx
+        .session
+        .project()
+        .filter(|opened| opened.id == project.id)
+        .map(|opened| opened.project.root)
+        .ok_or_else(not_repo)?;
+    Ok(OpenedProject {
+        id: project.id,
+        root,
+    })
 }
 
 fn run_action(action: &str, json: bool) -> Result<(), Diagnostic> {
