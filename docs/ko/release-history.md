@@ -4,6 +4,11 @@
 
 [README 및 최신 버전 다운로드](../../README.ko.md) · [GitHub Releases에서 전체 버전 보기](https://github.com/KenSuh/open-agent-harness/releases)
 
+## v1.9.6 홈 디렉터리 저장소의 `oah impact` 쿼리 경로 수정
+
+- 홈 디렉터리(`$HOME`) 하위에 위치한 저장소에서 `oah impact <파일>` 또는 `oah impact --changed-since <ref>` 실행 시 `ProjectDto.root`의 UI 축약 경로(`~/...`)가 그대로 전달되어 `OAH_IMPACT_PATH` 또는 `OAH_IMPACT_GIT_FAILED` 오류가 발생하던 문제를 수정했습니다. `cmd/impact/native.rs`가 세션의 검증된 정규 `PathBuf` 프로젝트 루트를 반환하도록 변경해 상대/절대 파일 쿼리와 `--changed-since` 조회가 모든 플랫폼에서 정상 동작합니다.
+- `$HOME` 하위 저장소에서 `oah impact build`, 상대·절대 경로 쿼리, `--changed-since`를 검증하는 크로스플랫폼 회귀 테스트(`impact_home_path`)를 추가했습니다. [v1.9.6 전체 릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.6)
+
 ## v1.9.5 Impact Map 바이너리 자산 지원 및 `exclude_globs` 추가
 
 - `.mp4`·`.png`·`.webp`·`.otf`·`.ttf` 등 바이너리 미디어·폰트·아카이브 자산이 포함된 저장소에서 발생하던 `OAH_IMPACT_INPUT_LIMIT` 오류를 해소했습니다. 워크트리 캡처·`build_data`·리비전/기본 브랜치 스냅샷·라이브 쿼리 전반에서 바이너리 내용 읽기를 생략하고, 변경/미추적 바이너리는 64 KiB 스트리밍 SHA-256 해시(`Folder::sha256_working_file`)로 추적하며 `files` 인덱싱·하드링크/심볼릭링크 검증(`Folder::check_working_file`) 및 `.svg`/`.gltf`/사용자 지정 `db_globs` 텍스트 스캔을 그대로 유지합니다.

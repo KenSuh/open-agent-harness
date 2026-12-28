@@ -248,6 +248,7 @@ HISTORICAL_MERGE_COMMIT_IDENTITIES = frozenset({
     "62d24aee8d328b058328ac5b4e960907b9bbcc5b",
     "23a88868339e5c70c7cddacf8c679f68c3ad619d",
     "8c70e080edf9d3da4bfb61d6f31be8094dd2dd45",
+    "064d2a4494ae5fbf7cd2a767a8631bd3c51e2241",
 })
 
 
