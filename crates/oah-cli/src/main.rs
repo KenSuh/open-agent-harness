@@ -170,7 +170,12 @@ fn main() -> ExitCode {
         return cmd::models::run(action, placement, &args[2..]);
     }
     if args.get(1).is_some_and(|arg| arg == "release") {
-        return cmd::release::run(&args[2..]);
+        return cmd::release::run(&args[2..], false);
+    }
+    if args.get(1).is_some_and(|arg| arg == "--no-supervisor")
+        && args.get(2).is_some_and(|arg| arg == "release")
+    {
+        return cmd::release::run(&args[3..], true);
     }
     cmd::check::normalize_args(&mut args);
     cmd::log::normalize_args(&mut args);
@@ -218,9 +223,9 @@ fn main() -> ExitCode {
         Some(("mcp", sub)) => cmd::mcp_serve::run(sub, matches.get_flag("no_supervisor")),
         Some(("packet", matches)) => cmd::packet::run(matches),
         Some(("preflight", matches)) => cmd::preflight::run(matches),
-        Some(("renew", matches)) => cmd::renew::run(matches),
+        Some(("renew", sub)) => cmd::renew::run(sub, matches.get_flag("no_supervisor")),
         Some(("sections", matches)) => cmd::sections::run(matches),
-        Some(("gates", matches)) => cmd::gates::run(matches),
+        Some(("gates", matches)) => cmd::gates::run(matches, matches.get_flag("no_supervisor")),
         Some(("rules", matches)) => cmd::rules::run(matches),
         Some(("project-tools", matches)) => cmd::project_tools::run(matches),
         Some(("bridge", matches)) => cmd::bridge::run(matches),

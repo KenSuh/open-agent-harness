@@ -80,7 +80,7 @@ pub(super) fn ascii_decimal(ch: char) -> char {
 }
 
 pub fn normalize_args(args: &mut Vec<OsString>) {
-    normalize_value_args(args, "renew", &OPTIONS, &[]);
+    normalize_value_args(args, "renew", &OPTIONS, &["--no-supervisor"]);
 }
 
 pub(super) fn normalize_value_args(
@@ -129,7 +129,7 @@ fn dash_value(value: &str, options: &[&str], switches: &[&str]) -> bool {
             && (value.contains(' ') || NEGATIVE.is_match(value).unwrap_or(false)))
 }
 
-pub fn run(matches: &ArgMatches) -> ExitCode {
+pub fn run(matches: &ArgMatches, no_supervisor: bool) -> ExitCode {
     let env = match Env::from_process() {
         Ok(env) => env,
         Err(error) => {
@@ -137,6 +137,7 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
             return ExitCode::from(super::ENVIRONMENT);
         }
     };
+    let no_sup = no_supervisor || matches.get_flag("no_supervisor");
     let value = |key| {
         matches
             .get_one::<String>(key)
@@ -161,6 +162,19 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
     };
     match renew_lease(&env, request) {
         Ok(lease) => {
+            if !no_sup {
+                let opts = oah_core::supervisor::ClientOptions {
+                    project_root: Some(lease.root.clone()),
+                    no_supervisor: false,
+                    ..Default::default()
+                };
+                let _ = oah_core::supervisor::checkin::sync_lease_session(
+                    &env,
+                    &lease.root,
+                    task,
+                    &opts,
+                );
+            }
             let scope = lease.scope.join(",");
             print!(
                 "OAH_LEASE_RENEWED task={task} agent={agent} scope={scope} expires={}{EOL}",

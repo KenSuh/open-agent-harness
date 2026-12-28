@@ -350,6 +350,9 @@ pub fn run(matches: &ArgMatches, no_supervisor: bool) -> ExitCode {
             };
             let opt_out = cfg.opt_out_reason(&env, StartReason::AutoCli);
             let project_id = resolve_project_id(&env, options.project_root.as_deref());
+            if let Some(ref root) = cfg.project_root {
+                let _ = supervisor::checkin::reconcile_project_leases(&env, root, &options);
+            }
             match supervisor::status_if_running(&env, project_id, Some(0), &options) {
                 Ok(Some(snapshot)) => {
                     if json_output {
@@ -707,5 +710,5 @@ pub fn run(matches: &ArgMatches, no_supervisor: bool) -> ExitCode {
 fn resolve_project_id(env: &Env, explicit_root: Option<&std::path::Path>) -> Option<String> {
     let target = explicit_root.unwrap_or_else(|| env.cwd());
     let project = paths::locate_project(env, target).ok()?;
-    Some(paths::folder_id(&project.root))
+    supervisor::checkin::resolve_project_id(env, &project.root)
 }

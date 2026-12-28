@@ -92,6 +92,7 @@ function originDisplay(worker: WorkerSummary): string {
   if (mux === "tmux") return "tmux";
   if (mux === "vscode") return "VS Code";
   if (mux === "cursor") return "Cursor";
+  if (mux === "terminal") return "Terminal";
   return worker.multiplexer || "external";
 }
 
@@ -118,10 +119,12 @@ function SupervisorActivitySummary({
   activityReader,
   refreshTick,
   onOpen,
+  onActiveLeasesChange,
 }: {
   readonly activityReader: ActivityReader;
   readonly refreshTick: number;
   readonly onOpen?: (target: SupervisorTarget) => void;
+  readonly onActiveLeasesChange?: () => void;
 }) {
   const t = useT();
   const at = useActivityText();
@@ -137,6 +140,14 @@ function SupervisorActivitySummary({
   const snapshot = activity.phase === "ready" && activity.value.state === "ready" ? activity.value : null;
   const active = snapshot?.sessions.filter((session) => session.state === "active").length ?? 0;
   const expired = snapshot?.sessions.filter((session) => session.state === "expired").length ?? 0;
+  const prevActiveRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!snapshot) return;
+    if (prevActiveRef.current !== null && prevActiveRef.current !== active) {
+      onActiveLeasesChange?.();
+    }
+    prevActiveRef.current = active;
+  }, [snapshot, active, onActiveLeasesChange]);
   const counts = snapshot ? summary(snapshot.gates) : null;
   const attention = counts ? attentionOf(counts) : 0;
 
@@ -240,7 +251,11 @@ export function SupervisorView({ transport, projectId = null, activityReader, on
     }
   }, [transport, projectId]);
 
+  const effectiveProjectIdRef = useRef<string | null>(projectId);
+
   useEffect(() => {
+    effectiveProjectIdRef.current = projectId;
+    setStatus(null);
     setAlerts([]);
     setInspectedId(null);
     setDetail(null);
@@ -248,7 +263,11 @@ export function SupervisorView({ transport, projectId = null, activityReader, on
     setKillTarget(null);
     setLoading(true);
     void loadStatus();
-  }, [loadStatus]);
+  }, [loadStatus, projectId]);
+
+  useEffect(() => {
+    effectiveProjectIdRef.current = status?.project_id ?? projectId;
+  }, [status?.project_id, projectId]);
 
   useEffect(() => {
     let active = true;
@@ -271,7 +290,8 @@ export function SupervisorView({ transport, projectId = null, activityReader, on
         if (!active) return;
         const isDaemonLifecycle =
           event.kind === "daemon_started" || event.kind === "daemon_draining";
-        const matchesProject = !projectId || event.project_id === projectId;
+        const targetProjectId = effectiveProjectIdRef.current;
+        const matchesProject = !targetProjectId || event.project_id === targetProjectId;
         if (!matchesProject && !isDaemonLifecycle) {
           return;
         }
@@ -407,7 +427,7 @@ export function SupervisorView({ transport, projectId = null, activityReader, on
         worker_id: killTarget.worker_id,
         force: true,
         reason: "Stopped from OAH Desktop Supervisor UI",
-        project_id: killTarget.project_id ?? projectId,
+        project_id: killTarget.project_id ?? status?.project_id ?? projectId,
       });
       if (!mountedRef.current) return;
       const killedId = killTarget.worker_id;
@@ -720,7 +740,7 @@ export function SupervisorView({ transport, projectId = null, activityReader, on
                 <dt>{t("Origin")}</dt>
                 <dd translate="no">{originDisplay(detail.summary)}</dd>
                 <dt>{t("PID")}</dt>
-                <dd translate="no">{detail.summary.pid ?? "—"}</dd>
+                <dd translate="no">{detail.summary.pid && detail.summary.pid > 0 ? detail.summary.pid : "—"}</dd>
                 <dt>{t("Working folder")}</dt>
                 <dd>
                   <code translate="no">{detail.cwd}</code>
@@ -770,7 +790,12 @@ export function SupervisorView({ transport, projectId = null, activityReader, on
       ) : null}
 
       {projectId && activityReader ? (
-        <SupervisorActivitySummary activityReader={activityReader} refreshTick={refreshTick} onOpen={onOpen} />
+        <SupervisorActivitySummary
+          activityReader={activityReader}
+          refreshTick={refreshTick}
+          onOpen={onOpen}
+          onActiveLeasesChange={() => void loadStatus()}
+        />
       ) : null}
 
       <section className="sup-section" aria-labelledby="sup-alerts-title">

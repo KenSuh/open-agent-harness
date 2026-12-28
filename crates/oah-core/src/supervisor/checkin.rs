@@ -3,12 +3,16 @@
 //! External multiplexer/IDE worker check-in, heartbeat, and governed managed-worker spawn helper (§6.2, §7).
 
 use super::adapters::{EngineAdvisory, EngineId, EngineRegistry, SpawnRequest};
-use super::config::EffectiveSupervisorConfig;
+use super::config::{EffectiveSupervisorConfig, OptOutSource};
+use super::daemon::request_once;
 use super::inject::{
     ActiveLeaseRecord, InjectionBundle, InjectionPlanner, InjectionRequest, load_active_leases,
 };
-use super::ipc;
-use super::protocol::{CheckinParams, HeartbeatParams, SpawnParams, WorkerSummary};
+use super::ipc::{self, IO_TIMEOUT};
+use super::protocol::{
+    CheckinParams, CompleteWorkerParams, HeartbeatParams, RequestOp, ResponsePayload, SpawnParams,
+    StatusParams, WorkerOrigin, WorkerState, WorkerSummary,
+};
 use super::{ClientOptions, StartReason, SupervisorError};
 use crate::error::codes;
 use crate::paths::{self, Env};
@@ -508,9 +512,335 @@ fn check_active_scope_conflict(
     Ok(())
 }
 
-pub(crate) fn resolve_project_id(env: &Env, project_root: &Path) -> Option<String> {
+pub fn resolve_project_id(env: &Env, project_root: &Path) -> Option<String> {
     if let Ok(project) = paths::locate_project(env, project_root) {
-        return Some(paths::folder_id(&project.root));
+        let canonical_root = canonical_repo_root(&project);
+        return Some(paths::folder_id(&canonical_root));
     }
     Some(paths::folder_id(project_root))
+}
+
+fn canonical_repo_root(project: &paths::Project) -> PathBuf {
+    match &project.kind {
+        paths::ProjectKind::Git { common_dir } => {
+            if common_dir.file_name().is_some_and(|name| name == ".git")
+                && let Some(parent) = common_dir.parent()
+                && let Ok(canon) = paths::canonical_folder(parent)
+            {
+                return canon;
+            }
+            paths::canonical_folder(common_dir).unwrap_or_else(|_| common_dir.clone())
+        }
+        paths::ProjectKind::Folder { .. } => {
+            paths::canonical_folder(&project.root).unwrap_or_else(|_| project.root.clone())
+        }
+    }
+}
+
+/// Infers the surrounding multiplexer for a lease session. Falls back to inspecting the
+/// lease's worktree path (for example Orca workspace paths) when called from a GUI process
+/// that does not inherit terminal multiplexer environment variables.
+pub fn infer_multiplexer_for_lease(env: &Env, worktree: &str) -> String {
+    let detected = detect_multiplexer(env);
+    if detected != "terminal" {
+        return detected;
+    }
+    let components: Vec<String> = Path::new(worktree)
+        .components()
+        .filter_map(|c| c.as_os_str().to_str().map(|s| s.to_ascii_lowercase()))
+        .collect();
+    if components
+        .windows(2)
+        .any(|w| w[0] == "orca" && w[1] == "workspaces")
+    {
+        return String::from("orca");
+    }
+    detected
+}
+
+fn is_lease_synced_summary(worker: &WorkerSummary) -> bool {
+    worker.origin == WorkerOrigin::External
+        && worker.pid.is_none()
+        && worker
+            .external_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("lease:"))
+}
+
+fn build_lease_checkin_params(
+    env: &Env,
+    project_root: &Path,
+    project_id: Option<String>,
+    lease: &ActiveLeaseRecord,
+) -> CheckinParams {
+    let worktree = if lease.worktree.trim().is_empty() {
+        project_root.display().to_string()
+    } else {
+        lease.worktree.clone()
+    };
+    let engine = EngineId::parse(&lease.agent)
+        .map(|id| id.as_str())
+        .unwrap_or_else(|_| lease.agent.trim().to_ascii_lowercase());
+    let multiplexer = infer_multiplexer_for_lease(env, &worktree);
+    let external_id = Some(format!("lease:{}", lease.lease_id));
+    CheckinParams {
+        project_id,
+        task: lease.task.clone(),
+        engine,
+        role: String::from("implementation"),
+        multiplexer,
+        external_id,
+        pid: 0,
+        pid_started_at: None,
+        cwd: worktree.clone(),
+        worktree: Some(worktree),
+        lease_id: Some(lease.lease_id.clone()),
+        lease_expires_at: (!lease.expires_at.is_empty()).then(|| lease.expires_at.clone()),
+        scope: lease.scope.clone(),
+        bundle_digest: None,
+        effort: None,
+        // Lease-backed sessions do not emit periodic `oah checkin heartbeat` pings;
+        // disable heartbeat-silence stall timers while preserving lease expiry alerts.
+        stall_warn_secs: Some(0),
+        stall_timeout_secs: Some(0),
+    }
+}
+
+/// Best-effort syncs a started or renewed lease session (`oah start` / `oah renew`) into the
+/// Supervisor daemon so active CLI/worktree sessions appear live in Supervisor views.
+pub fn sync_lease_session(
+    env: &Env,
+    project_root: &Path,
+    task: &str,
+    options: &ClientOptions,
+) -> Result<Option<WorkerSummary>, SupervisorError> {
+    let mut opts = options.clone();
+    if opts.project_root.is_none() {
+        opts.project_root = Some(project_root.to_path_buf());
+    }
+    let cfg = EffectiveSupervisorConfig::resolve(
+        env,
+        opts.project_root.as_deref(),
+        opts.no_supervisor,
+        opts.isolated,
+    )?;
+    if cfg.opt_out_reason(env, StartReason::AutoCli).is_some() {
+        return Ok(None);
+    }
+    super::ensure_started_with(env, StartReason::AutoCli, &opts)?;
+
+    let leases = load_active_leases(env, project_root)?;
+    let Some(lease) = leases.into_iter().find(|l| l.task == task && !l.stale) else {
+        return Ok(None);
+    };
+    let project_id = resolve_project_id(env, project_root);
+
+    if let Ok(Some(snapshot)) = super::status_if_running(env, project_id.clone(), Some(0), &opts)
+        && let Some(existing) = snapshot
+            .workers
+            .iter()
+            .find(|w| w.state.is_active() && w.task == lease.task)
+    {
+        let _ = super::heartbeat_worker(
+            env,
+            HeartbeatParams {
+                worker_id: existing.worker_id.clone(),
+                note: Some(String::from("Lease active.")),
+                lease_expires_at: (!lease.expires_at.is_empty()).then(|| lease.expires_at.clone()),
+            },
+            &opts,
+        );
+        return Ok(Some(existing.clone()));
+    }
+
+    let params = build_lease_checkin_params(env, project_root, project_id, &lease);
+    let worker = super::checkin_worker(env, params, &opts)?;
+    Ok(Some(worker))
+}
+
+/// Best-effort reconciles active on-disk leases for `project_root` into an already-running
+/// Supervisor daemon (never auto-starts a stopped daemon).
+/// - Active non-stale leases without an active worker (and not explicitly revoked via Kill)
+///   are registered as lease-backed external workers.
+/// - Lease-backed external workers whose lease is no longer present on disk are completed cleanly
+///   (expired `stale` leases still present on disk remain visible in their alert state).
+pub fn reconcile_project_leases(
+    env: &Env,
+    project_root: &Path,
+    options: &ClientOptions,
+) -> Result<(), SupervisorError> {
+    super::build_runtime()?.block_on(reconcile_project_leases_async(env, project_root, options))
+}
+
+fn is_hard_opt_out(cfg: &EffectiveSupervisorConfig, env: &Env) -> bool {
+    cfg.cli_no_supervisor
+        || !cfg.project.enabled
+        || matches!(
+            cfg.opt_out_reason(env, StartReason::AutoCli),
+            Some(OptOutSource::CliFlag | OptOutSource::EnvVar | OptOutSource::ProjectConfig)
+        )
+}
+
+/// Async variant of [`reconcile_project_leases`] for callers already inside a Tokio runtime
+/// (such as the Pure Rust MCP server).
+pub async fn reconcile_project_leases_async(
+    env: &Env,
+    project_root: &Path,
+    options: &ClientOptions,
+) -> Result<(), SupervisorError> {
+    let mut opts = options.clone();
+    if opts.project_root.is_none() {
+        opts.project_root = Some(project_root.to_path_buf());
+    }
+    let cfg = EffectiveSupervisorConfig::resolve(
+        env,
+        opts.project_root.as_deref(),
+        opts.no_supervisor,
+        opts.isolated,
+    )?;
+    if is_hard_opt_out(&cfg, env) {
+        return Ok(());
+    }
+    let project_id = resolve_project_id(env, project_root);
+
+    let snapshot = match request_once(
+        &cfg.instance_key,
+        env,
+        RequestOp::Status(StatusParams {
+            project_id: project_id.clone(),
+            include_tail_lines: Some(0),
+        }),
+        IO_TIMEOUT,
+    )
+    .await
+    {
+        Ok(ResponsePayload::Status(snapshot)) => snapshot,
+        // Daemon not running or unreachable: never auto-start on a status read.
+        Ok(_) | Err(_) => return Ok(()),
+    };
+
+    // Never treat a transient lease-file read error as "all leases disappeared".
+    let Ok(leases) = load_active_leases(env, project_root) else {
+        return Ok(());
+    };
+    let active_leases: Vec<&ActiveLeaseRecord> = leases.iter().filter(|l| !l.stale).collect();
+
+    // 1. First retire any lease-backed external workers whose `(task, lease_id)` is completely
+    //    absent from disk (finished, released, or replaced by a newer lease).
+    //    Note: expired (`stale == true`) leases that are STILL present on disk are NOT
+    //    auto-completed as `Succeeded` so their `LeaseExpired` / `Alert` state stays visible.
+    let mut retired_worker_ids = std::collections::BTreeSet::new();
+    for worker in &snapshot.workers {
+        if !worker.state.is_active() || !is_lease_synced_summary(worker) {
+            continue;
+        }
+        let still_present = leases.iter().any(|l| {
+            l.task == worker.task
+                && worker
+                    .lease_id
+                    .as_deref()
+                    .is_none_or(|id| l.lease_id.is_empty() || l.lease_id == id)
+        });
+        if !still_present {
+            let _ = request_once(
+                &cfg.instance_key,
+                env,
+                RequestOp::CompleteWorker(CompleteWorkerParams {
+                    worker_id: Some(worker.worker_id.clone()),
+                    task: Some(worker.task.clone()),
+                    project_id: project_id.clone(),
+                    summary: Some(format!(
+                        "Lease '{}' is no longer present; worker completed.",
+                        worker.task
+                    )),
+                }),
+                IO_TIMEOUT,
+            )
+            .await;
+            retired_worker_ids.insert(worker.worker_id.clone());
+        }
+    }
+
+    // 2. Then register missing active non-stale leases (skipping any lease_id explicitly revoked
+    //    via Kill, and ignoring workers retired in Step 1 so `L1 -> L2` replacement completes in 1 pass).
+    for lease in &active_leases {
+        if let Some(existing) = snapshot.workers.iter().find(|w| {
+            w.state.is_active()
+                && !retired_worker_ids.contains(&w.worker_id)
+                && w.task == lease.task
+        }) {
+            if is_lease_synced_summary(existing)
+                && !lease.expires_at.is_empty()
+                && existing.lease_expires_at.as_deref() != Some(lease.expires_at.as_str())
+            {
+                let _ = request_once(
+                    &cfg.instance_key,
+                    env,
+                    RequestOp::Heartbeat(HeartbeatParams {
+                        worker_id: existing.worker_id.clone(),
+                        note: Some(String::from("Lease expiration updated.")),
+                        lease_expires_at: Some(lease.expires_at.clone()),
+                    }),
+                    IO_TIMEOUT,
+                )
+                .await;
+            }
+            continue;
+        }
+        let explicitly_killed = !lease.lease_id.is_empty()
+            && snapshot.workers.iter().any(|w| {
+                w.state == WorkerState::Killed
+                    && w.lease_id.as_deref() == Some(lease.lease_id.as_str())
+            });
+        if explicitly_killed {
+            continue;
+        }
+        let params = build_lease_checkin_params(env, project_root, project_id.clone(), lease);
+        let _ = request_once(
+            &cfg.instance_key,
+            env,
+            RequestOp::Checkin(params),
+            IO_TIMEOUT,
+        )
+        .await;
+    }
+
+    Ok(())
+}
+
+/// Best-effort completes any active external worker bound to `task` when a lease is released.
+pub fn release_lease_session(
+    env: &Env,
+    project_root: &Path,
+    task: &str,
+    agent: &str,
+    reason: &str,
+    options: &ClientOptions,
+) {
+    let mut opts = options.clone();
+    if opts.project_root.is_none() {
+        opts.project_root = Some(project_root.to_path_buf());
+    }
+    let Ok(cfg) = EffectiveSupervisorConfig::resolve(
+        env,
+        opts.project_root.as_deref(),
+        opts.no_supervisor,
+        opts.isolated,
+    ) else {
+        return;
+    };
+    if is_hard_opt_out(&cfg, env) {
+        return;
+    }
+    let project_id = resolve_project_id(env, project_root);
+    let _ = super::complete_worker_if_running(
+        env,
+        CompleteWorkerParams {
+            worker_id: None,
+            task: Some(task.to_string()),
+            project_id,
+            summary: Some(format!("Lease '{task}' released by '{agent}' ({reason}).")),
+        },
+        &opts,
+    );
 }

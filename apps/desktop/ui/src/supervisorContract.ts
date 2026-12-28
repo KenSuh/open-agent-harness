@@ -122,6 +122,7 @@ export interface SupervisorStatusDto {
   readonly disabled_reason: string | null;
   readonly auto_start: boolean;
   readonly idle_shutdown_secs: number;
+  readonly project_id?: string | null;
   readonly daemon: DaemonInfo | null;
   readonly workers: readonly WorkerSummary[];
   readonly recent_alerts: readonly SupervisorEvent[];

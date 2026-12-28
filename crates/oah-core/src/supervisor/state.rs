@@ -392,14 +392,25 @@ impl StateStore {
         let mut workers = BTreeMap::new();
         let now = now_rfc3339();
         for mut record in persisted.workers {
-            // Any managed worker left in Starting/Running from a previous crashed daemon is no longer
-            // owned by this daemon; mark it Failed cleanly on recovery.
-            if record.origin == WorkerOrigin::Managed && record.state.is_active() {
-                record.state = WorkerState::Failed;
-                record.health = WorkerHealth::Finished;
-                record.finished_at = Some(now.clone());
-                record.last_note =
-                    Some(String::from("Marked failed after daemon restart recovery."));
+            // Any worker left in Starting/Running from a previous crashed daemon is no longer
+            // backed by a live watchdog task in this daemon; transition it cleanly on recovery.
+            if record.state.is_active() {
+                match record.origin {
+                    WorkerOrigin::Managed => {
+                        record.state = WorkerState::Failed;
+                        record.health = WorkerHealth::Finished;
+                        record.finished_at = Some(now.clone());
+                        record.last_note =
+                            Some(String::from("Marked failed after daemon restart recovery."));
+                    }
+                    WorkerOrigin::External => {
+                        record.state = WorkerState::DetachedOnShutdown;
+                        record.health = WorkerHealth::Finished;
+                        record.finished_at = Some(now.clone());
+                        record.last_note =
+                            Some(String::from("Detached after daemon restart recovery."));
+                    }
+                }
             }
             workers.insert(record.worker_id.clone(), record);
         }
@@ -538,6 +549,41 @@ impl StateStore {
     pub fn insert_worker(&mut self, record: WorkerRecord) {
         self.workers.insert(record.worker_id.clone(), record);
         self.prune_finished_workers();
+    }
+
+    pub fn remove_worker(&mut self, worker_id: &str) -> Option<WorkerRecord> {
+        self.workers.remove(worker_id)
+    }
+
+    pub fn find_active_for_task(
+        &self,
+        project_id: Option<&str>,
+        task: &str,
+    ) -> Option<&WorkerRecord> {
+        self.workers.values().find(|w| {
+            w.state.is_active() && w.project_id.as_deref() == project_id && w.task == task
+        })
+    }
+
+    pub fn active_lease_placeholder_ids(
+        &self,
+        project_id: Option<&str>,
+        task: &str,
+    ) -> Vec<String> {
+        self.workers
+            .values()
+            .filter(|w| {
+                w.state.is_active()
+                    && w.origin == WorkerOrigin::External
+                    && w.pid.is_none()
+                    && w.project_id.as_deref() == project_id
+                    && w.task == task
+                    && w.external_id
+                        .as_deref()
+                        .is_some_and(|id| id.starts_with("lease:"))
+            })
+            .map(|w| w.worker_id.clone())
+            .collect()
     }
 
     pub fn worker(&self, worker_id: &str) -> Option<&WorkerRecord> {

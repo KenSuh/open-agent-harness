@@ -129,13 +129,47 @@ pub async fn ensure_started_async(
         if daemon_matches(&info, expected_sha()) {
             return Ok(info);
         }
-        if info.active_managed_workers == 0 && info.active_checked_in_workers == 0 {
+        let can_auto_upgrade =
+            if info.active_managed_workers == 0 && info.active_checked_in_workers == 0 {
+                true
+            } else if info.active_managed_workers == 0 {
+                // Only auto-upgrade over external workers when every active external worker is a
+                // lease-synced placeholder (never detach explicit `oah checkin` workers whose
+                // worker_id/heartbeat streams are bound to a live agent).
+                match request_once(
+                    &cfg.instance_key,
+                    env,
+                    RequestOp::Status(StatusParams {
+                        project_id: None,
+                        include_tail_lines: Some(0),
+                    }),
+                    FAST_PING_TIMEOUT,
+                )
+                .await
+                {
+                    Ok(ResponsePayload::Status(snapshot)) => snapshot
+                        .workers
+                        .iter()
+                        .filter(|w| w.state.is_active())
+                        .all(|w| {
+                            w.origin == WorkerOrigin::External
+                                && w.pid.is_none()
+                                && w.external_id
+                                    .as_deref()
+                                    .is_some_and(|id| id.starts_with("lease:"))
+                        }),
+                    _ => false,
+                }
+            } else {
+                false
+            };
+        if can_auto_upgrade {
             let _ = request_once(
                 &cfg.instance_key,
                 env,
                 RequestOp::Stop(StopParams {
                     force: false,
-                    if_idle: true,
+                    if_idle: info.active_checked_in_workers == 0,
                     reason: Some(String::from("upgrade")),
                 }),
                 IO_TIMEOUT,
@@ -1484,6 +1518,41 @@ fn handle_status(
     )
 }
 
+fn is_lease_synced_checkin(params: &CheckinParams) -> bool {
+    params.pid == 0
+        && params
+            .external_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("lease:"))
+}
+
+fn retire_lease_placeholders(runtime: &Arc<DaemonRuntime>, project_id: Option<&str>, task: &str) {
+    let placeholder_ids = {
+        let mut guard = runtime.state.lock().expect("state lock");
+        let ids = guard.active_lease_placeholder_ids(project_id, task);
+        for id in &ids {
+            guard.remove_worker(id);
+        }
+        if !ids.is_empty() {
+            let _ = guard.flush();
+        }
+        ids
+    };
+    if placeholder_ids.is_empty() {
+        return;
+    }
+    let removed_senders: Vec<_> = {
+        let mut workers = runtime.workers.lock().expect("workers map lock");
+        placeholder_ids
+            .iter()
+            .filter_map(|id| workers.remove(id))
+            .collect()
+    };
+    for tx in removed_senders {
+        let _ = tx.try_send(WatchdogCommand::DetachOnShutdown);
+    }
+}
+
 fn handle_spawn(request_id: u64, params: SpawnParams, runtime: &Arc<DaemonRuntime>) -> IpcResponse {
     // Enforce concurrency limit (§10.2).
     let max_workers = runtime
@@ -1536,6 +1605,11 @@ fn handle_spawn(request_id: u64, params: SpawnParams, runtime: &Arc<DaemonRuntim
 
     let pid = process.pid();
     let pid_started_at = ipc::process_identity(pid).map(|id| id.started_at);
+
+    // Only supersede an active lease placeholder AFTER `ManagedProcess::spawn` succeeds
+    // so a failed spawn (e.g. `OAH_SUP_LIMIT_REACHED` or missing binary) never drops tracking.
+    retire_lease_placeholders(runtime, params.project_id.as_deref(), &params.task);
+
     let worker_id = runtime.next_worker_id();
     let now = now_rfc3339();
 
@@ -1662,56 +1736,86 @@ fn handle_checkin(
     params: CheckinParams,
     runtime: &Arc<DaemonRuntime>,
 ) -> IpcResponse {
+    let lease_synced = is_lease_synced_checkin(&params);
+    if !lease_synced {
+        // Explicit `oah checkin` upgrades and replaces any auto-attached lease placeholder
+        // for the same `(project_id, task)` so there is never a duplicate row.
+        retire_lease_placeholders(runtime, params.project_id.as_deref(), &params.task);
+    }
+
     let requested_effort = params.effort.as_deref().unwrap_or(AUTO_EFFORT_CAP);
     let project_cap = effective_auto_cap(Some(&runtime.cfg.project.effort_cap));
     let capped = clamp_effort(requested_effort, project_cap);
     let clamped_from = (capped != requested_effort).then(|| requested_effort.to_string());
 
-    let pid_started_at = params
-        .pid_started_at
-        .or_else(|| ipc::process_identity(params.pid).map(|id| id.started_at))
-        .unwrap_or(0);
-
-    let worker_id = runtime.next_worker_id();
-    let now = now_rfc3339();
-    let record = WorkerRecord {
-        worker_id: worker_id.clone(),
-        origin: WorkerOrigin::External,
-        multiplexer: params.multiplexer.clone(),
-        external_id: params.external_id.clone(),
-        project_id: params.project_id.clone(),
-        task: params.task.clone(),
-        engine: params.engine.clone(),
-        role: params.role.clone(),
-        state: WorkerState::Running,
-        health: WorkerHealth::Healthy,
-        pid: Some(params.pid),
-        pid_started_at: Some(pid_started_at),
-        cwd: params.cwd.clone(),
-        worktree: params.worktree.clone(),
-        scope: params.scope.clone(),
-        lease_id: params.lease_id.clone(),
-        lease_expires_at: params.lease_expires_at.clone(),
-        bundle_digest: params.bundle_digest.clone(),
-        effort: capped.clone(),
-        effort_clamped_from: clamped_from.clone(),
-        started_at: now.clone(),
-        last_activity_at: now,
-        finished_at: None,
-        exit_code: None,
-        last_note: None,
-        alerts_count: 0,
-        tail: Default::default(),
+    let pid_started_at = if params.pid > 0 {
+        params
+            .pid_started_at
+            .or_else(|| ipc::process_identity(params.pid).map(|id| id.started_at))
+            .unwrap_or(0)
+    } else {
+        0
     };
-    let summary = record.summary(0);
 
-    {
+    // Hold `runtime.state` lock across dedup-check and insert when `lease_synced` is true
+    // to eliminate TOCTOU duplicate rows on multi-threaded runtimes.
+    let (worker_id, summary) = {
         let mut guard = runtime.state.lock().expect("state lock");
+        if lease_synced
+            && let Some(existing) =
+                guard.find_active_for_task(params.project_id.as_deref(), &params.task)
+        {
+            return IpcResponse::ok(request_id, ResponsePayload::CheckedIn(existing.summary(0)));
+        }
+        let worker_id = runtime.next_worker_id();
+        let now = now_rfc3339();
+        let record = WorkerRecord {
+            worker_id: worker_id.clone(),
+            origin: WorkerOrigin::External,
+            multiplexer: params.multiplexer.clone(),
+            external_id: params.external_id.clone(),
+            project_id: params.project_id.clone(),
+            task: params.task.clone(),
+            engine: params.engine.clone(),
+            role: params.role.clone(),
+            state: WorkerState::Running,
+            health: WorkerHealth::Healthy,
+            pid: (params.pid > 0).then_some(params.pid),
+            pid_started_at: (params.pid > 0).then_some(pid_started_at),
+            cwd: params.cwd.clone(),
+            worktree: params.worktree.clone(),
+            scope: params.scope.clone(),
+            lease_id: params.lease_id.clone(),
+            lease_expires_at: params.lease_expires_at.clone(),
+            bundle_digest: params.bundle_digest.clone(),
+            effort: capped.clone(),
+            effort_clamped_from: clamped_from.clone(),
+            started_at: now.clone(),
+            last_activity_at: now,
+            finished_at: None,
+            exit_code: None,
+            last_note: None,
+            alerts_count: 0,
+            tail: Default::default(),
+        };
+        let summary = record.summary(0);
         guard.insert_worker(record);
         let _ = guard.flush();
-    }
+        (worker_id, summary)
+    };
 
     let ctx = runtime.watchdog_ctx();
+    let checkin_summary = if params.pid > 0 {
+        format!(
+            "External worker {worker_id} ({}, multiplexer {}, pid {}) checked in.",
+            params.engine, params.multiplexer, params.pid
+        )
+    } else {
+        format!(
+            "External worker {worker_id} ({}, multiplexer {}, lease-tracked) checked in.",
+            params.engine, params.multiplexer
+        )
+    };
     ctx.emit(
         params.project_id.clone(),
         Some(worker_id.clone()),
@@ -1719,13 +1823,10 @@ fn handle_checkin(
         EventSeverity::Info,
         EventKind::WorkerCheckedIn,
         None,
-        format!(
-            "External worker {worker_id} ({}, multiplexer {}, pid {}) checked in.",
-            params.engine, params.multiplexer, params.pid
-        ),
+        checkin_summary,
         None,
         json!({
-            "pid": params.pid,
+            "pid": (params.pid > 0).then_some(params.pid),
             "multiplexer": params.multiplexer,
             "origin": "external",
         }),
@@ -2248,7 +2349,8 @@ async fn handle_complete_worker(
     params: CompleteWorkerParams,
     runtime: &Arc<DaemonRuntime>,
 ) -> IpcResponse {
-    let target_id = if let Some(wid) = params.worker_id {
+    let is_task_based = params.worker_id.is_none();
+    let target_ids: Vec<String> = if let Some(wid) = params.worker_id {
         // Enforce project isolation boundary (§10.3 #5), matching `handle_kill`.
         let guard = runtime.state.lock().expect("state lock");
         let Some(worker) = guard.worker(&wid) else {
@@ -2271,77 +2373,103 @@ async fn handle_complete_worker(
                 crate::error::hint_for(codes::SUP_SCOPE_VIOLATION).map(ToOwned::to_owned),
             );
         }
-        Some(wid)
+        vec![wid]
     } else if let Some(ref task) = params.task {
-        // Task-based `CompleteWorker` (invoked by `oah finish`) only targets external
-        // checked-in workers; managed workers finish naturally when their OS process
+        // Task-based `CompleteWorker` (invoked by `oah finish` / `oah release`) only targets
+        // external checked-in workers; managed workers finish naturally when their OS process
         // exits so `oah finish` inside a managed worker never triggers premature Drop kill.
         let guard = runtime.state.lock().expect("state lock");
         guard
             .list_summaries(params.project_id.as_deref(), 0)
             .into_iter()
-            .find(|w| w.origin == WorkerOrigin::External && w.state.is_active() && w.task == *task)
+            .filter(|w| {
+                w.origin == WorkerOrigin::External && w.state.is_active() && w.task == *task
+            })
             .map(|w| w.worker_id)
+            .collect()
     } else {
-        None
+        Vec::new()
     };
 
-    let Some(worker_id) = target_id else {
+    if target_ids.is_empty() {
         return IpcResponse::err(
             request_id,
             codes::SUP_WORKER_NOT_FOUND,
             "no matching active worker found to complete",
             crate::error::hint_for(codes::SUP_WORKER_NOT_FOUND).map(ToOwned::to_owned),
         );
-    };
-
-    let tx = {
-        runtime
-            .workers
-            .lock()
-            .expect("workers map lock")
-            .get(&worker_id)
-            .cloned()
-    };
-    let Some(tx) = tx else {
-        return IpcResponse::err(
-            request_id,
-            codes::SUP_WORKER_NOT_FOUND,
-            format!("no active worker with id {worker_id}"),
-            crate::error::hint_for(codes::SUP_WORKER_NOT_FOUND).map(ToOwned::to_owned),
-        );
-    };
-
-    let (reply_tx, reply_rx) = oneshot::channel();
-    if tx
-        .send(WatchdogCommand::Complete {
-            summary: params.summary,
-            reply: reply_tx,
-        })
-        .await
-        .is_err()
-    {
-        return IpcResponse::err(
-            request_id,
-            codes::SUP_WORKER_NOT_FOUND,
-            format!("worker {worker_id} channel closed"),
-            crate::error::hint_for(codes::SUP_WORKER_NOT_FOUND).map(ToOwned::to_owned),
-        );
     }
 
-    match time::timeout(runtime.kill_timeout, reply_rx).await {
-        Ok(Ok(Ok(summary))) => IpcResponse::ok(request_id, ResponsePayload::Completed(summary)),
-        Ok(Ok(Err(err))) => IpcResponse::err(
+    let mut last_summary = None;
+    for worker_id in target_ids {
+        let tx = {
+            runtime
+                .workers
+                .lock()
+                .expect("workers map lock")
+                .get(&worker_id)
+                .cloned()
+        };
+        let Some(tx) = tx else {
+            if is_task_based {
+                continue;
+            }
+            return IpcResponse::err(
+                request_id,
+                codes::SUP_WORKER_NOT_FOUND,
+                format!("no active worker with id {worker_id}"),
+                crate::error::hint_for(codes::SUP_WORKER_NOT_FOUND).map(ToOwned::to_owned),
+            );
+        };
+
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if tx
+            .send(WatchdogCommand::Complete {
+                summary: params.summary.clone(),
+                reply: reply_tx,
+            })
+            .await
+            .is_err()
+        {
+            if is_task_based {
+                continue;
+            }
+            return IpcResponse::err(
+                request_id,
+                codes::SUP_WORKER_NOT_FOUND,
+                format!("worker {worker_id} channel closed"),
+                crate::error::hint_for(codes::SUP_WORKER_NOT_FOUND).map(ToOwned::to_owned),
+            );
+        }
+
+        match time::timeout(runtime.kill_timeout, reply_rx).await {
+            Ok(Ok(Ok(summary))) => last_summary = Some(summary),
+            Ok(Ok(Err(err))) => {
+                return IpcResponse::err(
+                    request_id,
+                    err.code(),
+                    err.message(),
+                    crate::error::hint_for(err.code()).map(ToOwned::to_owned),
+                );
+            }
+            _ => {
+                return IpcResponse::err(
+                    request_id,
+                    codes::SUP_IO,
+                    format!("timed out completing worker {worker_id}"),
+                    crate::error::hint_for(codes::SUP_IO).map(ToOwned::to_owned),
+                );
+            }
+        }
+    }
+
+    match last_summary {
+        Some(summary) => IpcResponse::ok(request_id, ResponsePayload::Completed(summary)),
+        None => IpcResponse::err(
             request_id,
-            err.code(),
-            err.message(),
-            crate::error::hint_for(err.code()).map(ToOwned::to_owned),
-        ),
-        _ => IpcResponse::err(
-            request_id,
-            codes::SUP_IO,
-            format!("timed out completing worker {worker_id}"),
-            crate::error::hint_for(codes::SUP_IO).map(ToOwned::to_owned),
+            codes::SUP_WORKER_NOT_FOUND,
+            "no matching active worker found to complete",
+            crate::error::hint_for(codes::SUP_WORKER_NOT_FOUND).map(ToOwned::to_owned),
         ),
     }
 }

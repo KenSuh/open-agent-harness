@@ -84,6 +84,8 @@ pub struct SupervisorStatusDto {
     pub disabled_reason: Option<String>,
     pub auto_start: bool,
     pub idle_shutdown_secs: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     pub daemon: Option<DaemonInfo>,
     pub workers: Vec<WorkerSummary>,
     pub recent_alerts: Vec<SupervisorEvent>,
@@ -216,6 +218,16 @@ fn redact_worker_detail(env: &Env, mut detail: WorkerDetail) -> WorkerDetail {
     detail
 }
 
+fn effective_project_id(
+    env: &Env,
+    project_root: Option<&std::path::Path>,
+    requested: Option<String>,
+) -> Option<String> {
+    project_root
+        .and_then(|root| supervisor::checkin::resolve_project_id(env, root))
+        .or(requested)
+}
+
 fn query_status(
     env: &Env,
     project_root: Option<PathBuf>,
@@ -224,7 +236,8 @@ fn query_status(
 ) -> Result<SupervisorStatusDto, ErrorDto> {
     let cfg = EffectiveSupervisorConfig::resolve(env, project_root.as_deref(), false, false)
         .map_err(|err| err.to_dto(env))?;
-    let options = client_options(env, project_root);
+    let resolved_project_id = effective_project_id(env, project_root.as_deref(), project_id);
+    let options = client_options(env, project_root.clone());
 
     let opt_out = cfg.opt_out_reason(env, StartReason::DesktopLaunch);
     if is_hard_opt_out(opt_out.as_ref()) {
@@ -234,19 +247,30 @@ fn query_status(
             disabled_reason: opt_out.as_ref().map(|s| s.description().to_string()),
             auto_start: cfg.user.auto_start,
             idle_shutdown_secs: cfg.user.idle_shutdown_secs,
+            project_id: resolved_project_id,
             daemon: None,
             workers: Vec::new(),
             recent_alerts: Vec::new(),
         });
     }
 
-    match supervisor::status_if_running(env, project_id, include_tail_lines, &options) {
+    if let Some(ref root) = project_root {
+        let _ = supervisor::checkin::reconcile_project_leases(env, root, &options);
+    }
+
+    match supervisor::status_if_running(
+        env,
+        resolved_project_id.clone(),
+        include_tail_lines,
+        &options,
+    ) {
         Ok(Some(snapshot)) => Ok(SupervisorStatusDto {
             state: SupervisorDaemonState::Running,
             disabled_code: None,
             disabled_reason: None,
             auto_start: cfg.user.auto_start,
             idle_shutdown_secs: snapshot.daemon.idle_shutdown_secs,
+            project_id: resolved_project_id,
             daemon: Some(redact_daemon_info(env, snapshot.daemon)),
             workers: snapshot.workers,
             recent_alerts: snapshot.recent_alerts,
@@ -257,6 +281,7 @@ fn query_status(
             disabled_reason: None,
             auto_start: cfg.user.auto_start,
             idle_shutdown_secs: cfg.user.idle_shutdown_secs,
+            project_id: resolved_project_id,
             daemon: None,
             workers: Vec::new(),
             recent_alerts: Vec::new(),
@@ -267,6 +292,7 @@ fn query_status(
             disabled_reason: Some(redact_home(env, &err.message())),
             auto_start: cfg.user.auto_start,
             idle_shutdown_secs: cfg.user.idle_shutdown_secs,
+            project_id: resolved_project_id,
             daemon: None,
             workers: Vec::new(),
             recent_alerts: Vec::new(),
@@ -399,13 +425,15 @@ pub async fn supervisor_events(
     let env = shell.session.env().clone();
     let project_root = active_project_root(&shell);
     tauri::async_runtime::spawn_blocking(move || {
+        let resolved_project_id =
+            effective_project_id(&env, project_root.as_deref(), req.project_id);
         let options = client_options(&env, project_root);
         let since_seq = req.since_seq.unwrap_or(0);
         let params = EventsParams {
             since_seq: req.since_seq,
             limit: req.limit,
             worker_id: req.worker_id,
-            project_id: req.project_id,
+            project_id: resolved_project_id,
             min_severity: req.min_severity,
             wait_secs: None,
         };
@@ -451,13 +479,15 @@ pub async fn supervisor_kill_worker(
     let env = shell.session.env().clone();
     let project_root = active_project_root(&shell);
     let summary = tauri::async_runtime::spawn_blocking(move || {
+        let resolved_project_id =
+            effective_project_id(&env, project_root.as_deref(), req.project_id);
         let options = client_options(&env, project_root);
         supervisor::kill_worker(
             &env,
             req.worker_id,
             req.force,
             req.reason,
-            req.project_id,
+            resolved_project_id,
             &options,
         )
         .map_err(|err| err.to_dto(&env))

@@ -41,6 +41,7 @@ pub struct LeaseStart<'a> {
 
 #[derive(Debug)]
 pub struct StartedLease {
+    pub root: PathBuf,
     pub output: String,
     pub warnings: Vec<String>,
 }
@@ -129,6 +130,7 @@ pub fn start_lease(env: &Env, request: LeaseStart<'_>) -> Result<StartedLease, L
         |_| Ok(()),
     )?;
     Ok(StartedLease {
+        root: project.root,
         output: started.expect("published start"),
         warnings,
     })
