@@ -383,6 +383,9 @@ pub(crate) fn ensure_started_on_launch(shell: &Shell, app: AppHandle) {
             return;
         }
         if supervisor::ensure_started_with(&env, StartReason::DesktopLaunch, &options).is_ok() {
+            if let Some(ref root) = options.project_root {
+                let _ = supervisor::checkin::reconcile_project_leases(&env, root, &options);
+            }
             let _ = app.emit(SUPERVISOR_CHANGED, ());
             ensure_event_forwarder(env, options, app);
         }
@@ -479,10 +482,12 @@ pub async fn supervisor_kill_worker(
     let env = shell.session.env().clone();
     let project_root = active_project_root(&shell);
     let summary = tauri::async_runtime::spawn_blocking(move || {
+        let active_root_project_id = effective_project_id(&env, project_root.as_deref(), None);
         let resolved_project_id =
             effective_project_id(&env, project_root.as_deref(), req.project_id);
-        let options = client_options(&env, project_root);
-        supervisor::kill_worker(
+        let options = client_options(&env, project_root.clone());
+        let kill_reason = req.reason.clone();
+        let killed = supervisor::kill_worker(
             &env,
             req.worker_id,
             req.force,
@@ -490,7 +495,50 @@ pub async fn supervisor_kill_worker(
             resolved_project_id,
             &options,
         )
-        .map_err(|err| err.to_dto(&env))
+        .map_err(|err| err.to_dto(&env))?;
+
+        // When the operator kills an auto-synced lease session from Supervisor UI, also
+        // release its pinned lease_id (verified against the active project root's id) so
+        // Working & Supervisor lease counts clear together without risking a newer lease
+        // or a different project.
+        let is_lease_synced = killed.origin
+            == oah_core::supervisor::protocol::WorkerOrigin::External
+            && killed.pid.is_none()
+            && killed
+                .external_id
+                .as_deref()
+                .is_some_and(|id| id.starts_with("lease:"));
+        let pinned_lease_id = killed.lease_id.as_deref().or_else(|| {
+            killed
+                .external_id
+                .as_deref()
+                .and_then(|id| id.strip_prefix("lease:"))
+        });
+        if is_lease_synced
+            && active_root_project_id.is_some()
+            && killed.project_id == active_root_project_id
+            && let Some(lease_id) = pinned_lease_id.filter(|id| !id.is_empty())
+            && let Some(ref root) = project_root
+            && let Ok(mut release_env) = Env::new(root)
+        {
+            for (k, v) in env.vars() {
+                release_env.set(k, v);
+            }
+            let reason = kill_reason
+                .as_deref()
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+                .unwrap_or("Stopped from OAH Desktop Supervisor UI");
+            let _ = oah_core::lease_document::release_lease_by_id(
+                &release_env,
+                &killed.task,
+                "oah-supervisor",
+                reason,
+                true,
+                lease_id,
+            );
+        }
+        Ok::<_, ErrorDto>(killed)
     })
     .await
     .map_err(|_| interrupted_error("kill"))??;

@@ -22,6 +22,19 @@ pub fn release_lease(
     release(env, task, agent, reason, force, None)
 }
 
+/// Releases `task` only if the stored lease record's `id` matches `id`, preventing
+/// TOCTOU accidental release of a newer lease that reused the same task name.
+pub fn release_lease_by_id(
+    env: &Env,
+    task: &str,
+    agent: &str,
+    reason: &str,
+    force: bool,
+    id: &str,
+) -> Result<String, LeaseWriteError> {
+    release(env, task, agent, reason, force, Some(id))
+}
+
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) fn release_owned_lease(
     env: &Env,
@@ -63,10 +76,17 @@ fn release(
         |document| {
             let publication = prepare(&document, task, agent, reason, force)?;
             if id.is_some_and(|id| publication.event.lease_id != id) {
-                return Err(LeaseWriteError::new(
-                    "OAH_SKILLS_LEASE_REQUIRED",
-                    "the skill publication lease expired or changed; rerun the skills command",
-                ));
+                return if force {
+                    Err(LeaseWriteError::new(
+                        "OAH_LEASE_NOT_FOUND",
+                        format!("lease {task} changed; refusing to release a different lease id"),
+                    ))
+                } else {
+                    Err(LeaseWriteError::new(
+                        "OAH_SKILLS_LEASE_REQUIRED",
+                        "the skill publication lease expired or changed; rerun the skills command",
+                    ))
+                };
             }
             holder = Some(publication.event.holder.clone());
             Ok::<_, LeaseWriteError>(Some(publication))

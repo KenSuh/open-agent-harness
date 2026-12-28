@@ -111,7 +111,17 @@ pub fn run_impact_map(
             ImpactMapAction::Status => {
                 desktop::status(ctx, &req.project_id).map_err(RefreshError::Capture)
             }
-            ImpactMapAction::Refresh => desktop::refresh(ctx, &req.project_id, _selection),
+            ImpactMapAction::Refresh => {
+                let res = desktop::refresh(ctx, &req.project_id, _selection);
+                if res.is_ok()
+                    && ctx.session.holds_selection(_selection, &req.project_id)
+                    && let Some(opened) = ctx.session.project()
+                    && opened.id == req.project_id
+                {
+                    refresh_active_lease_worktrees(ctx, &opened, _selection);
+                }
+                res
+            }
         };
         let result = match reply {
             Ok(reply) => run_dto(&req, reply),
@@ -154,6 +164,79 @@ pub fn run_impact_map(
             },
         )?;
         Ok(run_dto(&req, result))
+    }
+}
+
+/// Best-effort refreshes stored Impact Maps for linked Git worktrees holding active
+/// non-stale leases in the same repository so the Working view stays current after a
+/// user refreshes the Impact Map from the main checkout.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn refresh_active_lease_worktrees(
+    ctx: &Ctx<'_>,
+    opened: &crate::project::OpenProject,
+    selection: u64,
+) {
+    use super::{ProjectSelection, Session};
+    use crate::fsx::skill_publish::ProjectRoot;
+    use crate::paths::{canonical_folder, folder_id, user_home};
+    use crate::project::{ConfigState, OpenProject};
+    use std::collections::BTreeSet;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    const LINKED_REFRESH_BUDGET: Duration = Duration::from_secs(15);
+    let deadline = Instant::now() + LINKED_REFRESH_BUDGET;
+
+    let Ok(home) = user_home(ctx.env) else {
+        return;
+    };
+    let Ok(leases) = crate::supervisor::inject::load_active_leases(ctx.env, &opened.project.root)
+    else {
+        return;
+    };
+    let main_canon =
+        canonical_folder(&opened.project.root).unwrap_or_else(|_| opened.project.root.clone());
+    let mut seen = BTreeSet::new();
+    seen.insert(main_canon);
+
+    for lease in leases.into_iter().filter(|l| !l.stale) {
+        if ctx.cancel.is_cancelled()
+            || !ctx.session.holds_selection(selection, &opened.id)
+            || Instant::now() >= deadline
+        {
+            break;
+        }
+        let wt_path = Path::new(&lease.worktree);
+        if !wt_path.is_absolute() || !wt_path.is_dir() {
+            continue;
+        }
+        let Ok(wt_canon) = canonical_folder(wt_path) else {
+            continue;
+        };
+        if !seen.insert(wt_canon.clone()) {
+            continue;
+        }
+        let Ok(pin) = ProjectRoot::open(&wt_canon, &home) else {
+            continue;
+        };
+        let wt_id = folder_id(&wt_canon);
+        let mut wt_project = opened.project.clone();
+        wt_project.root = wt_canon;
+        let linked = Session::new(ctx.env.clone());
+        let stamp = linked.stamp_open();
+        let wt_selection = stamp.selection;
+        linked.publish_selection(ProjectSelection {
+            stamp,
+            opened: OpenProject {
+                project: wt_project,
+                id: wt_id.clone(),
+                config: ConfigState::Missing,
+                notices: Vec::new(),
+            },
+            skill_root: Ok(pin),
+        });
+        let linked_ctx = linked.ctx(ctx.cancel, ctx.progress);
+        let _ = desktop::refresh(&linked_ctx, &wt_id, wt_selection);
     }
 }
 

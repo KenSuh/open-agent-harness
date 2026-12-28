@@ -488,11 +488,12 @@ export function ImpactDiagram({ session, sessions, impact, second }: {
  * One session's bounded impact, read when its tab is visited, both hops at once. An answer for another project or
  * session is dropped. A lease whose worktree is gone keeps its tab, but a map refresh cannot help it, so none is offered.
  */
-function SessionImpact({ transport, projectId, session, sessions, onOpenImpact }: {
+function SessionImpact({ transport, projectId, session, sessions, refreshTick, onOpenImpact }: {
   transport: Transport;
   projectId: string;
   session: SessionRow;
   sessions: readonly SessionRow[];
+  refreshTick: number;
   onOpenImpact: () => void;
 }) {
   const t = useT();
@@ -503,7 +504,7 @@ function SessionImpact({ transport, projectId, session, sessions, onOpenImpact }
     return reply;
   };
   const accept = (reply: ActivityImpactDto) => reply.project_id === projectId && reply.session_id === session.id;
-  const [read, retry] = useFencedRead(projectId + ":" + session.id, fetchImpact, accept);
+  const [read, retry] = useFencedRead(projectId + ":" + session.id + ":" + String(refreshTick), fetchImpact, accept);
   const gone = !session.worktree_available;
 
   if (read.phase === "loading") return <Loading slow={read.slow} text="Reading this session's impact from the stored map…" />;
@@ -733,6 +734,7 @@ export function WorkingView({ transport, projectId, activityReader, onOpenImpact
   const at = useActivityText();
   const prefix = useId();
   const [read, again] = useActivitySnapshot(activityReader);
+  const [impactTick, setImpactTick] = useState(0);
   const [chosen, setChosen] = useState<{ projectId: string; id: string } | null>(null);
   const sessions = read.phase === "ready" ? read.value.sessions : [];
   const ids = sessions.map((session) => session.id);
@@ -808,7 +810,15 @@ export function WorkingView({ transport, projectId, activityReader, onOpenImpact
                 <Icon name="right" size={14} />
               </button>
             </div>
-            <SessionImpact key={projectId + ":" + session.id} transport={transport} projectId={projectId} session={session} sessions={sessions} onOpenImpact={onOpenImpact} />
+            <SessionImpact
+              key={projectId + ":" + session.id}
+              transport={transport}
+              projectId={projectId}
+              session={session}
+              sessions={sessions}
+              refreshTick={impactTick}
+              onOpenImpact={onOpenImpact}
+            />
           </section>
         ) : null}
         {read.value.truncated ? <p className="muted">{t("Only part of the activity is shown: the answer was cut at its limit.")}</p> : null}
@@ -820,8 +830,16 @@ export function WorkingView({ transport, projectId, activityReader, onOpenImpact
       <div id={prefix + "-title"} className="visually-hidden">
         {t("Working")}
       </div>
-      <ActivityHead feature="lease" title={t("Who is working on what")} onCheck={again} busy={read.phase === "loading"}
-        lede={t("When an agent starts work it leaves a lease on the scope it changes. See who holds what, and what that scope connects to on the Impact Map.")} />
+      <ActivityHead
+        feature="lease"
+        title={t("Who is working on what")}
+        onCheck={() => {
+          again();
+          setImpactTick((n) => n + 1);
+        }}
+        busy={read.phase === "loading"}
+        lede={t("When an agent starts work it leaves a lease on the scope it changes. See who holds what, and what that scope connects to on the Impact Map.")}
+      />
       <ActivityRefreshing read={read} />
       {expiredLead ? (
         <LeadCard icon="clock" tone="warn" label={t("Next step")} data={{ "data-lead": "expired" }}
