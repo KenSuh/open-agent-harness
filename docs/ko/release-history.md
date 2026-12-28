@@ -4,6 +4,11 @@
 
 [README 및 최신 버전 다운로드](../../README.ko.md) · [GitHub Releases에서 전체 버전 보기](https://github.com/KenSuh/open-agent-harness/releases)
 
+## v1.9.5 Impact Map 바이너리 자산 지원 및 `exclude_globs` 추가
+
+- `.mp4`·`.png`·`.webp`·`.otf`·`.ttf` 등 바이너리 미디어·폰트·아카이브 자산이 포함된 저장소에서 발생하던 `OAH_IMPACT_INPUT_LIMIT` 오류를 해소했습니다. 워크트리 캡처·`build_data`·리비전/기본 브랜치 스냅샷·라이브 쿼리 전반에서 바이너리 내용 읽기를 생략하고, 변경/미추적 바이너리는 64 KiB 스트리밍 SHA-256 해시(`Folder::sha256_working_file`)로 추적하며 `files` 인덱싱·하드링크/심볼릭링크 검증(`Folder::check_working_file`) 및 `.svg`/`.gltf`/사용자 지정 `db_globs` 텍스트 스캔을 그대로 유지합니다.
+- `.oah/config.toml` `[impact]` 섹션에 `exclude_globs` 옵션을 추가해 대용량 비코드 경로를 명시적으로 제외할 수 있게 하고(미설정 시 기존 `tool` 해시 100% 보존), `OAH_IMPACT_INPUT_LIMIT` 안내 문구와 Rust 1.101.0 `publication.rs` clippy 호환성을 보강했습니다. [v1.9.5 전체 릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.5)
+
 ## v1.9.4 최신 모델 벤치마크, 8개 에이전트 실시간 라우팅, `low` 추론 및 스킬 자동 선택 강화
 
 - 내장 Epoch AI 벤치마크를 `2026-12-25` 스냅샷(25개 모델: `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `claude-opus-5-6`, `claude-sonnet-5-6`, `claude-fable-5-2` 포함)으로 갱신하고, 명시 허용/고정이 없는 구세대(`superseded`) 모델을 자동 라우팅에서 제외하며 v1.9.1 이전 `catalog.json` 캐시를 자동 갱신합니다.

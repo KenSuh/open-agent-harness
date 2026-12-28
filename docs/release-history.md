@@ -4,6 +4,11 @@
 
 [README and current downloads](../README.md) · [Full release index on GitHub Releases](https://github.com/KenSuh/open-agent-harness/releases)
 
+## Impact Map binary asset support and `exclude_globs` in v1.9.5
+
+- Fixed `OAH_IMPACT_INPUT_LIMIT` on media-rich repositories by skipping raw content reads for well-known binary media, font, archive, and compiled asset extensions (`.mp4`, `.png`, `.webp`, `.otf`, `.ttf`, etc.) across worktree capture, `build_data`, revision/default-branch snapshots, and live queries while preserving `files` indexing, streaming SHA-256 fingerprinting for dirty/untracked binary assets (`Folder::sha256_working_file`), symlink/hardlink checks (`Folder::check_working_file`), and `.svg`/`.gltf`/custom `db_globs` text scanning.
+- Added optional `[impact] exclude_globs` in `.oah/config.toml` to exclude large non-code paths from worktree and revision Impact Maps (preserving legacy `tool` hashes when unset/empty), clarified `OAH_IMPACT_INPUT_LIMIT` guidance, and resolved Rust 1.101.0 clippy warnings in `skills/toolkit/install/publication.rs`. [Full v1.9.5 release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.5)
+
 ## Updated model benchmarks, 8-agent live routing, low effort, and auto skill selection in v1.9.4
 
 - Updated packaged Epoch AI benchmarks to the `2026-12-25` snapshot (25 models including `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `claude-opus-5-6`, `claude-sonnet-5-6`, and `claude-fable-5-2`), excluded superseded older generations from automatic local-router selection unless explicitly allowed/pinned, and auto-refreshed pre-v1.9.1 `catalog.json` entries missing liveness metadata.
