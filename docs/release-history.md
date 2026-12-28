@@ -4,6 +4,11 @@
 
 [README and current downloads](../README.md) · [Full release index on GitHub Releases](https://github.com/KenSuh/open-agent-harness/releases)
 
+## Automatic lease-session sync and worktree supervising in v1.9.7
+
+- Automatically synced active lease sessions (`oah start`, `oah renew`, `oah release`) into the built-in Supervisor daemon and reconciled pre-existing on-disk leases on Desktop, CLI (`oah supervisor status`), and MCP (`oah_worker_status`, `oah_lease_status`) reads without falsely completing expired leases or resurrecting operator-killed leases.
+- Unified Supervisor `project_id` resolution across main checkouts and linked Git worktrees (including Orca workspaces) via `ProjectKind::Git { common_dir }`, and fixed end-to-end worktree supervising in `oah_evidence_check` (working-tree scope, rules drift, and task `GATES.md` evaluation against the lease worktree), `oah hook pre-commit` (`ScopeViolation` alerts), and `oah gates check` (`EvidencePassed`/`EvidenceFailed` events and worker heartbeats). [Full v1.9.7 release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.7)
+
 ## Canonical project root fix for `oah impact` queries in v1.9.6
 
 - Fixed `oah impact <path>` and `oah impact --changed-since <ref>` failing with `OAH_IMPACT_PATH` (`'...' is outside this repository`) or `OAH_IMPACT_GIT_FAILED` (`cannot change to '~/...'`) on repositories located inside the user's home directory (`$HOME`) by passing the session's verified canonical project root `PathBuf` from `cmd/impact/native.rs` to `cmd/impact/query.rs` instead of the UI-shortened `~/...` display string in `ProjectDto.root`.
