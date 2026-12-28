@@ -4,6 +4,11 @@
 
 [README 및 최신 버전 다운로드](../../README.ko.md) · [GitHub Releases에서 전체 버전 보기](https://github.com/KenSuh/open-agent-harness/releases)
 
+## v1.9.7 리스 세션 자동 슈퍼바이저 연동 및 워크트리 슈퍼바이징 강화
+
+- `oah start` · `oah renew` · `oah release` 실행 시 활성 리스 세션을 내장 슈퍼바이저 데몬에 자동 등록·갱신·종료하고, 데스크톱·CLI(`oah supervisor status`)·MCP(`oah_worker_status`·`oah_lease_status`) 조회 시 이미 진행 중인 리스도 자동 동기화하도록 개선했습니다(만료 리스 경보 보존 및 수동 Kill 리스 비부활 포함).
+- Git `common_dir` 기반 정본 `project_id`로 메인 저장소와 연결된 Git 워크트리(Orca 워크스페이스 포함)를 단일 프로젝트로 통합하고, `oah_evidence_check`(워크트리 기준 스코프·규칙 드리프트·`GATES.md` 검증), `oah hook pre-commit`(`ScopeViolation` 경보), `oah gates check`(`EvidencePassed`/`EvidenceFailed` 이벤트 및 워커 하트비트) 등 종단간 슈퍼바이징을 보강했습니다. [v1.9.7 전체 릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.7)
+
 ## v1.9.6 홈 디렉터리 저장소의 `oah impact` 쿼리 경로 수정
 
 - 홈 디렉터리(`$HOME`) 하위에 위치한 저장소에서 `oah impact <파일>` 또는 `oah impact --changed-since <ref>` 실행 시 `ProjectDto.root`의 UI 축약 경로(`~/...`)가 그대로 전달되어 `OAH_IMPACT_PATH` 또는 `OAH_IMPACT_GIT_FAILED` 오류가 발생하던 문제를 수정했습니다. `cmd/impact/native.rs`가 세션의 검증된 정규 `PathBuf` 프로젝트 루트를 반환하도록 변경해 상대/절대 파일 쿼리와 `--changed-since` 조회가 모든 플랫폼에서 정상 동작합니다.
