@@ -4,6 +4,11 @@
 
 [README and current downloads](../README.md) · [Full release index on GitHub Releases](https://github.com/KenSuh/open-agent-harness/releases)
 
+## Canonical project root fix for `oah impact` queries in v1.9.6
+
+- Fixed `oah impact <path>` and `oah impact --changed-since <ref>` failing with `OAH_IMPACT_PATH` (`'...' is outside this repository`) or `OAH_IMPACT_GIT_FAILED` (`cannot change to '~/...'`) on repositories located inside the user's home directory (`$HOME`) by passing the session's verified canonical project root `PathBuf` from `cmd/impact/native.rs` to `cmd/impact/query.rs` instead of the UI-shortened `~/...` display string in `ProjectDto.root`.
+- Added cross-platform regression test `impact_home_path` covering `oah impact build`, relative/absolute file queries, and `--changed-since` under a `$HOME`-prefixed repository path. [Full v1.9.6 release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.6)
+
 ## Impact Map binary asset support and `exclude_globs` in v1.9.5
 
 - Fixed `OAH_IMPACT_INPUT_LIMIT` on media-rich repositories by skipping raw content reads for well-known binary media, font, archive, and compiled asset extensions (`.mp4`, `.png`, `.webp`, `.otf`, `.ttf`, etc.) across worktree capture, `build_data`, revision/default-branch snapshots, and live queries while preserving `files` indexing, streaming SHA-256 fingerprinting for dirty/untracked binary assets (`Folder::sha256_working_file`), symlink/hardlink checks (`Folder::check_working_file`), and `.svg`/`.gltf`/custom `db_globs` text scanning.
