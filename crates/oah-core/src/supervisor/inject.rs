@@ -140,6 +140,10 @@ pub struct ActiveLeaseRecord {
     pub agent: String,
     pub scope: Vec<String>,
     pub worktree: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_at_start: Option<String>,
     pub expires_at: String,
     pub remaining_secs: i64,
     pub stale: bool,
@@ -884,6 +888,10 @@ pub fn load_active_leases(
                     let agent = extract_json_string(entry.core_field("agent")).unwrap_or_default();
                     let scope = extract_json_string_array(entry.core_field("scope"));
                     let worktree = String::from_utf8_lossy(&entry.worktree()).into_owned();
+                    let branch = extract_json_string(entry.core_field("branch"))
+                        .filter(|s| !s.trim().is_empty());
+                    let head_at_start = extract_json_string(entry.core_field("head_at_start"))
+                        .filter(|s| !s.trim().is_empty());
                     let expires_at =
                         extract_json_string(entry.core_field("expires_at")).unwrap_or_default();
                     let remaining_secs = DateTime::parse_from_rfc3339(&expires_at)
@@ -912,6 +920,8 @@ pub fn load_active_leases(
                         agent,
                         scope,
                         worktree,
+                        branch,
+                        head_at_start,
                         expires_at,
                         remaining_secs,
                         stale: entry.stale,

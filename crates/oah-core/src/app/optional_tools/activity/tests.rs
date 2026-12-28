@@ -526,3 +526,65 @@ fn desktop_activity_snapshot_unavailable_malformed_linked_and_response_bounds() 
         UNSAFE_STORE
     );
 }
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn desktop_impact_refresh_also_refreshes_linked_active_lease_worktrees() {
+    use crate::app::impact_map::run_impact_map;
+    use crate::dto::{ImpactMapAction, ImpactMapRunReq, WorkflowProjectReq};
+
+    let fixture = Fixture::new();
+    let linked = fixture.top.join("linked-wt");
+    fixture.git(&[
+        "worktree",
+        "add",
+        "-b",
+        "feat/linked-impact",
+        linked.to_str().unwrap(),
+    ]);
+    let linked = canonical_folder(&linked).unwrap();
+    write(
+        &linked.join("src/app.ts"),
+        "export const hello = 'world';\n",
+    );
+    fixture.leases(vec![lease(
+        "lease-linked",
+        "linked-task",
+        &linked,
+        PAST,
+        FUTURE,
+        json!(["src"]),
+        json!([]),
+    )]);
+
+    let main_id = fixture.select(&fixture.root);
+    let ctx = fixture.session.ctx(&fixture.cancel, &NoProgress);
+    let reply = run_impact_map(
+        &ctx,
+        WorkflowProjectReq {
+            project_id: main_id.clone(),
+            input: ImpactMapRunReq {
+                action: ImpactMapAction::Refresh,
+            },
+        },
+    )
+    .unwrap();
+    assert!(
+        reply.refusal.is_none(),
+        "main refresh should succeed: {reply:?}"
+    );
+
+    let impact = fixture
+        .activity(
+            &main_id,
+            ActivityInput::Impact {
+                session_id: "lease-linked".into(),
+                secondary: true,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        impact["state"], "ready",
+        "linked active lease worktree map must be fresh right after main Impact Map refresh: {impact}"
+    );
+}

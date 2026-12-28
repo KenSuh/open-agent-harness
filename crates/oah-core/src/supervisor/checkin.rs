@@ -681,6 +681,240 @@ fn is_hard_opt_out(cfg: &EffectiveSupervisorConfig, env: &Env) -> bool {
         )
 }
 
+fn clean_git_command(env: &Env, dir: &Path) -> Option<std::process::Command> {
+    let git = paths::find_git(env).ok()?;
+    let mut cmd = std::process::Command::new(git);
+    cmd.current_dir(dir);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    for (k, _) in std::env::vars_os() {
+        let upper = k.to_string_lossy().to_ascii_uppercase();
+        if upper.starts_with("GIT_") {
+            cmd.env_remove(k);
+        }
+    }
+    for (k, v) in env.vars() {
+        let upper = k.to_string_lossy().to_ascii_uppercase();
+        if !upper.starts_with("GIT_") {
+            cmd.env(k, v);
+        }
+    }
+    Some(cmd)
+}
+
+fn git_stdout_trimmed(env: &Env, dir: &Path, args: &[&str]) -> Option<String> {
+    let out = clean_git_command(env, dir)?.args(args).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(out.stdout).ok()?.trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+fn git_status_ok(env: &Env, dir: &Path, args: &[&str]) -> bool {
+    clean_git_command(env, dir)
+        .and_then(|mut cmd| cmd.args(args).status().ok())
+        .is_some_and(|s| s.success())
+}
+
+fn is_integration_branch(env: &Env, main_root: &Path, branch: &str) -> bool {
+    if matches!(branch, "main" | "master" | "trunk" | "develop") {
+        return true;
+    }
+    if let Some(origin_head) = git_stdout_trimmed(
+        env,
+        main_root,
+        &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+    ) && let Some(default_name) = origin_head.strip_prefix("origin/")
+        && branch == default_name
+    {
+        return true;
+    }
+    false
+}
+
+fn is_oah_metadata_path(rel: &str) -> bool {
+    let clean = rel.trim_end_matches('/');
+    clean == ".oah"
+        || clean.starts_with(".oah/")
+        || matches!(clean, "AGENTS.md" | "CLAUDE.md" | "GEMINI.md")
+}
+
+/// Returns `Some((lease_branch, main_branch))` ONLY when a linked worktree's feature branch
+/// has provably already been merged into the main checkout's default/integration branch:
+/// 1. `lease.worktree` is an existing linked worktree belonging to the SAME repository
+///    (`--git-common-dir` matches `project`'s `common_dir`), distinct from `main_root`.
+/// 2. `main_root` is checked out on a recognized integration/default branch (`main`, `master`,
+///    `trunk`, `develop`, or `origin/HEAD`).
+/// 3. The worktree's actual current branch equals `lease.branch` (not detached / switched)
+///    and differs from `main_branch`.
+/// 4. `wt_head` moved strictly forward from `head_at_start` (`is-ancestor head_at_start wt_head`,
+///    `wt_head != head_at_start`), differs from `main_head`, is an ancestor of `main_head`,
+///    and is NOT on `main`'s `--first-parent` line (excluding `git rebase main` / fast-forwards).
+/// 5. There are no staged changes in the worktree, and no non-OAH modified/untracked file
+///    in the worktree has a modification time newer than the merge commit.
+pub fn is_lease_landed_on_main(
+    env: &Env,
+    project_root: &Path,
+    lease: &ActiveLeaseRecord,
+) -> Option<(String, String)> {
+    let wt_path = Path::new(&lease.worktree);
+    if !wt_path.is_absolute() || !wt_path.is_dir() {
+        return None;
+    }
+    let project = paths::locate_project(env, project_root).ok()?;
+    let paths::ProjectKind::Git { ref common_dir } = project.kind else {
+        return None;
+    };
+    let main_root = canonical_repo_root(&project);
+    let wt_canon = paths::canonical_folder(wt_path).ok()?;
+    if wt_canon == main_root {
+        return None;
+    }
+
+    // Verify `wt_canon` belongs to the exact same Git repository (`common_dir`).
+    let common_canon = paths::canonical_folder(common_dir).ok()?;
+    let wt_common_raw = git_stdout_trimmed(env, &wt_canon, &["rev-parse", "--git-common-dir"])?;
+    let wt_common_path = if Path::new(&wt_common_raw).is_absolute() {
+        PathBuf::from(&wt_common_raw)
+    } else {
+        wt_canon.join(&wt_common_raw)
+    };
+    let wt_common_canon = paths::canonical_folder(&wt_common_path).ok()?;
+    if wt_common_canon != common_canon {
+        return None;
+    }
+
+    let lease_branch = lease
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty())?;
+    let head_at_start = lease
+        .head_at_start
+        .as_deref()
+        .filter(|sha| crate::project_tools::runner::is_commit_id(sha))?;
+
+    // Main checkout must be on a recognized default/integration branch (never a stacked child branch).
+    let main_branch = git_stdout_trimmed(env, &main_root, &["symbolic-ref", "--short", "HEAD"])?;
+    if !is_integration_branch(env, &main_root, &main_branch) || lease_branch == main_branch {
+        return None;
+    }
+
+    // Worktree must still be checked out on `lease_branch` (not detached HEAD or switched branch).
+    let wt_branch = git_stdout_trimmed(env, &wt_canon, &["symbolic-ref", "--short", "HEAD"])?;
+    if wt_branch != lease_branch {
+        return None;
+    }
+
+    let wt_head = git_stdout_trimmed(env, &wt_canon, &["rev-parse", "--verify", "HEAD"])?;
+    let main_head = git_stdout_trimmed(env, &main_root, &["rev-parse", "--verify", "HEAD"])?;
+    if !crate::project_tools::runner::is_commit_id(&wt_head)
+        || !crate::project_tools::runner::is_commit_id(&main_head)
+        || wt_head == head_at_start
+        || wt_head == main_head
+    {
+        return None;
+    }
+
+    // `wt_head` must have moved strictly forward from `head_at_start` and now be merged into `main_head`.
+    if !git_status_ok(
+        env,
+        &main_root,
+        &["merge-base", "--is-ancestor", head_at_start, &wt_head],
+    ) {
+        return None;
+    }
+    if !git_status_ok(
+        env,
+        &main_root,
+        &["merge-base", "--is-ancestor", &wt_head, &main_head],
+    ) {
+        return None;
+    }
+
+    // Exclude commits on `main`'s first-parent line (`git rebase main` / `git merge --ff-only main`).
+    let first_parent_range = format!("{head_at_start}..{main_head}");
+    let first_parent = git_stdout_trimmed(
+        env,
+        &main_root,
+        &["rev-list", "--first-parent", &first_parent_range],
+    )?;
+    if first_parent.lines().any(|sha| sha.trim() == wt_head) {
+        return None;
+    }
+
+    // Must have an actual merge commit on `main_head`'s ancestry path from `wt_head`.
+    let merge_range = format!("{wt_head}..{main_head}");
+    let merge_commits = git_stdout_trimmed(
+        env,
+        &main_root,
+        &["rev-list", "--ancestry-path", "--merges", &merge_range],
+    )?;
+    let merge_commit = merge_commits.lines().last()?.trim();
+    if !crate::project_tools::runner::is_commit_id(merge_commit) {
+        return None;
+    }
+    let merge_ts: u64 = git_stdout_trimmed(
+        env,
+        &main_root,
+        &["show", "-s", "--format=%ct", merge_commit],
+    )?
+    .parse()
+    .ok()?;
+
+    // No staged changes waiting to be committed.
+    if !git_status_ok(env, &wt_canon, &["diff", "--cached", "--quiet"]) {
+        return None;
+    }
+
+    // Reject if any non-OAH modified, deleted, or untracked file was touched after the merge commit.
+    let porcelain = clean_git_command(env, &wt_canon)?
+        .args(["status", "--porcelain=v1", "-z", "--untracked-files=normal"])
+        .output()
+        .ok()?;
+    if !porcelain.status.success() {
+        return None;
+    }
+    let mut entries = porcelain.stdout.split(|&b| b == 0).peekable();
+    while let Some(raw) = entries.next() {
+        if raw.len() < 4 {
+            continue;
+        }
+        let status_bytes = &raw[..2];
+        // Rename/copy entries carry an extra NUL-terminated source path; consume it.
+        if matches!(status_bytes[0], b'R' | b'C') || matches!(status_bytes[1], b'R' | b'C') {
+            let _ = entries.next();
+        }
+        let Ok(rel) = std::str::from_utf8(&raw[3..]) else {
+            return None;
+        };
+        if is_oah_metadata_path(rel) {
+            continue;
+        }
+        let file_path = wt_canon.join(rel);
+        let Ok(meta) = std::fs::metadata(&file_path) else {
+            // Deleted or unreadable tracked file: do not auto-release.
+            return None;
+        };
+        let Ok(modified) = meta.modified() else {
+            return None;
+        };
+        let Ok(mtime_secs) = modified.duration_since(std::time::UNIX_EPOCH) else {
+            return None;
+        };
+        if mtime_secs.as_secs() > merge_ts {
+            return None;
+        }
+    }
+
+    Some((lease_branch.to_string(), main_branch))
+}
+
 /// Async variant of [`reconcile_project_leases`] for callers already inside a Tokio runtime
 /// (such as the Pure Rust MCP server).
 pub async fn reconcile_project_leases_async(
@@ -720,13 +954,82 @@ pub async fn reconcile_project_leases_async(
     };
 
     // Never treat a transient lease-file read error as "all leases disappeared".
-    let Ok(leases) = load_active_leases(env, project_root) else {
+    let Ok(mut leases) = load_active_leases(env, project_root) else {
         return Ok(());
     };
-    let active_leases: Vec<&ActiveLeaseRecord> = leases.iter().filter(|l| !l.stale).collect();
+
+    // 0. Auto-release linked-worktree leases whose feature branch has already been merged into
+    //    the main checkout's default/integration branch (when no active managed worker or
+    //    explicit `oah checkin` worker owns that task). Runs blocking git probes off the Tokio
+    //    executor via `spawn_blocking`, and pins `lease_id` via `release_lease_by_id`.
+    let protected_tasks: std::collections::BTreeSet<String> = snapshot
+        .workers
+        .iter()
+        .filter(|w| {
+            w.state.is_active()
+                && (w.origin == WorkerOrigin::Managed || !is_lease_synced_summary(w))
+        })
+        .map(|w| w.task.clone())
+        .collect();
+    let candidate_leases: Vec<ActiveLeaseRecord> = leases
+        .iter()
+        .filter(|l| !l.stale && !l.lease_id.is_empty() && !protected_tasks.contains(&l.task))
+        .cloned()
+        .collect();
+    let (landed_reasons, landed_lease_ids) = if candidate_leases.is_empty() {
+        (
+            std::collections::BTreeMap::new(),
+            std::collections::BTreeSet::new(),
+        )
+    } else {
+        let env_clone = env.clone();
+        let root_owned = project_root.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            let mut reasons = std::collections::BTreeMap::new();
+            let mut ids = std::collections::BTreeSet::new();
+            let Ok(mut release_env) = Env::new(&root_owned) else {
+                return (reasons, ids);
+            };
+            for (k, v) in env_clone.vars() {
+                release_env.set(k, v);
+            }
+            for lease in &candidate_leases {
+                if let Some((branch, main_branch)) =
+                    is_lease_landed_on_main(&env_clone, &root_owned, lease)
+                {
+                    let reason = format!("branch '{branch}' already merged into '{main_branch}'");
+                    if crate::lease_document::release_lease_by_id(
+                        &release_env,
+                        &lease.task,
+                        "oah-supervisor",
+                        &reason,
+                        true,
+                        &lease.lease_id,
+                    )
+                    .is_ok()
+                    {
+                        reasons.insert(lease.task.clone(), reason);
+                        ids.insert(lease.lease_id.clone());
+                    }
+                }
+            }
+            (reasons, ids)
+        })
+        .await
+        .unwrap_or_default()
+    };
+    if !landed_lease_ids.is_empty() {
+        leases.retain(|l| !landed_lease_ids.contains(&l.lease_id));
+    }
+
+    let active_leases: Vec<&ActiveLeaseRecord> = leases
+        .iter()
+        .filter(|l| !l.stale && (l.worktree.trim().is_empty() || Path::new(&l.worktree).is_dir()))
+        .collect();
 
     // 1. First retire any lease-backed external workers whose `(task, lease_id)` is completely
-    //    absent from disk (finished, released, or replaced by a newer lease).
+    //    absent from disk (finished, released, auto-released on merge, or replaced by a newer
+    //    lease), or whose worktree directory no longer exists on disk.
     //    Note: expired (`stale == true`) leases that are STILL present on disk are NOT
     //    auto-completed as `Succeeded` so their `LeaseExpired` / `Alert` state stays visible.
     let mut retired_worker_ids = std::collections::BTreeSet::new();
@@ -734,14 +1037,33 @@ pub async fn reconcile_project_leases_async(
         if !worker.state.is_active() || !is_lease_synced_summary(worker) {
             continue;
         }
-        let still_present = leases.iter().any(|l| {
+        let matching_lease = leases.iter().find(|l| {
             l.task == worker.task
                 && worker
                     .lease_id
                     .as_deref()
                     .is_none_or(|id| l.lease_id.is_empty() || l.lease_id == id)
         });
-        if !still_present {
+        let missing_worktree = matching_lease.is_some_and(|l| {
+            !l.stale && !l.worktree.trim().is_empty() && !Path::new(&l.worktree).is_dir()
+        });
+        if matching_lease.is_none() || missing_worktree {
+            let summary = if let Some(reason) = landed_reasons.get(&worker.task) {
+                format!(
+                    "Lease '{}' auto-released ({reason}); worker completed.",
+                    worker.task
+                )
+            } else if missing_worktree {
+                format!(
+                    "Worktree for lease '{}' is no longer on disk; worker completed.",
+                    worker.task
+                )
+            } else {
+                format!(
+                    "Lease '{}' is no longer present; worker completed.",
+                    worker.task
+                )
+            };
             let _ = request_once(
                 &cfg.instance_key,
                 env,
@@ -749,10 +1071,7 @@ pub async fn reconcile_project_leases_async(
                     worker_id: Some(worker.worker_id.clone()),
                     task: Some(worker.task.clone()),
                     project_id: project_id.clone(),
-                    summary: Some(format!(
-                        "Lease '{}' is no longer present; worker completed.",
-                        worker.task
-                    )),
+                    summary: Some(summary),
                 }),
                 IO_TIMEOUT,
             )

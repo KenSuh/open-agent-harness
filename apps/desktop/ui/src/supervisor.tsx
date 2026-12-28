@@ -432,6 +432,7 @@ export function SupervisorView({ transport, projectId = null, activityReader, on
       if (!mountedRef.current) return;
       const killedId = killTarget.worker_id;
       setKillTarget(null);
+      setRefreshTick((n) => n + 1);
       await loadStatus();
       if (inspectedId === killedId) {
         void handleInspect(killedId);

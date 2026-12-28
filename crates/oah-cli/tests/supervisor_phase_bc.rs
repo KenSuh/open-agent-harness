@@ -823,3 +823,187 @@ fn cli_start_renew_release_syncs_and_worktree_reconciles_in_supervisor() {
 
     let _ = run_shared(&repo, &["supervisor", "stop", "--force", "--json"]);
 }
+
+#[test]
+fn cli_merged_worktree_branch_auto_releases_lease_and_completes_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let worktree = dir.path().join("orca").join("workspaces").join("wt-merge");
+    let oah_home = dir.path().join("oah-home");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(worktree.parent().unwrap()).unwrap();
+    fs::create_dir_all(&oah_home).unwrap();
+    init_git_repo(&repo);
+
+    let wt_status = Command::new("git")
+        .current_dir(&repo)
+        .args([
+            "worktree",
+            "add",
+            "-b",
+            "feat/landed-pr",
+            worktree.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert!(wt_status.success(), "git worktree add failed");
+
+    let run_shared = |cwd: &Path, args: &[&str]| -> Output {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_oah"));
+        cmd.current_dir(cwd)
+            .env_remove("OPEN_AGENT_HARNESS_PYTHON")
+            .env_remove("_OAH_PYTHON_HANDOFF")
+            .env_remove("OAH_NO_SUPERVISOR")
+            .env_remove("OAH_SUPERVISOR")
+            .env_remove("OAH_SUPERVISOR_SCOPE")
+            .env("HOME", dir.path())
+            .env("USERPROFILE", dir.path())
+            .env("OAH_HOME", &oah_home)
+            .args(args);
+        cmd.output().expect("run oah")
+    };
+
+    // 1. Start a lease on the fresh feature branch (`wt_head == head_at_start`).
+    let start_out = run_shared(
+        &worktree,
+        &[
+            "start", "--task", "LANDED-1", "--agent", "codex", "--scope", "src",
+        ],
+    );
+    assert!(
+        start_out.status.success(),
+        "start failed: {}",
+        String::from_utf8_lossy(&start_out.stderr)
+    );
+
+    // Fresh branch with no commits yet must NEVER be auto-released!
+    let st_fresh = run_shared(&repo, &["supervisor", "status", "--json"]);
+    let fresh_val: Value = serde_json::from_slice(&st_fresh.stdout).unwrap();
+    assert_eq!(
+        fresh_val["workers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["state"] == "running")
+            .count(),
+        1,
+        "fresh branch lease must remain active: {fresh_val}"
+    );
+
+    // 1b. Syncing a fresh feature branch with newer main commits (`git merge --ff-only main`
+    //     or `git rebase main`) and advancing main further must NEVER falsely auto-release!
+    let git_in = |dir: &Path, args: &[&str]| {
+        let status = Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} in {} failed", dir.display());
+    };
+    let default_branch = String::from_utf8(
+        Command::new("git")
+            .current_dir(&repo)
+            .args(["symbolic-ref", "--short", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+    fs::write(repo.join("README.md"), "main advance 1\n").unwrap();
+    git_in(&repo, &["add", "README.md"]);
+    git_in(&repo, &["commit", "-m", "chore: advance main 1"]);
+    git_in(&worktree, &["merge", "--ff-only", &default_branch]);
+    fs::write(repo.join("README.md"), "main advance 2\n").unwrap();
+    git_in(&repo, &["add", "README.md"]);
+    git_in(&repo, &["commit", "-m", "chore: advance main 2"]);
+
+    let st_synced = run_shared(&repo, &["supervisor", "status", "--json"]);
+    let synced_val: Value = serde_json::from_slice(&st_synced.stdout).unwrap();
+    assert_eq!(
+        synced_val["workers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["state"] == "running")
+            .count(),
+        1,
+        "fast-forwarded/rebased branch on main's first-parent line must remain active: {synced_val}"
+    );
+
+    // 2. Commit work on the feature branch (still unmerged -> must remain active!).
+    fs::write(worktree.join("src/feature.rs"), "pub fn landed() {}\n").unwrap();
+    let git_wt = |args: &[&str]| {
+        let status = Command::new("git")
+            .current_dir(&worktree)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} failed");
+    };
+    git_wt(&["add", "src/feature.rs"]);
+    git_wt(&["commit", "-m", "feat: add landed feature"]);
+
+    let st_unmerged = run_shared(&repo, &["supervisor", "status", "--json"]);
+    let unmerged_val: Value = serde_json::from_slice(&st_unmerged.stdout).unwrap();
+    assert_eq!(
+        unmerged_val["workers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["state"] == "running")
+            .count(),
+        1,
+        "unmerged feature branch lease must remain active: {unmerged_val}"
+    );
+
+    // 3. Merge the feature branch into the main checkout (simulating a merged GitHub PR
+    //    where the agent exited without calling `oah finish` or `oah release`).
+    let merge_status = Command::new("git")
+        .current_dir(&repo)
+        .args([
+            "merge",
+            "--no-ff",
+            "feat/landed-pr",
+            "-m",
+            "Merge pull request #99",
+        ])
+        .status()
+        .unwrap();
+    assert!(merge_status.success(), "git merge failed");
+
+    // 4. `oah supervisor status` detects the merged feature branch, auto-releases the lease,
+    //    and marks the Supervisor worker `succeeded`.
+    let st_merged = run_shared(&repo, &["supervisor", "status", "--json"]);
+    assert!(st_merged.status.success());
+    let merged_val: Value = serde_json::from_slice(&st_merged.stdout).unwrap();
+    let active_after_merge: Vec<&Value> = merged_val["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["state"] == "running")
+        .collect();
+    assert!(
+        active_after_merge.is_empty(),
+        "merged branch worker must no longer be running: {merged_val}"
+    );
+    assert!(
+        merged_val["workers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["task"] == "LANDED-1" && w["state"] == "succeeded"),
+        "merged branch worker should transition to succeeded: {merged_val}"
+    );
+
+    let leases_after = run_shared(&repo, &["status", "--json"]);
+    assert!(leases_after.status.success());
+    let leases_val: Value = serde_json::from_slice(&leases_after.stdout).unwrap();
+    assert!(
+        leases_val["leases"].as_array().unwrap().is_empty(),
+        "merged branch lease must be auto-released: {leases_val}"
+    );
+
+    let _ = run_shared(&repo, &["supervisor", "stop", "--force", "--json"]);
+}
