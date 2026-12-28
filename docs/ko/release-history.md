@@ -4,6 +4,11 @@
 
 [README 및 최신 버전 다운로드](../../README.ko.md) · [GitHub Releases에서 전체 버전 보기](https://github.com/KenSuh/open-agent-harness/releases)
 
+## v1.9.9 만료된 머지 완료 리스 자동 정리 및 작업 중 원클릭 리스 해제
+
+- 이미 만료(`stale == true`)된 연결 워크트리 리스라도 브랜치가 통합 브랜치(`main`/`master`/`trunk`/`develop`/`origin/HEAD`)에 머지 완료된 것이 엄격히 증명되면 자동 해제하도록 확장하고(미머지 만료 리스는 만료 경고 유지), 데스크톱 프로젝트 복원·전환 시 자동 동기화와 `WorkingView`의 `onSupervisorChanged` 실시간 갱신을 연동했습니다.
+- **작업 중** 화면에서 `session-expired` 상태일 때 영향 지도 오류 문구·**영향 지도 열기** 버튼 대신 세션 만료 안내를 정확히 표시하고, 프로젝트·`lease_id` 고정 검증을 거치는 원클릭 **리스 해제**(`project_release_lease`) 버튼을 추가했습니다. [v1.9.9 전체 릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.9)
+
 ## v1.9.8 머지 완료 워크트리 리스 자동 정리 및 워크트리 영향 지도 동기화
 
 - 연결된 Git 워크트리 브랜치가 통합 브랜치(`main`/`master`/`trunk`/`develop`/`origin/HEAD`)에 이미 머지되었는데 `oah finish`/`oah release` 없이 종료되어 **작업 중**과 **슈퍼바이저**에 남아 있던 리스를 엄격한 Git 머지 증명(`is_lease_landed_on_main`: `rebase`/`ff-only`·머지 후 편집 배제)과 `lease_id` 고정 해제(`release_lease_by_id`)로 자동 정리하고, 데스크톱 실행 직후 동기화 및 슈퍼바이저 UI **강제 종료** 시 연결 리스 동시 해제를 추가했습니다.

@@ -4,6 +4,11 @@
 
 [README and current downloads](../README.md) · [Full release index on GitHub Releases](https://github.com/KenSuh/open-agent-harness/releases)
 
+## Expired merged-lease cleanup and one-click Working release in v1.9.9
+
+- Extended automatic merged-branch lease cleanup (`reconcile_project_leases_async`) to also auto-release already-expired (`stale == true`) linked-worktree leases whose feature branch is strictly proven merged into the integration branch (`main`/`master`/`trunk`/`develop`/`origin/HEAD`), while keeping unmerged expired leases visible as expired, and ran reconciliation on Desktop project restore/switch with live `WorkingView` refresh via `onSupervisorChanged`.
+- Fixed the `session-expired` Impact panel copy in **Working** to clearly state that the session's lease expired (instead of blaming Impact Map / showing **Open Impact Map**), and added project-pin + `lease_id`-pinned one-click **Release Lease** buttons (`project_release_lease`) for expired leases. [Full v1.9.9 release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.9)
+
 ## Auto-release of merged worktree leases and linked worktree Impact Map refresh in v1.9.8
 
 - Automatically detected and released stale active leases for linked Git worktrees whose feature branch has already merged into the integration branch (`main`/`master`/`trunk`/`develop`/`origin/HEAD`) using strict Git ancestry and merge-commit proofs (`is_lease_landed_on_main`, rejecting `git rebase` / `git merge --ff-only` and post-merge edits) with TOCTOU `lease_id`-pinned release (`release_lease_by_id`), while also reconciling on Desktop launch and releasing the pinned lease when killing a lease-synced worker from Supervisor UI.
