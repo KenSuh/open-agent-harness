@@ -508,3 +508,318 @@ fn cli_oah_finish_inside_managed_worker_does_not_trigger_premature_drop_kill() {
         &["supervisor", "stop", "--force", "--isolated", "--json"],
     );
 }
+
+#[test]
+fn cli_start_renew_release_syncs_and_worktree_reconciles_in_supervisor() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let worktree = dir.path().join("orca").join("workspaces").join("wt-1");
+    let oah_home = dir.path().join("oah-home");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(worktree.parent().unwrap()).unwrap();
+    fs::create_dir_all(&oah_home).unwrap();
+    init_git_repo(&repo);
+
+    // Create a linked git worktree under an Orca-style workspace path.
+    let wt_status = Command::new("git")
+        .current_dir(&repo)
+        .args([
+            "worktree",
+            "add",
+            "-b",
+            "feat/wt-sync",
+            worktree.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert!(wt_status.success(), "git worktree add failed");
+
+    // Use a shared per-user daemon (the real Desktop/CLI default) instead of isolated scope
+    // so main checkout and linked worktree talk to the same daemon instance.
+    let run_shared = |cwd: &Path, args: &[&str]| -> Output {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_oah"));
+        cmd.current_dir(cwd)
+            .env_remove("OPEN_AGENT_HARNESS_PYTHON")
+            .env_remove("_OAH_PYTHON_HANDOFF")
+            .env_remove("OAH_NO_SUPERVISOR")
+            .env_remove("OAH_SUPERVISOR")
+            .env_remove("OAH_SUPERVISOR_SCOPE")
+            .env_remove("ORCA_TERMINAL_ID")
+            .env_remove("ORCA_DISPATCH_ID")
+            .env_remove("ORCA_WORKTREE")
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .env("HOME", dir.path())
+            .env("USERPROFILE", dir.path())
+            .env("OAH_HOME", &oah_home)
+            .args(args);
+        cmd.output().expect("run oah")
+    };
+
+    // 1. `oah start` inside the linked worktree auto-registers a lease-tracked worker.
+    let start_out = run_shared(
+        &worktree,
+        &[
+            "start",
+            "--task",
+            "WT-SYNC-1",
+            "--agent",
+            "codex",
+            "--scope",
+            "src",
+        ],
+    );
+    assert!(
+        start_out.status.success(),
+        "start in worktree failed: {}",
+        String::from_utf8_lossy(&start_out.stderr)
+    );
+
+    // 2. Querying `oah supervisor status --json` from the MAIN checkout sees the worktree worker
+    //    under the same canonical repository project_id.
+    let st_main = run_shared(&repo, &["supervisor", "status", "--json"]);
+    assert!(
+        st_main.status.success(),
+        "status from main failed: {}",
+        String::from_utf8_lossy(&st_main.stderr)
+    );
+    let main_val: Value = serde_json::from_slice(&st_main.stdout).unwrap();
+    let main_workers = main_val["workers"].as_array().unwrap();
+    assert_eq!(main_workers.len(), 1, "expected 1 worker: {main_val}");
+    assert_eq!(main_workers[0]["task"], "WT-SYNC-1");
+    assert_eq!(main_workers[0]["engine"], "codex");
+    assert_eq!(main_workers[0]["origin"], "external");
+    assert_eq!(main_workers[0]["multiplexer"], "orca");
+    assert_eq!(main_workers[0]["state"], "running");
+    assert_eq!(main_workers[0]["health"], "healthy");
+    assert!(main_workers[0]["pid"].is_null());
+    let main_project_id = main_workers[0]["project_id"].as_str().unwrap().to_string();
+
+    // 3. Querying from the linked worktree returns the exact same worker without duplicates.
+    let st_wt = run_shared(&worktree, &["supervisor", "status", "--json"]);
+    assert!(st_wt.status.success());
+    let wt_val: Value = serde_json::from_slice(&st_wt.stdout).unwrap();
+    let wt_workers = wt_val["workers"].as_array().unwrap();
+    assert_eq!(
+        wt_workers.len(),
+        1,
+        "expected 1 worker from worktree: {wt_val}"
+    );
+    assert_eq!(wt_workers[0]["worker_id"], main_workers[0]["worker_id"]);
+    assert_eq!(wt_workers[0]["project_id"], main_project_id);
+
+    // 4. `oah renew` updates the worker in place without creating duplicates.
+    let renew_out = run_shared(
+        &worktree,
+        &[
+            "renew",
+            "--task",
+            "WT-SYNC-1",
+            "--agent",
+            "codex",
+            "--ttl-hours",
+            "6",
+        ],
+    );
+    assert!(
+        renew_out.status.success(),
+        "renew failed: {}",
+        String::from_utf8_lossy(&renew_out.stderr)
+    );
+    let st_after_renew = run_shared(&repo, &["supervisor", "status", "--json"]);
+    let renew_val: Value = serde_json::from_slice(&st_after_renew.stdout).unwrap();
+    assert_eq!(renew_val["workers"].as_array().unwrap().len(), 1);
+
+    // 4b. Supervising check across worktree boundary:
+    //     stage an out-of-scope file inside the linked worktree, run `oah hook pre-commit`,
+    //     and confirm the `ScopeViolation` Watchdog alert is visible from the MAIN checkout.
+    fs::write(worktree.join("OUTSIDE.txt"), "out of scope\n").unwrap();
+    let _ = Command::new("git")
+        .current_dir(&worktree)
+        .args(["add", "OUTSIDE.txt"])
+        .status();
+    let pre_out = run_shared(&worktree, &["hook", "pre-commit"]);
+    assert!(
+        !pre_out.status.success(),
+        "pre-commit in worktree should block out-of-scope file"
+    );
+    let ev_main = run_shared(
+        &repo,
+        &["supervisor", "events", "--severity", "error", "--json"],
+    );
+    assert!(ev_main.status.success());
+    let ev_val: Value = serde_json::from_slice(&ev_main.stdout).unwrap();
+    assert!(
+        ev_val["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "scope_violation" && e["task"] == "WT-SYNC-1"),
+        "expected worktree scope_violation alert visible from main checkout: {ev_val}"
+    );
+    // Also verify `check_evidence` invoked from the MAIN checkout evaluates the worktree's
+    // working-tree scope violations and worktree GATES.md rather than the clean main repo.
+    let wt_ledger = worktree
+        .join(".oah")
+        .join("tasks")
+        .join("WT-SYNC-1")
+        .join("GATES.md");
+    fs::create_dir_all(wt_ledger.parent().unwrap()).unwrap();
+    fs::write(
+        &wt_ledger,
+        "# Gates: WT-SYNC-1\n\n- [ ] G1: Sample gate\n  CHECK: echo ok\n",
+    )
+    .unwrap();
+    let mut check_env = oah_core::paths::Env::new(&repo).unwrap();
+    for (k, v) in std::env::vars_os() {
+        check_env.set(k, v);
+    }
+    let check_env = check_env
+        .with("HOME", dir.path())
+        .with("USERPROFILE", dir.path())
+        .with("OAH_HOME", &oah_home);
+    let report = oah_core::supervisor::evidence::check_evidence(
+        &check_env,
+        &oah_core::supervisor::evidence::EvidenceCheckRequest {
+            project_root: repo.clone(),
+            task: "WT-SYNC-1".into(),
+            worker_id: None,
+            strict: true,
+        },
+    )
+    .unwrap();
+    assert!(
+        !report.passed,
+        "evidence check from main checkout must catch worktree violations: {report:?}"
+    );
+    assert!(
+        report.out_of_scope_files.iter().any(|f| f == "OUTSIDE.txt"),
+        "expected OUTSIDE.txt from worktree in out_of_scope_files: {report:?}"
+    );
+    assert!(
+        report.missing_gates.iter().any(|g| g.starts_with("G1")),
+        "expected worktree GATES.md gate G1 in missing_gates: {report:?}"
+    );
+    // Clean up worktree test file before continuing.
+    let _ = Command::new("git")
+        .current_dir(&worktree)
+        .args(["reset", "HEAD", "OUTSIDE.txt"])
+        .status();
+    let _ = fs::remove_file(worktree.join("OUTSIDE.txt"));
+    let _ = fs::remove_file(&wt_ledger);
+
+    // 5. Stop and restart daemon: pre-existing active lease is reconciled automatically on status!
+    let _ = run_shared(&repo, &["supervisor", "stop", "--force", "--json"]);
+    let restart_out = run_shared(&repo, &["supervisor", "start", "--json"]);
+    assert!(restart_out.status.success());
+
+    let st_reconciled = run_shared(&repo, &["supervisor", "status", "--json"]);
+    assert!(st_reconciled.status.success());
+    let rec_val: Value = serde_json::from_slice(&st_reconciled.stdout).unwrap();
+    let active_after_restart: Vec<&Value> = rec_val["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["state"] == "running")
+        .collect();
+    assert_eq!(
+        active_after_restart.len(),
+        1,
+        "expected reconciled active worker after daemon restart: {rec_val}"
+    );
+    let reconciled_id = active_after_restart[0]["worker_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 6. Operator killing the reconciled worker must NOT resurrect that same lease_id on next status.
+    let kill_out = run_shared(
+        &repo,
+        &["supervisor", "kill", &reconciled_id, "--force", "--json"],
+    );
+    assert!(
+        kill_out.status.success(),
+        "kill failed: {}",
+        String::from_utf8_lossy(&kill_out.stderr)
+    );
+    let st_after_kill = run_shared(&repo, &["supervisor", "status", "--json"]);
+    let kill_val: Value = serde_json::from_slice(&st_after_kill.stdout).unwrap();
+    let active_after_kill: Vec<&Value> = kill_val["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["state"] == "running")
+        .collect();
+    assert!(
+        active_after_kill.is_empty(),
+        "killed lease must not resurrect on status: {kill_val}"
+    );
+
+    // 7. Release WT-SYNC-1, start WT-SYNC-2, verify it registers, then `oah release` completes it.
+    let rel1 = run_shared(
+        &worktree,
+        &[
+            "release",
+            "--task",
+            "WT-SYNC-1",
+            "--agent",
+            "codex",
+            "--reason",
+            "cleanup",
+        ],
+    );
+    assert!(rel1.status.success());
+
+    let start2 = run_shared(
+        &worktree,
+        &[
+            "start",
+            "--task",
+            "WT-SYNC-2",
+            "--agent",
+            "claude",
+            "--scope",
+            "src",
+        ],
+    );
+    assert!(start2.status.success());
+    let st2 = run_shared(&repo, &["supervisor", "status", "--json"]);
+    let st2_val: Value = serde_json::from_slice(&st2.stdout).unwrap();
+    let active2: Vec<&Value> = st2_val["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["state"] == "running")
+        .collect();
+    assert_eq!(active2.len(), 1);
+    assert_eq!(active2[0]["task"], "WT-SYNC-2");
+    assert_eq!(active2[0]["engine"], "claude");
+
+    let rel2 = run_shared(
+        &worktree,
+        &[
+            "release",
+            "--task",
+            "WT-SYNC-2",
+            "--agent",
+            "claude",
+            "--reason",
+            "done early",
+        ],
+    );
+    assert!(rel2.status.success());
+    let st2_after = run_shared(&repo, &["supervisor", "status", "--json"]);
+    let st2_after_val: Value = serde_json::from_slice(&st2_after.stdout).unwrap();
+    let active2_after: Vec<&Value> = st2_after_val["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["state"] == "running")
+        .collect();
+    assert!(
+        active2_after.is_empty(),
+        "released lease worker must no longer be running: {st2_after_val}"
+    );
+
+    let _ = run_shared(&repo, &["supervisor", "stop", "--force", "--json"]);
+}

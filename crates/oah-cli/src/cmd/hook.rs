@@ -174,7 +174,7 @@ fn run_pre_commit() -> ExitCode {
         let _ = oah_core::supervisor::record_event_if_running(
             &env,
             oah_core::supervisor::protocol::RecordEventParams {
-                project_id: Some(oah_core::paths::folder_id(&project.root)),
+                project_id: oah_core::supervisor::checkin::resolve_project_id(&env, &project.root),
                 worker_id: None,
                 task: check.task,
                 severity: oah_core::supervisor::protocol::EventSeverity::Error,

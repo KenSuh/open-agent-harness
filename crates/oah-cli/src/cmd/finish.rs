@@ -229,7 +229,7 @@ pub fn run(args: &[OsString], no_supervisor_global: bool) -> ExitCode {
             oah_core::supervisor::StartReason::AutoCli,
             &sup_opts,
         );
-        let project_id = Some(oah_core::paths::folder_id(&result.root));
+        let project_id = oah_core::supervisor::checkin::resolve_project_id(&env, &result.root);
         let _ = oah_core::supervisor::complete_worker_if_running(
             &env,
             oah_core::supervisor::protocol::CompleteWorkerParams {

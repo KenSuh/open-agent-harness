@@ -123,8 +123,9 @@ pub fn run(matches: &ArgMatches, no_supervisor: bool) -> ExitCode {
             .cloned()
             .collect::<Vec<_>>()
     };
+    let task = value("task").expect("required task");
     let request = LeaseStart {
-        task: value("task").expect("required task"),
+        task,
         agent: value("agent").expect("required agent"),
         note: value("note").expect("default note"),
         ttl_hours: *matches.get_one::<f64>("ttl-hours").expect("default TTL"),
@@ -140,12 +141,14 @@ pub fn run(matches: &ArgMatches, no_supervisor: bool) -> ExitCode {
         Ok(result) => {
             if !no_sup {
                 let opts = oah_core::supervisor::ClientOptions {
+                    project_root: Some(result.root.clone()),
                     no_supervisor: false,
                     ..Default::default()
                 };
-                let _ = oah_core::supervisor::ensure_started_with(
+                let _ = oah_core::supervisor::checkin::sync_lease_session(
                     &env,
-                    oah_core::supervisor::StartReason::AutoCli,
+                    &result.root,
+                    task,
                     &opts,
                 );
             }

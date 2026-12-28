@@ -993,6 +993,10 @@ async fn call_worker_status(env: &Env, config: &McpServerConfig, args: WorkerSta
     let include_alerts = args.include_alerts.unwrap_or(true);
     let project_id = scoped_project_id(env, config, args.project.as_deref(), &project_root);
 
+    if project_id.is_some() {
+        let _ = super::checkin::reconcile_project_leases_async(env, &project_root, &opts).await;
+    }
+
     let resp = match request_once(
         &cfg.instance_key,
         env,
@@ -1171,6 +1175,10 @@ async fn call_lease_status(env: &Env, config: &McpServerConfig, args: LeaseStatu
         Ok(l) => l,
         Err(err) => return tool_error(err.code(), &err.message()),
     };
+
+    // Reconcile active leases before querying Supervisor so `bound_worker_ids` is populated
+    // even when `oah_lease_status` is called before `oah_worker_status`.
+    let _ = super::checkin::reconcile_project_leases_async(env, &project_root, &opts).await;
 
     // Query active workers from Supervisor (best-effort if daemon is running) to populate `bound_worker_ids`.
     let active_workers = match EffectiveSupervisorConfig::resolve(

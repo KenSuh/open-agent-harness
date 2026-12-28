@@ -128,7 +128,7 @@ fn parse<'a>(args: &[&'a str]) -> Result<Option<Options<'a>>, String> {
     }))
 }
 
-pub fn run(args: &[OsString]) -> ExitCode {
+pub fn run(args: &[OsString], no_supervisor_global: bool) -> ExitCode {
     let args = args
         .iter()
         .map(|arg| arg.to_str())
@@ -139,12 +139,34 @@ pub fn run(args: &[OsString]) -> ExitCode {
             super::USAGE,
         );
     };
+    let mut no_supervisor = no_supervisor_global;
+    let mut filtered = Vec::with_capacity(args.len());
+    let mut past_sep = false;
+    let mut expects_value = false;
+    for arg in args {
+        if past_sep {
+            filtered.push(arg);
+        } else if expects_value {
+            expects_value = false;
+            filtered.push(arg);
+        } else if arg == "--" {
+            past_sep = true;
+            filtered.push(arg);
+        } else if arg == "--no-supervisor" {
+            no_supervisor = true;
+        } else {
+            if !arg.contains('=') && option_name(arg).is_some_and(|opt| OPTIONS.contains(&opt)) {
+                expects_value = true;
+            }
+            filtered.push(arg);
+        }
+    }
     let Options {
         task,
         agent,
         reason,
         force,
-    } = match parse(&args) {
+    } = match parse(&filtered) {
         Ok(Some(options)) => options,
         Ok(None) => return stdout(&help()),
         Err(error) => return diagnostic(&error, super::USAGE),
@@ -154,9 +176,27 @@ pub fn run(args: &[OsString]) -> ExitCode {
         Err(error) => return diagnostic(&error.to_string(), super::ENVIRONMENT),
     };
     match release_lease(&env, task, agent, reason, force) {
-        Ok(holder) => stdout(&format!(
-            "OAH_LEASE_RELEASED task={task} holder={holder} by={agent}\n"
-        )),
+        Ok(holder) => {
+            if !no_supervisor && let Ok(project) = oah_core::paths::locate_project(&env, env.cwd())
+            {
+                let opts = oah_core::supervisor::ClientOptions {
+                    project_root: Some(project.root.clone()),
+                    no_supervisor: false,
+                    ..Default::default()
+                };
+                oah_core::supervisor::checkin::release_lease_session(
+                    &env,
+                    &project.root,
+                    task,
+                    agent,
+                    reason,
+                    &opts,
+                );
+            }
+            stdout(&format!(
+                "OAH_LEASE_RELEASED task={task} holder={holder} by={agent}\n"
+            ))
+        }
         Err(error) => diagnostic(
             &error.to_string(),
             match error.code() {

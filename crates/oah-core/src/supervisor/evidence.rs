@@ -126,8 +126,16 @@ pub fn check_evidence(
     }
 
     // 2. Scope compliance check (git status + staged files vs bound lease scope)
+    // When the bound lease belongs to a linked git worktree, evaluate working-tree
+    // changes and task gate ledgers against that worktree rather than the main checkout.
+    let work_root: PathBuf = bound_lease
+        .as_ref()
+        .map(|l| PathBuf::from(&l.worktree))
+        .filter(|p| p.is_absolute() && p.is_dir())
+        .unwrap_or_else(|| root.to_path_buf());
+
     if let Some(ref lease) = bound_lease {
-        let changed = collect_working_tree_changes(root);
+        let changed = collect_working_tree_changes(&work_root);
         let scope_refs: Vec<&str> = lease.scope.iter().map(String::as_str).collect();
         let outside: Vec<String> = scope::outside(&scope_refs, changed.iter().map(String::as_str))
             .into_iter()
@@ -169,11 +177,11 @@ pub fn check_evidence(
         });
     }
 
-    // 3. Rules drift check
+    // 3. Rules drift check (evaluate against the lease's worktree when present)
     let mut non_strict_project_cfg = cfg.project.clone();
     non_strict_project_cfg.strict_rules = false;
     non_strict_project_cfg.strict_context_mode_option_a = false;
-    let mut bundle_req = InjectionRequest::new(root.clone(), EngineId::Codex);
+    let mut bundle_req = InjectionRequest::new(work_root.clone(), EngineId::Codex);
     bundle_req.task = Some(req.task.clone());
     bundle_req.include_body = false;
     let bundle = InjectionPlanner::build(env, &non_strict_project_cfg, &bundle_req)?;
@@ -239,7 +247,10 @@ pub fn check_evidence(
     }
 
     // 5. Gate ledger & raw-evidence verification
-    let ledger_paths = resolve_task_ledgers(root, &req.task, bound_lease.as_ref());
+    let mut ledger_paths = resolve_task_ledgers(&work_root, &req.task, bound_lease.as_ref());
+    if ledger_paths.is_empty() && work_root != *root {
+        ledger_paths = resolve_task_ledgers(root, &req.task, bound_lease.as_ref());
+    }
     if ledger_paths.is_empty() {
         if req.strict {
             record_fail(codes::SUP_EVIDENCE_INCOMPLETE);
@@ -273,7 +284,8 @@ pub fn check_evidence(
 
         for path in &ledger_paths {
             let rel = path
-                .strip_prefix(root)
+                .strip_prefix(&work_root)
+                .or_else(|_| path.strip_prefix(root))
                 .map(|p| p.to_string_lossy().replace('\\', "/"))
                 .unwrap_or_else(|_| path.display().to_string());
             ref_paths.push(rel.clone());

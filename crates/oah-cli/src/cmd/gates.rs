@@ -79,8 +79,8 @@ pub fn command() -> Command {
 
 type Failure = (u8, String);
 
-pub fn run(matches: &ArgMatches) -> ExitCode {
-    match execute(matches) {
+pub fn run(matches: &ArgMatches, no_supervisor: bool) -> ExitCode {
+    match execute(matches, no_supervisor) {
         Ok(code) => code,
         Err((code, diagnostic)) => {
             eprintln!("{diagnostic}");
@@ -89,7 +89,7 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
     }
 }
 
-fn execute(matches: &ArgMatches) -> Result<ExitCode, Failure> {
+fn execute(matches: &ArgMatches, no_supervisor: bool) -> Result<ExitCode, Failure> {
     let (action, args) = matches.subcommand().expect("gate action is required");
     let env = Env::from_process().map_err(environment)?;
     let not_a_repo = || {
@@ -167,6 +167,7 @@ fn execute(matches: &ArgMatches) -> Result<ExitCode, Failure> {
             args.get_flag("approve"),
             timeout,
             commit_ledgers,
+            no_supervisor,
         );
     }
     status(&env, &project, &path, task, tools, &settings)
@@ -193,6 +194,7 @@ fn check(
     approve: bool,
     timeout: i64,
     commit_ledgers: bool,
+    no_supervisor: bool,
 ) -> Result<ExitCode, Failure> {
     let task = command.task;
     let report = command.run(path, approve, timeout).map_err(|error| {
@@ -243,17 +245,37 @@ fn check(
         }
         let handoff = ids(Action::Abandoned);
         if handoff.is_empty() {
+            let run_count = ids(Action::Run).len();
+            let attest_count = ids(Action::Attest).len();
+            let carry_count = ids(Action::Carry).len();
+            notify_supervisor_gates_check(
+                command.env,
+                command.project,
+                task,
+                true,
+                format!(
+                    "Gates check passed for task '{task}' (run={run_count}, attest={attest_count}, carry={carry_count})."
+                ),
+                None,
+                no_supervisor,
+            );
             println!(
-                "OAH_GATES_CHECKED task={task} run={} attest={} carry={}",
-                ids(Action::Run).len(),
-                ids(Action::Attest).len(),
-                ids(Action::Carry).len()
+                "OAH_GATES_CHECKED task={task} run={run_count} attest={attest_count} carry={carry_count}"
             );
             return Ok(ExitCode::SUCCESS);
         }
+        let abandoned = handoff.join(",");
+        notify_supervisor_gates_check(
+            command.env,
+            command.project,
+            task,
+            false,
+            format!("Gates check requires handoff for task '{task}': abandoned={abandoned}."),
+            Some(abandoned.clone()),
+            no_supervisor,
+        );
         println!(
-            "OAH_GATES_HANDOFF_REQUIRED task={task} abandoned={}: these gates were abandoned; name them in your report and hand them to the owner",
-            handoff.join(",")
+            "OAH_GATES_HANDOFF_REQUIRED task={task} abandoned={abandoned}: these gates were abandoned; name them in your report and hand them to the owner"
         );
         return Ok(ExitCode::from(super::REFUSED));
     }
@@ -264,6 +286,15 @@ fn check(
         .map(|(id, action)| format!("{id}({})", action.as_str()))
         .collect::<Vec<_>>()
         .join(",");
+    notify_supervisor_gates_check(
+        command.env,
+        command.project,
+        task,
+        false,
+        format!("Gates check unmet for task '{task}': {open}."),
+        Some(open.clone()),
+        no_supervisor,
+    );
     println!("OAH_GATES_UNMET task={task} gates={open}");
     if report.approval_required() {
         println!(
@@ -285,6 +316,105 @@ fn check(
 
 fn gate_refusal(error: &ToolError) -> bool {
     error.code.starts_with("OAH_GATES_") || error.code.starts_with("OAH_DESIGN_")
+}
+
+/// Best-effort notifies a running Supervisor daemon about a `oah gates check` outcome:
+/// heartbeats any active worker bound to `(project_id, task)` and records an
+/// `EvidencePassed` / `EvidenceFailed` event without ever auto-starting a stopped daemon.
+fn notify_supervisor_gates_check(
+    env: &Env,
+    project: &Project,
+    task: &str,
+    passed: bool,
+    summary: String,
+    unmet: Option<String>,
+    no_supervisor: bool,
+) {
+    if no_supervisor {
+        return;
+    }
+    let opts = oah_core::supervisor::ClientOptions {
+        project_root: Some(project.root.clone()),
+        no_supervisor: false,
+        ..Default::default()
+    };
+    let Ok(cfg) = oah_core::supervisor::config::EffectiveSupervisorConfig::resolve(
+        env,
+        Some(&project.root),
+        false,
+        false,
+    ) else {
+        return;
+    };
+    if !cfg.project.enabled
+        || matches!(
+            cfg.opt_out_reason(env, oah_core::supervisor::StartReason::AutoCli),
+            Some(
+                oah_core::supervisor::config::OptOutSource::CliFlag
+                    | oah_core::supervisor::config::OptOutSource::EnvVar
+                    | oah_core::supervisor::config::OptOutSource::ProjectConfig
+            )
+        )
+    {
+        return;
+    }
+    let project_id = oah_core::supervisor::checkin::resolve_project_id(env, &project.root);
+    let Ok(Some(snapshot)) =
+        oah_core::supervisor::status_if_running(env, project_id.clone(), Some(0), &opts)
+    else {
+        return;
+    };
+    let worker_id = snapshot
+        .workers
+        .iter()
+        .find(|w| w.state.is_active() && w.task == task)
+        .map(|w| w.worker_id.clone());
+    if let Some(ref wid) = worker_id {
+        let _ = oah_core::supervisor::heartbeat_worker(
+            env,
+            oah_core::supervisor::protocol::HeartbeatParams {
+                worker_id: wid.clone(),
+                note: Some(summary.clone()),
+                lease_expires_at: None,
+            },
+            &opts,
+        );
+    }
+    let (severity, kind, code, action) = if passed {
+        (
+            oah_core::supervisor::protocol::EventSeverity::Info,
+            oah_core::supervisor::protocol::EventKind::EvidencePassed,
+            None,
+            None,
+        )
+    } else {
+        (
+            oah_core::supervisor::protocol::EventSeverity::Warn,
+            oah_core::supervisor::protocol::EventKind::EvidenceFailed,
+            Some(oah_core::error::codes::SUP_EVIDENCE_INCOMPLETE.to_string()),
+            Some(format!(
+                "Inspect unmet gates and re-run `oah gates check {task} --approve`."
+            )),
+        )
+    };
+    let _ = oah_core::supervisor::record_event_if_running(
+        env,
+        oah_core::supervisor::protocol::RecordEventParams {
+            project_id,
+            worker_id,
+            task: Some(task.to_string()),
+            severity,
+            kind,
+            code,
+            summary,
+            recommended_action: action,
+            details: serde_json::json!({
+                "passed": passed,
+                "unmet": unmet,
+            }),
+        },
+        &opts,
+    );
 }
 
 fn create(path: &Path, task: &str) -> Result<ExitCode, Failure> {

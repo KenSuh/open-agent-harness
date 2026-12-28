@@ -549,4 +549,54 @@ describe("SupervisorView", () => {
       vi.useRealTimers();
     }
   });
+
+  it("matches live events against canonical status.project_id for worktrees and renders dash for lease-tracked pid", async () => {
+    const leaseWorker = sampleWorker({
+      worker_id: "wrk_lease_1",
+      origin: "external",
+      multiplexer: "orca",
+      external_id: "lease:abc123",
+      project_id: "canonical-repo-id",
+      task: "style-reference-pipeline",
+      pid: null,
+    });
+    const detail: WorkerDetail = {
+      summary: leaseWorker,
+      cwd: "~/orca/workspaces/sample/style-reference-pipeline",
+      worktree: "~/orca/workspaces/sample/style-reference-pipeline",
+      scope: ["repo"],
+      last_note: null,
+      alerts: [],
+    };
+    const mock = createMockSupervisor(
+      { ...runningStatus([leaseWorker]), project_id: "canonical-repo-id" },
+      { wrk_lease_1: detail },
+    );
+
+    const host = await mount(
+      <I18nProvider locale="en">
+        <SupervisorView transport={mock.transport} projectId="worktree-folder-id" />
+      </I18nProvider>,
+    );
+    await flush();
+
+    // Live event keyed by canonical repo project_id matches even when UI opened a linked worktree.
+    await emit(() =>
+      mock.emitEvent(
+        sampleAlert({
+          seq: 77,
+          project_id: "canonical-repo-id",
+          worker_id: "wrk_lease_1",
+          task: "style-reference-pipeline",
+        }),
+      ),
+    );
+    expect(host.querySelector('[data-alert-seq="77"]')).not.toBeNull();
+
+    // Inspector shows em-dash for lease-tracked workers with no single PID.
+    await click(host.querySelector('[data-inspect-worker="wrk_lease_1"]')!);
+    await flush();
+    const drawer = host.querySelector('[data-supervisor-drawer="wrk_lease_1"]');
+    expect(drawer?.textContent).toContain("—");
+  });
 });

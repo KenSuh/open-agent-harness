@@ -3,6 +3,7 @@ pub(super) mod paths;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use num_bigint::BigUint;
@@ -29,6 +30,7 @@ pub struct LeaseRenewal<'a> {
 
 #[derive(Debug)]
 pub struct RenewedLease {
+    pub root: PathBuf,
     pub scope: Vec<String>,
     pub expires_at: String,
 }
@@ -47,7 +49,14 @@ pub fn renew_lease(env: &Env, request: LeaseRenewal<'_>) -> Result<RenewedLease,
         true,
         None,
         |document| {
-            let (publication, result) = prepare(&document, &request, scopes, gates, ttl)?;
+            let (publication, result) = prepare(
+                &document,
+                &request,
+                scopes,
+                gates,
+                ttl,
+                project.root.clone(),
+            )?;
             renewed = Some(result);
             Ok::<_, LeaseWriteError>(Some(publication))
         },
@@ -86,6 +95,7 @@ fn prepare(
     scopes: Vec<String>,
     gates: Vec<String>,
     ttl: Duration,
+    root: PathBuf,
 ) -> Result<(transaction::Publication<Event>, RenewedLease), LeaseWriteError> {
     let record = document
         .records
@@ -141,7 +151,11 @@ fn prepare(
     let event = lease.event(request, &expires_at, generation, &old_scope, &scope, &gates)?;
     Ok((
         transaction::Publication { state, event },
-        RenewedLease { scope, expires_at },
+        RenewedLease {
+            root,
+            scope,
+            expires_at,
+        },
     ))
 }
 
