@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
+use regex::RegexSet;
 use serde_json::{Map, Value, json};
 
 use crate::fsx::skill_publish::Folder;
@@ -8,13 +9,14 @@ use crate::paths::Env;
 
 use super::build_data::{is_text, scan::LexicalScan};
 use super::default_branch::{DefaultBranch, State};
-use super::desktop::query::rows::{Rows, needles};
+use super::desktop::query::rows::{Rows, db_glob, needles};
 use super::query_rows::{
     self, Ambiguity, FoundIn, QueryError, QueryOptions, QuerySettings, Row, normalize_entity,
 };
 use super::{
     Budget, CONTENT_LIMIT, Ctx, DEADLINE, Error, Gate, Located, MAX_PATH_BYTES, MAX_RECORDS, git,
-    index_inputs, input_error, locate, lower_hex, revision, selected, status_paths,
+    index_inputs, input_error, is_binary_asset_path, locate, lower_hex, revision, selected,
+    status_paths,
 };
 
 pub struct Request<'a> {
@@ -226,6 +228,11 @@ impl Reader<'_> {
             }
             Ok(())
         };
+        let db_paths = RegexSet::new(settings.db_globs.iter().map(|glob| db_glob(glob)))
+            .map_err(|_| Error::Limit)?;
+        let skip_binary = |path: &str| {
+            (path.contains('\n') || !db_paths.is_match(path)) && is_binary_asset_path(path)
+        };
         match source {
             Source::Worktree => {
                 let observed = git.observe(self.timeout, None)?;
@@ -233,6 +240,9 @@ impl Reader<'_> {
                 let (_, untracked) = status_paths(&observed.status)?;
                 for path in files.keys() {
                     budget.visit(1)?;
+                    if skip_binary(path) {
+                        continue;
+                    }
                     if (tracked.contains_key(path) || untracked.contains(path.as_str()))
                         && let Located::File(dir, name) = locate(&gate.worktree.folder, path)?
                     {
@@ -244,7 +254,7 @@ impl Reader<'_> {
                 let reader = Self::committed(&git, commit, branch)?;
                 let tree = reader.tree(commit, self.timeout)?;
                 let (mut paths, _) = revision::tree_files(&tree, commit.len(), gate)?;
-                paths.retain(|path, _| files.contains_key(*path));
+                paths.retain(|path, _| files.contains_key(*path) && !skip_binary(path));
                 revision::visit_blobs(&reader, commit, &paths, self.timeout, &mut budget, scan)?;
             }
         }

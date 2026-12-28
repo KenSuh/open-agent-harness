@@ -484,7 +484,7 @@ pub(in crate::skills::toolkit) fn build_copy(
     let upstream: Value =
         serde_json::from_slice(bytes(data, UPSTREAM).ok_or_else(|| changed(destination))?)
             .map_err(|error| invalid(error.to_string()))?;
-    if upstream_commit_from(&upstream).map_err(&invalid)? != commit {
+    if upstream_commit_from(&upstream).map_err(invalid)? != commit {
         return Err(changed(destination));
     }
     let record = upstream.as_object().expect("validated toolkit receipt");
@@ -506,7 +506,7 @@ pub(in crate::skills::toolkit) fn build_copy(
     } else {
         format!("{skill}/")
     };
-    let executable_paths = strings(record, "executables").map_err(&invalid)?;
+    let executable_paths = strings(record, "executables").map_err(invalid)?;
     let mut executables: BTreeSet<_> = executable_paths
         .iter()
         .filter_map(|name| name.strip_prefix(&prefix).map(str::to_owned))
@@ -515,7 +515,7 @@ pub(in crate::skills::toolkit) fn build_copy(
         .as_str()
         .expect("validated license path");
     let mut extras = vec![license];
-    extras.extend(strings(record, "notice_files").map_err(&invalid)?);
+    extras.extend(strings(record, "notice_files").map_err(invalid)?);
     for &path in &extras {
         if !target.contains_key(basename(path)) {
             let file = data
@@ -594,7 +594,7 @@ fn verify_skill(payload: &Payload, path: &Path) -> Result<(), InstallError> {
     let path = path.display();
     let text = std::str::from_utf8(bytes(payload, "SKILL.md").expect("checked SKILL.md"))
         .map_err(|error| invalid(format!("{path}: cannot be read as UTF-8 ({error})")))?;
-    frontmatter::metadata(text, &path.to_string()).map_err(&invalid)?;
+    frontmatter::metadata(text, &path.to_string()).map_err(invalid)?;
     let start = text
         .get(3..)
         .and_then(|tail| tail.find("---"))

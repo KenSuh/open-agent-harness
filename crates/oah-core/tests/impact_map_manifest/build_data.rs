@@ -301,3 +301,101 @@ fn complete_data_matches_release_for_initial_and_refreshed_worktrees() {
     assert_eq!(data, expected["full"]);
     assert_eq!(snapshot(&repo, None), (current, data));
 }
+
+#[test]
+fn large_binary_media_and_fonts_bypass_text_capture_limit() {
+    use oah_core::project_tools::impact_map_manifest::snapshot as revision_snapshot;
+    use oah_core::project_tools::impact_map_store::MAP_LIMIT;
+
+    let repo = fixture();
+    let half_plus = (MAP_LIMIT as u64 / 2) + (1 << 20);
+    for rel in ["apps/web/public/showreel.mp4", "apps/web/public/hero.png"] {
+        let path = repo.root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let file = fs::File::create(&path).unwrap();
+        file.set_len(half_plus).unwrap();
+    }
+    repo.git([
+        "add",
+        "apps/web/public/showreel.mp4",
+        "apps/web/public/hero.png",
+    ]);
+    repo.git(["commit", "-m", "add large binary media"]);
+
+    let untracked_mp4 = repo.root.join("apps/web/public/draft.mp4");
+    fs::File::create(&untracked_mp4)
+        .unwrap()
+        .set_len(half_plus)
+        .unwrap();
+
+    let (session, id) = repo.open(&repo.root, None);
+    let cancel = CancelToken::new();
+    let ctx = session.ctx(&cancel, &NoProgress);
+
+    let current =
+        capture(&ctx, &id, LEGACY).expect("capture with >64MiB binary assets must succeed");
+    assert!(current.inputs.contains_key("apps/web/public/showreel.mp4"));
+    assert!(current.inputs.contains_key("apps/web/public/draft.mp4"));
+    assert!(
+        current.inputs["apps/web/public/draft.mp4"].starts_with("sha256:"),
+        "untracked binary asset must still be fingerprinted via streaming sha256"
+    );
+
+    let built = build_data(&ctx, &id, &current, LEGACY, None)
+        .expect("build_data with >64MiB binary assets must succeed");
+    assert_eq!(built["files"]["apps/web/public/showreel.mp4"], "code");
+    assert_eq!(built["files"]["apps/web/public/hero.png"], "code");
+    assert_eq!(built["files"]["apps/web/public/draft.mp4"], "code");
+    assert_eq!(built["files"]["src/alpha.py"], "code");
+
+    let rev = revision_snapshot(&ctx, &id, "HEAD", LEGACY)
+        .expect("revision snapshot with >64MiB binary assets must succeed");
+    assert_eq!(rev.data["files"]["apps/web/public/showreel.mp4"], "code");
+    assert_eq!(rev.data["files"]["apps/web/public/hero.png"], "code");
+}
+
+#[test]
+fn exclude_globs_omits_matched_paths_and_preserves_legacy_tool_when_empty() {
+    use oah_core::project_tools::impact_map_manifest::snapshot as revision_snapshot;
+
+    let repo = fixture();
+    put(
+        &repo.root,
+        "public/showcase/big.txt",
+        b"large generated text\n",
+    );
+    repo.git(["add", "public/showcase/big.txt"]);
+    repo.git(["commit", "-m", "add showcase file"]);
+
+    let (session, id) = repo.open(&repo.root, None);
+    let cancel = CancelToken::new();
+    let ctx = session.ctx(&cancel, &NoProgress);
+    let baseline = capture(&ctx, &id, LEGACY).unwrap();
+    assert!(baseline.inputs.contains_key("public/showcase/big.txt"));
+
+    // Empty exclude_globs must preserve the exact legacy tool identity.
+    put(
+        &repo.root,
+        ".oah/config.toml",
+        b"[impact]\nhistory_limit = 3\nsql_dialect = 'postgres'\nexclude_globs = []\n",
+    );
+    let empty_cfg = capture(&ctx, &id, LEGACY).unwrap();
+    assert_eq!(empty_cfg.manifest.tool, baseline.manifest.tool);
+
+    // Non-empty exclude_globs excludes matched paths across worktree and revision snapshots.
+    put(
+        &repo.root,
+        ".oah/config.toml",
+        b"[impact]\nhistory_limit = 3\nsql_dialect = 'postgres'\nexclude_globs = ['public/showcase/**']\n",
+    );
+    let filtered = capture(&ctx, &id, LEGACY).unwrap();
+    assert_ne!(filtered.manifest.tool, baseline.manifest.tool);
+    assert!(!filtered.inputs.contains_key("public/showcase/big.txt"));
+    let built = build_data(&ctx, &id, &filtered, LEGACY, None).unwrap();
+    assert!(built["files"].get("public/showcase/big.txt").is_none());
+    assert_eq!(built["files"]["src/alpha.py"], "code");
+
+    let rev = revision_snapshot(&ctx, &id, "HEAD", LEGACY).unwrap();
+    assert!(rev.data["files"].get("public/showcase/big.txt").is_none());
+    assert_eq!(rev.data["files"]["src/alpha.py"], "code");
+}

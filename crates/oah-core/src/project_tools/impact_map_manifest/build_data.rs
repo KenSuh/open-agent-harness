@@ -11,7 +11,7 @@ use super::desktop::query::rows::db_glob;
 use super::settings::Settings;
 use super::{
     Budget, CONTENT_LIMIT, Ctx, Current, DEADLINE, Error, Gate, Generator, Located, MAX_RECORDS,
-    file_key, git, locate, lower_hex, records, sample, selected,
+    file_key, git, input_error, is_binary_asset_path, locate, lower_hex, records, sample, selected,
 };
 
 pub(super) mod scan;
@@ -64,6 +64,17 @@ pub fn build_data(
             return Err(Error::ChangedDuringCapture);
         };
         let sql_file = data.db_paths.is_match(path);
+        if !sql_file && is_binary_asset_path(path) {
+            if expected.starts_with("sha256:") {
+                if budget.hash_binary(&dir, leaf)? != *expected {
+                    return Err(Error::ChangedDuringCapture);
+                }
+            } else {
+                dir.check_working_file(leaf).map_err(input_error)?;
+            }
+            data.add_binary(path);
+            continue;
+        }
         let bytes = budget.read(
             &dir,
             leaf,
@@ -134,6 +145,16 @@ impl<'a> Data<'a> {
             sql: BTreeMap::new(),
             sql_left: SQL_LIMIT,
         })
+    }
+
+    pub(super) fn add_binary(&mut self, path: &'a str) {
+        let kind = self
+            .kinds
+            .matches(path)
+            .iter()
+            .next()
+            .map_or("code", |i| self.kind_names[i]);
+        self.files.insert(path, kind);
     }
 
     pub(super) fn add(&mut self, path: &'a str, bytes: &[u8], sql: bool) -> Result<(), Error> {
