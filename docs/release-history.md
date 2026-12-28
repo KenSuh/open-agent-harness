@@ -4,6 +4,11 @@
 
 [README and current downloads](../README.md) · [Full release index on GitHub Releases](https://github.com/KenSuh/open-agent-harness/releases)
 
+## Auto-release of merged worktree leases and linked worktree Impact Map refresh in v1.9.8
+
+- Automatically detected and released stale active leases for linked Git worktrees whose feature branch has already merged into the integration branch (`main`/`master`/`trunk`/`develop`/`origin/HEAD`) using strict Git ancestry and merge-commit proofs (`is_lease_landed_on_main`, rejecting `git rebase` / `git merge --ff-only` and post-merge edits) with TOCTOU `lease_id`-pinned release (`release_lease_by_id`), while also reconciling on Desktop launch and releasing the pinned lease when killing a lease-synced worker from Supervisor UI.
+- Refreshed active linked Git worktree Impact Maps alongside the main checkout when clicking **Impact Map → Refresh** (deduplicated, selection-fenced, cancellation-aware, with a 15-second budget), and wired **Working → Check Again** to immediately re-fetch per-session impact freshness without remounting. [Full v1.9.8 release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.8)
+
 ## Automatic lease-session sync and worktree supervising in v1.9.7
 
 - Automatically synced active lease sessions (`oah start`, `oah renew`, `oah release`) into the built-in Supervisor daemon and reconciled pre-existing on-disk leases on Desktop, CLI (`oah supervisor status`), and MCP (`oah_worker_status`, `oah_lease_status`) reads without falsely completing expired leases or resurrecting operator-killed leases.
