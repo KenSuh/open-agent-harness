@@ -13,7 +13,6 @@ use crate::project_tools::{
 };
 use crate::tasks::{CancelToken, TaskKey};
 use crate::workflow::WorkflowError;
-#[cfg(not(any(target_os = "macos", windows)))]
 use std::path::PathBuf;
 
 #[cfg(any(target_os = "macos", windows))]
@@ -47,6 +46,61 @@ pub fn project_activity(
         project_id: request.project_id,
         report,
     })
+}
+
+fn valid_session_id(id: &str) -> bool {
+    id.len() <= 96
+        && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+}
+
+/// Force-releases a single pinned lease ID in the currently open project (verified against the
+/// active project selection and `lease_id`), returning the verified project root on success.
+pub fn project_release_lease(
+    ctx: &Ctx<'_>,
+    project_id: &str,
+    session_id: &str,
+    task: &str,
+) -> Result<PathBuf, crate::ErrorDto> {
+    use crate::Coded;
+
+    let to_dto = |err: Error| err.to_dto(ctx.env);
+    ctx.cancel.check().map_err(|e| to_dto(e.into()))?;
+    if !valid_session_id(session_id) || !crate::gates::valid_task(task) {
+        return Err(to_dto(RunnerError::Request.into()));
+    }
+    let held = ctx
+        .session
+        .project_pin()
+        .ok_or_else(|| to_dto(WorkflowError::NoProject.into()))?;
+    if held.project_id != project_id {
+        return Err(to_dto(WorkflowError::ProjectChanged.into()));
+    }
+    let pin = held.pin.as_ref().map_err(|e| to_dto(e.clone().into()))?;
+    pin.verify_selection().map_err(|e| to_dto(e.into()))?;
+    if !ctx.session.holds_selection(held.selection, project_id) {
+        return Err(to_dto(WorkflowError::ProjectChanged.into()));
+    }
+    let mut release_env = Env::new(&held.root).map_err(|e| to_dto(e.into()))?;
+    for (k, v) in ctx.env.vars() {
+        release_env.set(k, v);
+    }
+    crate::lease_document::release_lease_by_id(
+        &release_env,
+        task,
+        "oah-desktop",
+        "Released from OAH Desktop Working UI",
+        true,
+        session_id,
+    )
+    .map_err(|err| crate::ErrorDto {
+        code: err.code().to_string(),
+        message: crate::dto::display_text(&release_env, &err.message()),
+        hint: crate::error::hint_for(err.code()).map(str::to_string),
+    })?;
+    Ok(held.root)
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]

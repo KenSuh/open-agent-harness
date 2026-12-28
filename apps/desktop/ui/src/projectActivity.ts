@@ -83,6 +83,13 @@ export interface ProjectActivityReq {
   readonly input: ActivityInput;
 }
 
+/** The one argument `req` of `project_release_lease`. */
+export interface ReleaseLeaseReq {
+  readonly project_id: string;
+  readonly session_id: string;
+  readonly task: string;
+}
+
 export type ProjectActivityDto = ActivitySnapshotDto | ActivityImpactDto;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

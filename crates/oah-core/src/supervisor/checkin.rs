@@ -958,10 +958,12 @@ pub async fn reconcile_project_leases_async(
         return Ok(());
     };
 
-    // 0. Auto-release linked-worktree leases whose feature branch has already been merged into
-    //    the main checkout's default/integration branch (when no active managed worker or
-    //    explicit `oah checkin` worker owns that task). Runs blocking git probes off the Tokio
-    //    executor via `spawn_blocking`, and pins `lease_id` via `release_lease_by_id`.
+    // 0. Auto-release linked-worktree leases (both active and already-expired) whose feature
+    //    branch has already been merged into the main checkout's default/integration branch
+    //    (when no active managed worker or explicit `oah checkin` worker owns that task).
+    //    Unmerged expired leases fail `is_lease_landed_on_main` and stay visible as expired.
+    //    Runs blocking git probes off the Tokio executor via `spawn_blocking`, and pins
+    //    `lease_id` via `release_lease_by_id`.
     let protected_tasks: std::collections::BTreeSet<String> = snapshot
         .workers
         .iter()
@@ -973,7 +975,7 @@ pub async fn reconcile_project_leases_async(
         .collect();
     let candidate_leases: Vec<ActiveLeaseRecord> = leases
         .iter()
-        .filter(|l| !l.stale && !l.lease_id.is_empty() && !protected_tasks.contains(&l.task))
+        .filter(|l| !l.lease_id.is_empty() && !protected_tasks.contains(&l.task))
         .cloned()
         .collect();
     let (landed_reasons, landed_lease_ids) = if candidate_leases.is_empty() {

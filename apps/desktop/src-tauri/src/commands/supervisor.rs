@@ -178,7 +178,7 @@ fn resolve_cli_binary(env: &Env) -> Option<PathBuf> {
     None
 }
 
-fn client_options(env: &Env, project_root: Option<PathBuf>) -> ClientOptions {
+pub(crate) fn client_options(env: &Env, project_root: Option<PathBuf>) -> ClientOptions {
     ClientOptions {
         project_root,
         daemon_bin: resolve_cli_binary(env),
@@ -371,23 +371,57 @@ fn ensure_event_forwarder(env: Env, options: ClientOptions, app: AppHandle) {
     });
 }
 
+/// Reconciles active/merged leases for the currently open project against a running Supervisor
+/// daemon without auto-starting it. Safe to call from blocking background tasks.
+pub(crate) fn reconcile_active_project_sync(shell: &Shell) {
+    let env = shell.session.env().clone();
+    let Some(root) = active_project_root(shell) else {
+        return;
+    };
+    let options = client_options(&env, Some(root.clone()));
+    if options.daemon_bin.is_none() {
+        return;
+    }
+    let _ = supervisor::checkin::reconcile_project_leases(&env, &root, &options);
+}
+
+/// Spawns a non-blocking lease reconciliation pass for the currently open project and notifies
+/// the UI when complete.
+pub(crate) fn reconcile_active_project_background(shell: &Shell, app: AppHandle) {
+    let shell = Shell {
+        session: std::sync::Arc::clone(&shell.session),
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        reconcile_active_project_sync(&shell);
+        let _ = app.emit(SUPERVISOR_CHANGED, ());
+    });
+}
+
 /// Starts the Supervisor daemon asynchronously during OAH Desktop `setup()` (§3.2, §11.1).
 /// Never blocks window paint and never crashes Desktop startup when opted out or when
 /// no bundled/maintained CLI binary is available yet.
 pub(crate) fn ensure_started_on_launch(shell: &Shell, app: AppHandle) {
     let env = shell.session.env().clone();
-    let project_root = active_project_root(shell);
+    let session = std::sync::Arc::clone(&shell.session);
     tauri::async_runtime::spawn_blocking(move || {
-        let options = client_options(&env, project_root);
+        let initial_root = session.project().map(|open| open.project.root);
+        let options = client_options(&env, initial_root);
         if options.daemon_bin.is_none() {
             return;
         }
         if supervisor::ensure_started_with(&env, StartReason::DesktopLaunch, &options).is_ok() {
-            if let Some(ref root) = options.project_root {
-                let _ = supervisor::checkin::reconcile_project_leases(&env, root, &options);
+            // Re-read the active project after startup because `restore_recent` runs concurrently.
+            let current_root = session
+                .project()
+                .map(|open| open.project.root)
+                .or_else(|| options.project_root.clone());
+            let reconcile_options = client_options(&env, current_root.clone());
+            if let Some(ref root) = current_root {
+                let _ =
+                    supervisor::checkin::reconcile_project_leases(&env, root, &reconcile_options);
             }
             let _ = app.emit(SUPERVISOR_CHANGED, ());
-            ensure_event_forwarder(env, options, app);
+            ensure_event_forwarder(env, reconcile_options, app);
         }
     });
 }

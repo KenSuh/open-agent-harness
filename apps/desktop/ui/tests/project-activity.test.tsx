@@ -241,6 +241,75 @@ describe("Working", () => {
     expect(tabs().map((tab) => tab.getAttribute("data-session"))).toEqual(["o1"]);
     expect(t.activityRequests.filter((req) => req.input.kind === "impact").every((req) => req.project_id === other.id)).toBe(true);
   });
+
+  it("explains expired-session impact clearly without Open Impact Map and lets the user release the expired lease", async () => {
+    const t = createFakeTransport({ project: sampleProject });
+    let released = false;
+    t.override.projectActivity = async (req) => {
+      if (req.input.kind === "snapshot") {
+        return snapshot(req.project_id, {
+          sessions: released ? [] : [session("exp1", { task: "old-task", state: "expired" })],
+          gates: [],
+        });
+      }
+      return impact(req, { state: "unavailable", reason: "session-expired", changed: [] });
+    };
+    t.override.projectReleaseLease = async () => {
+      released = true;
+    };
+    await mount(<App transport={t} initialPage="working" />);
+    const block = document.querySelector<HTMLElement>('[data-impact-state="unavailable"]')!;
+    expect(block.hasAttribute("data-session-expired")).toBe(true);
+    expect(block.textContent).toContain("This session's lease has expired, so its impact is not shown.");
+    expect(block.textContent).not.toContain("trustworthy Impact Map");
+    expect(block.querySelector("button")).toBeNull();
+
+    const releaseBtn = document.querySelector<HTMLButtonElement>('[data-lead-release-lease="exp1"]')!;
+    expect(releaseBtn.textContent).toBe("Release Lease");
+    await click(releaseBtn);
+    await flush();
+    expect(t.releaseLeaseRequests).toEqual([
+      { project_id: sampleProject.id, session_id: "exp1", task: "old-task" },
+    ]);
+    expect(document.querySelector('[data-activity-state="empty"]')).not.toBeNull();
+    await unmount();
+
+    // Korean copy check
+    const ko = createFakeTransport({ project: sampleProject });
+    ko.override.settingsGet = async () => ({ ...sampleSettings, ui: { theme: "auto", quick_start_dismissed: true, language: "ko" } });
+    ko.override.projectActivity = async (req) =>
+      req.input.kind === "snapshot"
+        ? snapshot(req.project_id, { sessions: [session("exp1", { task: "old-task", state: "expired" })], gates: [] })
+        : impact(req, { state: "unavailable", reason: "session-expired", changed: [] });
+    await mount(<App transport={ko} initialPage="working" />);
+    await flush();
+    expect(document.querySelector('[data-impact-state="unavailable"]')?.textContent).toContain(
+      "이 세션의 리스가 만료되어 영향 범위를 표시하지 않습니다.",
+    );
+    expect(document.querySelector('[data-lead-release-lease="exp1"]')?.textContent).toBe("리스 해제");
+  });
+
+  it("refreshes Working automatically when supervisor-changed fires after background reconciliation", async () => {
+    const t = createFakeTransport({ project: sampleProject });
+    let reconciled = false;
+    t.override.projectActivity = async (req) => {
+      if (req.input.kind === "snapshot") {
+        return snapshot(req.project_id, {
+          sessions: reconciled ? [] : [session("exp1", { task: "landed-task", state: "expired" })],
+          gates: [],
+        });
+      }
+      return impact(req, { state: "unavailable", reason: "session-expired", changed: [] });
+    };
+    await mount(<App transport={t} initialPage="working" />);
+    expect(tabs().map((tab) => tab.getAttribute("data-session"))).toEqual(["exp1"]);
+
+    reconciled = true;
+    await emit(() => t.emitSupervisorChanged());
+    await flush();
+    expect(document.querySelector('[data-activity-state="empty"]')).not.toBeNull();
+    expect(tabs()).toHaveLength(0);
+  });
 });
 
 describe("Verification", () => {

@@ -511,19 +511,27 @@ function SessionImpact({ transport, projectId, session, sessions, refreshTick, o
   if (read.phase === "error") return <ErrorLine error={read.error} onRetry={retry} />;
   const impact = read.value;
   if (impact.state === "unavailable") {
+    const expired = !gone && (session.state === "expired" || impact.reason === "session-expired");
     return (
-      <div className="activity-empty" data-impact-state="unavailable" data-worktree-gone={gone ? "" : undefined}>
+      <div
+        className="activity-empty"
+        data-impact-state="unavailable"
+        data-worktree-gone={gone ? "" : undefined}
+        data-session-expired={expired ? "" : undefined}
+      >
         <p>
           {gone
             ? at("This session's worktree is missing or no longer registered, so its impact cannot be read here.")
-            : t("This project has no trustworthy Impact Map for this checkout, so no impact is shown.")}
+            : expired
+              ? at("This session's lease has expired, so its impact is not shown.")
+              : t("This project has no trustworthy Impact Map for this checkout, so no impact is shown.")}
         </p>
-        {impact.reason ? (
+        {impact.reason && !expired ? (
           <p className="muted">
             {t("Reason reported:")} <code translate="no">{impact.reason}</code>
           </p>
         ) : null}
-        {gone ? null : (
+        {gone || expired ? null : (
           <button type="button" className="tool-save" onClick={onOpenImpact}>
             {t("Open Impact Map")}
           </button>
@@ -736,6 +744,70 @@ export function WorkingView({ transport, projectId, activityReader, onOpenImpact
   const [read, again] = useActivitySnapshot(activityReader);
   const [impactTick, setImpactTick] = useState(0);
   const [chosen, setChosen] = useState<{ projectId: string; id: string } | null>(null);
+  const [releasingId, setReleasingId] = useState<string | null>(null);
+  const releasingRef = useRef<string | null>(null);
+  const [releaseError, setReleaseError] = useState<ErrorDto | null>(null);
+  const projectIdRef = useRef(projectId);
+  projectIdRef.current = projectId;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    releasingRef.current = null;
+    setReleasingId(null);
+    setReleaseError(null);
+  }, [projectId]);
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void transport
+      .onSupervisorChanged(() => {
+        if (!active || releasingRef.current !== null) return;
+        again();
+        setImpactTick((n) => n + 1);
+      })
+      .then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [transport, projectId, again]);
+
+  const handleRelease = useCallback(
+    async (target: SessionRow) => {
+      if (releasingRef.current !== null) return;
+      const targetProjectId = projectIdRef.current;
+      releasingRef.current = target.id;
+      setReleasingId(target.id);
+      setReleaseError(null);
+      try {
+        await transport.projectReleaseLease({
+          project_id: targetProjectId,
+          session_id: target.id,
+          task: target.task,
+        });
+        if (!mountedRef.current || projectIdRef.current !== targetProjectId) return;
+        again();
+        setImpactTick((n) => n + 1);
+      } catch (raw: unknown) {
+        if (!mountedRef.current || projectIdRef.current !== targetProjectId) return;
+        setReleaseError(toErrorDto(raw));
+      } finally {
+        if (mountedRef.current && projectIdRef.current === targetProjectId) {
+          releasingRef.current = null;
+          setReleasingId(null);
+        }
+      }
+    },
+    [again, transport],
+  );
   const sessions = read.phase === "ready" ? read.value.sessions : [];
   const ids = sessions.map((session) => session.id);
   // A choice made under another project, or of a lease no longer listed, falls back to the first active lease.
@@ -809,6 +881,17 @@ export function WorkingView({ transport, projectId, activityReader, onOpenImpact
                 {t("Evidence for this session ({count})", { count: gateCount(session.id) })}
                 <Icon name="right" size={14} />
               </button>
+              {session.state === "expired" ? (
+                <button
+                  type="button"
+                  className="more"
+                  data-release-lease={session.id}
+                  disabled={releasingId !== null}
+                  onClick={() => void handleRelease(session)}
+                >
+                  {releasingId === session.id ? at("Releasing…") : at("Release Lease")}
+                </button>
+              ) : null}
             </div>
             <SessionImpact
               key={projectId + ":" + session.id}
@@ -834,6 +917,7 @@ export function WorkingView({ transport, projectId, activityReader, onOpenImpact
         feature="lease"
         title={t("Who is working on what")}
         onCheck={() => {
+          setReleaseError(null);
           again();
           setImpactTick((n) => n + 1);
         }}
@@ -841,12 +925,22 @@ export function WorkingView({ transport, projectId, activityReader, onOpenImpact
         lede={t("When an agent starts work it leaves a lease on the scope it changes. See who holds what, and what that scope connects to on the Impact Map.")}
       />
       <ActivityRefreshing read={read} />
+      {releaseError ? <ErrorLine error={releaseError} /> : null}
       {expiredLead ? (
         <LeadCard icon="clock" tone="warn" label={t("Next step")} data={{ "data-lead": "expired" }}
           title={rich(t("The lease of {task} has expired"), { task: <span translate="no">{expiredLead.task}</span> })}
           text={t("Its time ran out without a renewal or a finish. The record stays until a person or an agent releases it; OAH does not release it by itself.")}>
           <button type="button" className="btn" onClick={() => choose(expiredLead.id)}>
             {t("Show This Session")}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            data-lead-release-lease={expiredLead.id}
+            disabled={releasingId !== null}
+            onClick={() => void handleRelease(expiredLead)}
+          >
+            {releasingId === expiredLead.id ? at("Releasing…") : at("Release Lease")}
           </button>
         </LeadCard>
       ) : null}

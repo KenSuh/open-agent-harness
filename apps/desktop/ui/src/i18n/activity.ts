@@ -107,8 +107,12 @@ export const activityKo = {
   "Hide List": "목록 접기",
   "This session's worktree is missing or no longer registered, so its impact cannot be read here.":
     "이 세션의 작업 폴더가 없거나 더는 등록돼 있지 않아 영향을 읽을 수 없습니다.",
+  "This session's lease has expired, so its impact is not shown.":
+    "이 세션의 리스가 만료되어 영향 범위를 표시하지 않습니다.",
   "This worktree is no longer on disk or no longer registered. The lease keeps its state until it is released.":
     "이 작업 폴더는 디스크에 없거나 더는 등록돼 있지 않습니다. 표시는 풀릴 때까지 상태를 그대로 유지합니다.",
+  "Release Lease": "리스 해제",
+  "Releasing…": "해제 중…",
   "Expires {time}": "만료 예정 {time}",
   "Expired {time}": "{time}에 만료됨",
 } as const;
