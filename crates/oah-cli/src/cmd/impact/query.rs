@@ -90,7 +90,7 @@ fn query(args: &Args<'_>) -> Result<Output, Failure> {
     let ctx = session.ctx(&cancel, &NoProgress);
     let project = open_project(&ctx)?;
     let config = Config::read(&ctx, &project.id, GENERATOR)?;
-    let root = Path::new(&project.root);
+    let root = project.root.as_path();
     let context = QueryContext {
         args,
         ctx: &ctx,
