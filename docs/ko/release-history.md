@@ -4,6 +4,11 @@
 
 [README 및 최신 버전 다운로드](../../README.ko.md) · [GitHub Releases에서 전체 버전 보기](https://github.com/KenSuh/open-agent-harness/releases)
 
+## v1.9.8 머지 완료 워크트리 리스 자동 정리 및 워크트리 영향 지도 동기화
+
+- 연결된 Git 워크트리 브랜치가 통합 브랜치(`main`/`master`/`trunk`/`develop`/`origin/HEAD`)에 이미 머지되었는데 `oah finish`/`oah release` 없이 종료되어 **작업 중**과 **슈퍼바이저**에 남아 있던 리스를 엄격한 Git 머지 증명(`is_lease_landed_on_main`: `rebase`/`ff-only`·머지 후 편집 배제)과 `lease_id` 고정 해제(`release_lease_by_id`)로 자동 정리하고, 데스크톱 실행 직후 동기화 및 슈퍼바이저 UI **강제 종료** 시 연결 리스 동시 해제를 추가했습니다.
+- **영향 지도 → 새로 고침** 실행 시 메인 체크아웃뿐 아니라 활성 리스를 가진 연결된 Git 워크트리의 영향 지도도 함께 갱신(중복 제거·선택 펜스·취소 인식·15초 예산)하고, **작업 중 → 다시 확인** 클릭 시 세션별 영향 지도 최신성도 즉시 다시 조회하도록 개선했습니다. [v1.9.8 전체 릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.8)
+
 ## v1.9.7 리스 세션 자동 슈퍼바이저 연동 및 워크트리 슈퍼바이징 강화
 
 - `oah start` · `oah renew` · `oah release` 실행 시 활성 리스 세션을 내장 슈퍼바이저 데몬에 자동 등록·갱신·종료하고, 데스크톱·CLI(`oah supervisor status`)·MCP(`oah_worker_status`·`oah_lease_status`) 조회 시 이미 진행 중인 리스도 자동 동기화하도록 개선했습니다(만료 리스 경보 보존 및 수동 Kill 리스 비부활 포함).
