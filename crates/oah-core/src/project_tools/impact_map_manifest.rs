@@ -38,7 +38,39 @@ const MAX_PATH_DEPTH: usize = 64;
 const MAX_RECORDS: usize = 200_000;
 const CONFIG_LIMIT: usize = 1 << 20;
 const CONTENT_LIMIT: usize = store::MAP_LIMIT;
+const BINARY_HASH_LIMIT: u64 = 512 << 20;
 const EXCLUDED: &str = "excluded-symlink";
+
+/// Returns `true` for well-known binary media, font, archive, and compiled asset extensions
+/// whose raw bytes are never lexically scanned by Impact Map. SVG is intentionally excluded
+/// because it is XML text and may contain references.
+pub(super) fn is_binary_asset_path(path: &str) -> bool {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let Some((stem, ext)) = file.rsplit_once('.') else {
+        return false;
+    };
+    if stem.is_empty() || ext.is_empty() || ext.len() > 10 {
+        return false;
+    }
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        // Video
+        "mp4" | "mov" | "webm" | "mkv" | "avi" | "m4v" | "flv" | "wmv" | "ogv"
+        // Audio
+        | "mp3" | "wav" | "flac" | "aac" | "m4a" | "ogg" | "opus" | "wma"
+        // Raster images & icons
+        | "png" | "jpg" | "jpeg" | "webp" | "gif" | "ico" | "bmp" | "tif" | "tiff"
+        | "avif" | "heic" | "heif" | "psd" | "icns"
+        // Fonts
+        | "otf" | "ttf" | "woff" | "woff2" | "eot"
+        // Documents, archives, installers & compiled binaries
+        | "pdf" | "zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "7z" | "rar"
+        | "dmg" | "exe" | "msi" | "deb" | "rpm" | "appimage" | "pkg" | "apk" | "ipa"
+        | "wasm" | "so" | "dylib" | "dll" | "a" | "lib" | "o" | "obj" | "pyc" | "class"
+        | "jar" | "bin" | "dat" | "sqlite" | "db" | "glb" | "fbx" | "blend"
+        | "lottie"
+    )
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -84,7 +116,9 @@ impl Coded for Error {
             Self::Selection(err) => return err.message(),
             Self::Cancelled => "The Impact Map capture was cancelled.",
             Self::TimedOut => "The Impact Map inputs could not be captured before the deadline.",
-            Self::Limit => "The Impact Map inputs exceed the capture limits.",
+            Self::Limit => {
+                "The Impact Map inputs exceed the capture limits (64 MiB text / 512 MiB per binary file). Exclude large non-code paths with [impact] exclude_globs in .oah/config.toml."
+            }
             Self::ChangedDuringCapture => {
                 "The Impact Map inputs changed during capture. Retry in a stable worktree."
             }
@@ -332,8 +366,12 @@ fn sample(
         remaining_entries: MAX_RECORDS,
     };
     let (settings, config_digest) = read_settings(gate, generator, &mut budget)?;
+    let excludes = settings.exclude_matcher()?;
     let observed = git.observe(settings.timeout, history.then_some(settings.history_limit))?;
-    let keep = |path: &str| !state.is_some_and(|prefix| Path::new(path).starts_with(prefix));
+    let keep = |path: &str| {
+        !state.is_some_and(|prefix| Path::new(path).starts_with(prefix))
+            && !excludes.as_ref().is_some_and(|re| re.is_match(path))
+    };
 
     let mut inputs = index_inputs(&observed.index, observed.head.len(), keep)?;
     let (dirty_paths, untracked_paths) = status_paths(&observed.status)?;
@@ -452,6 +490,20 @@ impl Budget<'_> {
         self.gate.remaining()?;
         Ok(bytes)
     }
+
+    fn hash_binary(&self, dir: &Folder, name: &str) -> Result<String, Error> {
+        self.gate.remaining()?;
+        dir.check().map_err(input_error)?;
+        let Some(hex) = dir
+            .sha256_working_file(name, BINARY_HASH_LIMIT)
+            .map_err(input_error)?
+        else {
+            return Err(Error::Limit);
+        };
+        dir.check().map_err(input_error)?;
+        self.gate.remaining()?;
+        Ok(format!("sha256:{hex}"))
+    }
 }
 
 fn input_error(err: PublishError) -> Error {
@@ -524,6 +576,9 @@ fn working_key(
 ) -> Result<Option<String>, Error> {
     budget.visit(1)?;
     match locate(root, path)? {
+        Located::File(dir, name) if is_binary_asset_path(path) => {
+            Ok(Some(budget.hash_binary(&dir, name)?))
+        }
         Located::File(dir, name) => Ok(Some(file_key(&budget.read(&dir, name, CONTENT_LIMIT)?))),
         Located::Link => Ok(Some(EXCLUDED.into())),
         Located::Absent | Located::Blocked | Located::Folder | Located::Special => Ok(None),

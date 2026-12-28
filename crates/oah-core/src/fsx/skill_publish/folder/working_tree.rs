@@ -127,6 +127,58 @@ impl Folder {
         self.check()?;
         Ok(data)
     }
+
+    /// Verify a working-tree file is a safe regular file (no symlink/hardlink/cross-volume bypass)
+    /// without reading its contents.
+    pub(crate) fn check_working_file(&self, name: &str) -> Result<()> {
+        component(name)?;
+        self.check()?;
+        let _file = self.dir.regular(name, super::FileAccess::ReadShared)?;
+        self.check()?;
+        Ok(())
+    }
+
+    /// Stream-hash a regular working-tree file with SHA-256 without buffering the full file in RAM.
+    /// Returns `Ok(None)` if the file exceeds `limit` bytes.
+    pub(crate) fn sha256_working_file(&self, name: &str, limit: u64) -> Result<Option<String>> {
+        use sha2::{Digest, Sha256};
+        use std::io::Read;
+
+        component(name)?;
+        self.check()?;
+        let mut file = self.dir.regular(name, super::FileAccess::ReadShared)?;
+        if file.metadata()?.len() > limit {
+            self.check()?;
+            return Ok(None);
+        }
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 64 * 1024];
+        let mut read_total: u64 = 0;
+        loop {
+            let n = match file.read(&mut buf) {
+                Ok(n) => n,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err.into()),
+            };
+            if n == 0 {
+                break;
+            }
+            read_total = read_total.saturating_add(n as u64);
+            if read_total > limit {
+                self.check()?;
+                return Ok(None);
+            }
+            hasher.update(&buf[..n]);
+        }
+        self.check()?;
+        let digest = hasher.finalize();
+        let mut hex = String::with_capacity(digest.len() * 2);
+        for byte in digest {
+            use std::fmt::Write as _;
+            let _ = write!(&mut hex, "{byte:02x}");
+        }
+        Ok(Some(hex))
+    }
 }
 
 #[cfg(target_os = "macos")]

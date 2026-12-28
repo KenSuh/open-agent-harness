@@ -1,11 +1,13 @@
 use std::path::Path;
 use std::time::Duration;
 
+use regex::RegexSet;
 use serde_json::{Map, Value, json};
 
 use crate::config::{ConfigError, SourceConfig, SourceTable, SourceValue, Value as ConfigValue};
 
 use super::super::canonical_json::{canonical, sha256_hex};
+use super::desktop::query::rows::db_glob;
 use super::{Error, Generator};
 
 const RELEASE: &str = "1.7.14";
@@ -37,9 +39,21 @@ pub(super) struct Settings {
     pub(super) cochange_max_files: usize,
     pub(super) wiki_dirs: Vec<String>,
     pub(super) db_globs: Vec<String>,
+    pub(super) exclude_globs: Vec<String>,
     pub(super) limit: usize,
     pub(super) rerank: bool,
     pub(super) fallback_checks: Vec<String>,
+}
+
+impl Settings {
+    pub(super) fn exclude_matcher(&self) -> Result<Option<RegexSet>, Error> {
+        if self.exclude_globs.is_empty() {
+            return Ok(None);
+        }
+        RegexSet::new(self.exclude_globs.iter().map(|glob| db_glob(glob)))
+            .map(Some)
+            .map_err(|_| Error::Limit)
+    }
 }
 
 fn defaults() -> SourceTable {
@@ -48,6 +62,7 @@ fn defaults() -> SourceTable {
         "min_needle": 3, "max_ambiguity": 3, "limit": 50,
         "wiki_dirs": ["docs/wiki"], "graph_file": "graphify-out/graph.json",
         "db_globs": ["**/*.sql"], "sql_dialect": "standard",
+        "exclude_globs": [],
         "ledger_globs": [".oah/tasks/*/GATES.md"], "rerank": false,
         "fallback_checks": [], "refresh_default_branch": true,
         "git_timeout": 300.0, "lock_timeout": 120.0,
@@ -168,6 +183,7 @@ pub(super) fn read(
     let lock_timeout = Duration::from_secs_f64(seconds("lock_timeout")?.min(300.0));
     let wiki_dirs = strings(get("wiki_dirs")?, "wiki_dirs")?;
     let db_globs = strings(get("db_globs")?, "db_globs")?;
+    let exclude_globs = strings(get("exclude_globs")?, "exclude_globs")?;
     let ledger_globs = strings(get("ledger_globs")?, "ledger_globs")?;
     let sql_dialect = get("sql_dialect")?
         .as_str()
@@ -194,10 +210,13 @@ pub(super) fn read(
             ))
         })
         .collect::<Result<_, _>>()?;
-    let settings = MAP_KEYS
+    let mut settings = MAP_KEYS
         .iter()
         .map(|&key| Ok((key.to_owned(), json_value(get(key)?)?)))
         .collect::<Result<Map<_, _>, Error>>()?;
+    if !exclude_globs.is_empty() {
+        settings.insert("exclude_globs".to_owned(), json!(exclude_globs));
+    }
     let identity = match generator {
         Generator::Oah1_7_14 => json!({
             "version": RELEASE, "schema": 2, "source": RELEASE_SOURCE, "settings": settings,
@@ -225,6 +244,7 @@ pub(super) fn read(
         cochange_max_files: integer("cochange_max_files")?,
         wiki_dirs,
         db_globs,
+        exclude_globs,
         limit: integer("limit")?,
         rerank: get("rerank")?.as_bool().ok_or(Error::Config)?,
         fallback_checks: strings(get("fallback_checks")?, "fallback_checks")?,

@@ -9,7 +9,8 @@ use super::super::wiki_mirror_content::git_blob_oid;
 use super::build_data::{Data, history};
 use super::{
     Budget, CONTENT_LIMIT, Ctx, DEADLINE, Error, Gate, Generator, MAX_PATH_BYTES, MAX_RECORDS,
-    check_path, git, lower_hex, read_settings, records, selected, settings::Settings,
+    check_path, git, is_binary_asset_path, lower_hex, read_settings, records, selected,
+    settings::Settings,
 };
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -83,12 +84,26 @@ pub(super) fn build_snapshot(
     let raw_history = reader.history(&head, settings)?;
     let history = history(&raw_history, &head, gate)?;
     let tree = reader.tree(&head, settings.timeout)?;
-    let (files, excluded_paths) = tree_files(&tree, head.len(), gate)?;
+    let (mut files, mut excluded_paths) = tree_files(&tree, head.len(), gate)?;
+    if let Some(excludes) = settings.exclude_matcher()? {
+        files.retain(|path, _| !excludes.is_match(path));
+        excluded_paths.retain(|path| !excludes.is_match(path));
+    }
     let mut data = Data::new(settings)?;
+    let mut text_files = BTreeMap::new();
+    for (&path, &oid) in &files {
+        let sql_file = !path.contains('\n') && data.db_paths.is_match(path);
+        if !sql_file && is_binary_asset_path(path) {
+            budget.visit(1)?;
+            data.add_binary(path);
+        } else {
+            text_files.insert(path, oid);
+        }
+    }
     visit_blobs(
         reader,
         &head,
-        &files,
+        &text_files,
         settings.timeout,
         &mut budget,
         |path, bytes| {
