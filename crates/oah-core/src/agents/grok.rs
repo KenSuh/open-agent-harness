@@ -137,12 +137,14 @@ fn indicates_signed_out(text: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
-/// Requires an explicit `Available models:` section header followed by at least one structured model ID
-/// entry (e.g. `* grok-4.5 (default)` or `- grok-4.6`). Rejects headerless bullets (`- Run grok login`),
-/// standalone `Default model:` lines, and arbitrary prose.
-fn indicates_authenticated_model_list(stdout: &str) -> bool {
+/// Extracts structured `(model_id, is_recommended)` entries from `grok models` output strictly
+/// under the `Available models:` section after stripping ANSI sequences. Rejects headerless
+/// bullets (`- Run grok login`), standalone `Default model:` lines, and arbitrary prose.
+pub(crate) fn parse_available_models(stdout: &str) -> Vec<(String, bool)> {
     let plain = strip_ansi(stdout);
     let mut in_available_section = false;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut models = Vec::new();
     for line in plain.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -155,33 +157,47 @@ fn indicates_authenticated_model_list(stdout: &str) -> bool {
             in_available_section = true;
             continue;
         }
-        if in_available_section && is_model_list_entry(trimmed) {
-            return true;
+        if !in_available_section {
+            continue;
+        }
+        if let Some((model_id, recommended)) = parse_model_list_entry(trimmed)
+            && seen.insert(model_id.to_owned())
+        {
+            models.push((model_id.to_owned(), recommended));
         }
     }
-    false
+    models
 }
 
-fn is_model_list_entry(trimmed: &str) -> bool {
-    let body = trimmed
-        .strip_prefix("* ")
-        .or_else(|| trimmed.strip_prefix("- "))
-        .or_else(|| trimmed.strip_prefix("• "))
-        .unwrap_or(trimmed)
-        .trim();
+/// Requires an explicit `Available models:` section header followed by at least one structured model ID
+/// entry (e.g. `* grok-4.5 (default)` or `- grok-4.6`). Rejects headerless bullets (`- Run grok login`),
+/// standalone `Default model:` lines, and arbitrary prose.
+fn indicates_authenticated_model_list(stdout: &str) -> bool {
+    !parse_available_models(stdout).is_empty()
+}
+
+fn parse_model_list_entry(trimmed: &str) -> Option<(&str, bool)> {
+    let (recommended, body) = if let Some(rest) = trimmed.strip_prefix("* ") {
+        (true, rest)
+    } else if let Some(rest) = trimmed.strip_prefix("- ") {
+        (false, rest)
+    } else if let Some(rest) = trimmed.strip_prefix("• ") {
+        (false, rest)
+    } else {
+        (false, trimmed)
+    };
+    let body = body.trim();
     if body.is_empty() {
-        return false;
+        return None;
     }
     let mut parts = body.split_ascii_whitespace();
-    let Some(model_id) = parts.next() else {
-        return false;
-    };
+    let model_id = parts.next()?;
     if !is_model_identifier(model_id) {
-        return false;
+        return None;
     }
     // Any trailing annotation on the same line must be parenthetical metadata such as `(default)`,
     // never free-form prose sentences like `Run grok login`.
-    parts.all(|token| {
+    let trailing_ok = parts.all(|token| {
         token
             .strip_prefix('(')
             .and_then(|s| s.strip_suffix(')'))
@@ -192,7 +208,8 @@ fn is_model_list_entry(trimmed: &str) -> bool {
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
             })
-    })
+    });
+    trailing_ok.then_some((model_id, recommended))
 }
 
 fn is_model_identifier(token: &str) -> bool {
@@ -297,6 +314,7 @@ mod tests {
     fn recognizes_strict_grok_version_grammar_and_rejects_diagnostics() {
         assert!(grok_identity("grok 1.0.112"));
         assert!(grok_identity("grok 1.0.112 (87734434fd21) [stable]"));
+        assert!(grok_identity("grok 2.0.31 (a1b2c3d4e5f6) [stable]"));
         assert!(grok_identity("grok 1.2.0-beta.1 [beta]"));
         assert!(!grok_identity("grok log parser"));
         let synthetic_env = format!("{}={}", "XAI_API_KEY", "test-sentinel-value");
@@ -319,6 +337,9 @@ mod tests {
         ));
         assert!(indicates_authenticated_model_list(
             "Default model: grok-4.5\nAvailable models:\n  - grok-4.6"
+        ));
+        assert!(indicates_authenticated_model_list(
+            "Default model: grok-5-beta\nAvailable models:\n  * grok-5-beta (default)\n  - grok-4.6"
         ));
         assert!(!indicates_authenticated_model_list("- Run grok login"));
         assert!(!indicates_authenticated_model_list(

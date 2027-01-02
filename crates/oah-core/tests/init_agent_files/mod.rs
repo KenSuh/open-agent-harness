@@ -223,7 +223,7 @@ fn classify_cases() -> Vec<Value> {
 #[test]
 fn tier_file_plan_refreshes_only_generated_bytes() {
     let before = tier_agents(&settings(""), None);
-    assert_eq!(before.scores, "Epoch AI 2026-12-25");
+    assert_eq!(before.scores, "Epoch AI 2027-01-02");
     assert_eq!(
         before.files.each_ref().map(|file| file.path.as_str()),
         [

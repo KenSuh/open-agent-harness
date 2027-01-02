@@ -466,6 +466,9 @@ fn router_candidates_from_entries(
         // exclude superseded older generations from automatic selection unless explicitly allowed.
         let mut superseded_models: std::collections::BTreeSet<String> =
             std::collections::BTreeSet::new();
+        if agent == AgentFamily::Grok {
+            superseded_models.extend(superseded_grok_models(entry));
+        }
         let prepared_scores = legacy_engine.map(|engine| {
             let prep = scores::prepare((engine, entry), active_benchmark, &[]);
             for (name, reason) in &prep.left_out {
@@ -520,6 +523,65 @@ fn router_candidates_from_entries(
         score_meta_by_model,
         notices,
     }
+}
+
+fn superseded_grok_models(entry: &catalog::Entry) -> std::collections::BTreeSet<String> {
+    let mut best_by_family: BTreeMap<&'static str, (u16, u16, bool)> = BTreeMap::new();
+    let parsed: Vec<(&str, &'static str, (u16, u16, bool))> = entry
+        .models
+        .iter()
+        .filter(|m| m.listed)
+        .filter_map(|m| {
+            let (family, gen_key) = parse_grok_generation(&m.name)?;
+            // Only live, available models may supersede older generations so an unavailable
+            // or dead newer model never leaves the router with zero eligible candidates.
+            if m.available != Some(false) && m.marked_dead != Some(true) {
+                best_by_family
+                    .entry(family)
+                    .and_modify(|best| {
+                        if gen_key > *best {
+                            *best = gen_key;
+                        }
+                    })
+                    .or_insert(gen_key);
+            }
+            Some((m.name.as_str(), family, gen_key))
+        })
+        .collect();
+    parsed
+        .into_iter()
+        .filter(|(_, family, gen_key)| {
+            best_by_family
+                .get(family)
+                .is_some_and(|best| gen_key < best)
+        })
+        .map(|(name, _, _)| name.to_owned())
+        .collect()
+}
+
+/// Parses a Grok model ID into `(subfamily, (major, minor, is_ga))` so newer generations
+/// (e.g., `grok-5-beta` over `grok-4.6`/`grok-4.5`, and `grok-5` over `grok-5-beta`) supersede
+/// older releases within the same sub-family (`flagship`, `fast`, `mini`).
+fn parse_grok_generation(name: &str) -> Option<(&'static str, (u16, u16, bool))> {
+    let rest = name.strip_prefix("grok-")?;
+    let (version, suffix) = match rest.split_once('-') {
+        Some((v, s)) => (v, Some(s)),
+        None => (rest, None),
+    };
+    let (major, minor) = match version.split_once('.') {
+        Some((maj, min)) => (maj.parse::<u16>().ok()?, min.parse::<u16>().ok()?),
+        None => (version.parse::<u16>().ok()?, 0),
+    };
+    let (family, is_ga) = match suffix {
+        None => ("flagship", true),
+        Some("beta") => ("flagship", false),
+        Some("fast") => ("fast", true),
+        Some("fast-beta") => ("fast", false),
+        Some("mini") => ("mini", true),
+        Some("mini-beta") => ("mini", false),
+        _ => return None,
+    };
+    Some((family, (major, minor, is_ga)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1288,5 +1350,127 @@ mod router_candidate_tests {
             assert_eq!(row.available, Some(true));
             assert_eq!(row.marked_dead, Some(false));
         }
+    }
+
+    #[test]
+    fn grok_5_beta_supersedes_grok_4x_and_enforces_exact_efforts() {
+        let dir = tempfile::tempdir().unwrap();
+        let models_dir = dir.path().join("models");
+        fs::create_dir_all(&models_dir).unwrap();
+        fs::write(
+            models_dir.join("catalog.json"),
+            serde_json::to_vec(&json!({
+                "grok": {
+                    "models": [
+                        {
+                            "name": "grok-4.5",
+                            "listed": true,
+                            "available": true,
+                            "marked_dead": false,
+                            "efforts": ["low", "medium", "high"],
+                            "supports_tools": true,
+                            "context_window": 500000,
+                            "max_output_tokens": 128000
+                        },
+                        {
+                            "name": "grok-4.6",
+                            "listed": true,
+                            "available": true,
+                            "marked_dead": false,
+                            "efforts": ["low", "medium", "high", "xhigh"],
+                            "supports_tools": true,
+                            "context_window": 500000,
+                            "max_output_tokens": 128000
+                        },
+                        {
+                            "name": "grok-5-beta",
+                            "listed": true,
+                            "available": true,
+                            "marked_dead": false,
+                            "efforts": ["low", "medium", "high", "max"],
+                            "supports_tools": true,
+                            "supports_vision": true,
+                            "supports_structured_output": true,
+                            "context_window": 576000,
+                            "max_output_tokens": 128000,
+                            "input_cost_per_mtok": 2.0,
+                            "output_cost_per_mtok": 6.0
+                        }
+                    ]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let candidates = router_candidates(dir.path());
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].model_id, "grok-5-beta");
+
+        let mut signed_in = BTreeSet::new();
+        signed_in.insert(AgentFamily::Grok);
+
+        // High effort with tools succeeds and selects grok-5-beta.
+        let routed = route(
+            &RouterInput {
+                prompt: "Design a distributed state machine and verify invariants.",
+                requires_tools: true,
+                required_effort_override: Some(RouterEffort::High),
+                only_agent: Some(AgentFamily::Grok),
+                ..Default::default()
+            },
+            &candidates,
+            &signed_in,
+        )
+        .unwrap();
+        assert_eq!(routed.selected.model_id, "grok-5-beta");
+        assert_eq!(routed.selected.effort, RouterEffort::High);
+
+        // Requesting unsupported `xhigh` on grok-5-beta must fail closed; `max` is supported.
+        let effort_refs: Vec<&str> = candidates[0]
+            .supported_efforts
+            .iter()
+            .map(String::as_str)
+            .collect();
+        assert!(
+            crate::worker_effort::resolve("xhigh", Some(&effort_refs), Some("grok-5-beta"))
+                .is_err(),
+            "grok-5-beta does not advertise xhigh and must fail closed"
+        );
+        assert!(
+            crate::worker_effort::resolve("max", Some(&effort_refs), Some("grok-5-beta")).is_ok(),
+            "grok-5-beta advertises max"
+        );
+
+        // Verify `grok-5` GA supersedes `grok-5-beta`.
+        let ga_entry = catalog::Entry {
+            models: vec![
+                catalog::Model::live_listed("grok-5-beta".into(), vec!["high".into()], false),
+                catalog::Model::live_listed("grok-5".into(), vec!["high".into()], true),
+            ],
+            ..catalog::Entry::default()
+        };
+        let superseded = superseded_grok_models(&ga_entry);
+        assert!(superseded.contains("grok-5-beta"));
+        assert!(!superseded.contains("grok-5"));
+
+        // Verify an unavailable or dead newer model never supersedes a healthy older model.
+        let mut unavailable_g5 =
+            catalog::Model::live_listed("grok-5-beta".into(), vec!["high".into()], false);
+        unavailable_g5.available = Some(false);
+        let mut dead_g5 = catalog::Model::live_listed("grok-5".into(), vec!["high".into()], false);
+        dead_g5.marked_dead = Some(true);
+        let degraded_entry = catalog::Entry {
+            models: vec![
+                catalog::Model::live_listed("grok-4.6".into(), vec!["high".into()], true),
+                unavailable_g5,
+                dead_g5,
+            ],
+            ..catalog::Entry::default()
+        };
+        assert!(
+            !superseded_grok_models(&degraded_entry).contains("grok-4.6"),
+            "unavailable/dead grok-5 models must not supersede healthy grok-4.6"
+        );
     }
 }

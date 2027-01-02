@@ -25,27 +25,59 @@ fn failed(why: String) -> String {
     format!("Epoch AI's data {why}")
 }
 
-fn max_effort_model(text: &str) -> Option<&str> {
-    let id = text.strip_suffix("_max")?;
-    let gpt = id
-        .strip_prefix("gpt-")
-        .and_then(|rest| rest.rsplit_once('-'))
-        .is_some_and(|(version, family)| {
-            !version.is_empty()
-                && version.bytes().all(|b| b.is_ascii_digit() || b == b'.')
-                && !family.is_empty()
-                && family.bytes().all(|b| b.is_ascii_lowercase())
-        });
-    let claude = id
-        .strip_prefix("claude-")
-        .and_then(|rest| rest.split_once('-'))
-        .is_some_and(|(family, numbers)| {
-            !family.is_empty()
-                && family.bytes().all(|b| b.is_ascii_lowercase())
-                && !numbers.is_empty()
-                && numbers.bytes().all(|b| b.is_ascii_digit() || b == b'-')
-        });
-    (gpt || claude).then_some(id)
+/// Returns `(canonical_model_id, effort_rank)` where lower `effort_rank` means higher effort:
+/// `_max` (0) > `_xhigh` (1) > `_high` (2). GPT and Claude continue to accept `_max` only;
+/// Grok accepts `_max`, `_xhigh`, and `_high` because Epoch AI evaluates Grok 4.5–4.7 at
+/// `_high` / `_xhigh` and Grok 5+ at `_max` / `_high`.
+fn scored_model(text: &str) -> Option<(&str, u8)> {
+    let (id, rank) = [("_max", 0), ("_xhigh", 1), ("_high", 2)]
+        .into_iter()
+        .find_map(|(suffix, rank)| text.strip_suffix(suffix).map(|id| (id, rank)))?;
+    let gpt = rank == 0
+        && id
+            .strip_prefix("gpt-")
+            .and_then(|rest| rest.rsplit_once('-'))
+            .is_some_and(|(version, family)| {
+                !version.is_empty()
+                    && version.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+                    && !family.is_empty()
+                    && family.bytes().all(|b| b.is_ascii_lowercase())
+            });
+    let claude = rank == 0
+        && id
+            .strip_prefix("claude-")
+            .and_then(|rest| rest.split_once('-'))
+            .is_some_and(|(family, numbers)| {
+                !family.is_empty()
+                    && family.bytes().all(|b| b.is_ascii_lowercase())
+                    && !numbers.is_empty()
+                    && numbers.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+            });
+    let grok = is_epoch_grok_id(id);
+    (gpt || claude || grok).then_some((id, rank))
+}
+
+fn is_epoch_grok_id(id: &str) -> bool {
+    let Some(rest) = id.strip_prefix("grok-") else {
+        return false;
+    };
+    let (version, variant) = match rest.split_once('-') {
+        Some((v, var)) => (v, Some(var)),
+        None => (rest, None),
+    };
+    // Strictly match `EPOCH_ID`: at most one `.` between non-empty ASCII digit segments.
+    let version_ok = version.len() <= 10
+        && match version.split_once('.') {
+            Some((major, minor)) => {
+                !major.is_empty()
+                    && !minor.is_empty()
+                    && major.bytes().all(|b| b.is_ascii_digit())
+                    && minor.bytes().all(|b| b.is_ascii_digit())
+            }
+            None => !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit()),
+        };
+    let variant_ok = matches!(variant, None | Some("beta" | "fast" | "mini"));
+    version_ok && variant_ok
 }
 
 fn parse_mean(text: &str) -> Option<f64> {
@@ -65,7 +97,10 @@ fn parse_mean(text: &str) -> Option<f64> {
 pub(super) fn epoch_scores(data: &[u8]) -> Result<EpochScores, String> {
     let text = std::str::from_utf8(data).map_err(|_| failed("is not UTF-8 text".into()))?;
     let mut columns: Option<[usize; COLUMNS.len()]> = None;
-    let mut latest: BTreeMap<(String, String), (i64, f64)> = BTreeMap::new();
+    // Keyed by `(model, effort_rank, task)` so each model keeps ONLY its single highest effort
+    // tier (never mixing `_high` and `_xhigh` / `_max` rows across tasks).
+    let mut best_rank_by_model: BTreeMap<String, u8> = BTreeMap::new();
+    let mut latest: BTreeMap<(String, u8, String), (i64, f64)> = BTreeMap::new();
     csv::records(text, |row| {
         let Some([model, started_at, status, mean, task]) = columns else {
             let header = COLUMNS.map(|name| row.iter().rposition(|value| value == name));
@@ -77,12 +112,12 @@ pub(super) fn epoch_scores(data: &[u8]) -> Result<EpochScores, String> {
             return Ok(());
         };
         let field = |index: usize| row.get(index).map_or("", String::as_str);
-        let model = max_effort_model(field(model));
+        let parsed_model = scored_model(field(model));
         let task_name = field(task);
         let task = TASKS.iter().find(|&&allowed| allowed == task_name);
         let mean = parse_mean(field(mean));
         let success = field(status) == "Success";
-        let (Some(model), Some(&task), Some(mean), true) = (model, task, mean, success) else {
+        let (Some((model, rank)), Some(&task), Some(mean), true) = (parsed_model, task, mean, success) else {
             return Ok(());
         };
         if !(0.0..=1.0).contains(&mean) {
@@ -93,7 +128,11 @@ pub(super) fn epoch_scores(data: &[u8]) -> Result<EpochScores, String> {
             let shown: String = started.chars().take(40).collect();
             return Err(format!("gives {model} on {task} the unreadable time {shown:?}"));
         };
-        let key = (model.to_owned(), task.to_owned());
+        best_rank_by_model
+            .entry(model.to_owned())
+            .and_modify(|best| *best = (*best).min(rank))
+            .or_insert(rank);
+        let key = (model.to_owned(), rank, task.to_owned());
         if latest.get(&key).is_none_or(|(seen, _)| moment >= *seen) {
             latest.insert(key, (moment, mean));
         }
@@ -103,8 +142,10 @@ pub(super) fn epoch_scores(data: &[u8]) -> Result<EpochScores, String> {
         return Err(failed("has no rows for the allowed tasks".into()));
     }
     let mut scores = EpochScores::new();
-    for ((model, task), (_, mean)) in latest {
-        scores.entry(model).or_default().insert(task, mean);
+    for ((model, rank, task), (_, mean)) in latest {
+        if best_rank_by_model.get(&model) == Some(&rank) {
+            scores.entry(model).or_default().insert(task, mean);
+        }
     }
     Ok(scores)
 }

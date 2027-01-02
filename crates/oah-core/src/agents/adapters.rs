@@ -114,7 +114,7 @@ pub fn profile(id: AgentId) -> Profile {
             "Grok",
             Kind::Cli,
             hint("grok login", true),
-            "https://docs.x.ai/docs/grok-cli",
+            "https://docs.grok.com/build/overview",
             Some("grok"),
         ),
     };

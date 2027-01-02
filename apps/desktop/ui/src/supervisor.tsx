@@ -811,81 +811,104 @@ export function SupervisorView({ transport, projectId = null, activityReader, on
           <p className="sup-empty" data-supervisor-alerts-empty="">
             {t("No watchdog alerts.")}
           </p>
-        ) : (
-          <ul className="sup-alerts" data-supervisor-alert-list="">
-            {alerts.map((alert) => {
-              const acking = ackingSeqs.has(alert.seq);
-              return (
-                <li
-                  key={alert.seq}
-                  className="sup-alert"
-                  data-alert-seq={alert.seq}
-                  data-severity={alert.severity}
-                  data-acked={alert.acked ? "true" : "false"}
-                >
-                  <div className="sup-alert-head">
-                    <div className="sup-alert-meta">
-                      <span
-                        className="sup-badge"
-                        data-tone={
-                          alert.severity === "error" || alert.severity === "critical"
-                            ? "danger"
-                            : alert.severity === "warn"
-                              ? "warn"
-                              : "muted"
-                        }
-                      >
-                        {t(SEVERITY_LABEL[alert.severity])}
-                      </span>
-                      {alert.code ? <code translate="no">{alert.code}</code> : null}
-                      <time dateTime={alert.ts} translate="no">
-                        {alert.ts}
-                      </time>
-                      {alert.task ? (
-                        <span translate="no">{alert.task}</span>
-                      ) : null}
-                      {alert.worker_id ? (
-                        <code translate="no">{alert.worker_id}</code>
-                      ) : null}
-                    </div>
-                    <div className="sup-alert-controls">
-                      {alert.worker_id ? (
-                        <button
-                          type="button"
-                          onClick={() => void handleInspect(alert.worker_id!)}
-                        >
-                          {t("Inspect")}
-                        </button>
-                      ) : null}
-                      {alert.acked ? (
-                        <span className="sup-badge" data-tone="muted" data-alert-acked={alert.seq}>
-                          {t("Acknowledged")}
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          data-ack-alert={alert.seq}
-                          disabled={acking}
-                          onClick={() => void handleAckAlert(alert.seq)}
-                        >
-                          {acking ? t("Acknowledging…") : t("Acknowledge")}
-                        </button>
-                      )}
-                    </div>
+        ) : (() => {
+          const unackedAlerts = alerts.filter((alert) => !alert.acked);
+          const ackedAlerts = alerts.filter((alert) => alert.acked);
+          const renderAlertCard = (alert: SupervisorEvent) => {
+            const acking = ackingSeqs.has(alert.seq);
+            return (
+              <li
+                key={alert.seq}
+                className="sup-alert"
+                data-alert-seq={alert.seq}
+                data-severity={alert.severity}
+                data-acked={alert.acked ? "true" : "false"}
+              >
+                <div className="sup-alert-head">
+                  <div className="sup-alert-meta">
+                    <span
+                      className="sup-badge"
+                      data-tone={
+                        alert.severity === "error" || alert.severity === "critical"
+                          ? "danger"
+                          : alert.severity === "warn"
+                            ? "warn"
+                            : "muted"
+                      }
+                    >
+                      {t(SEVERITY_LABEL[alert.severity])}
+                    </span>
+                    {alert.code ? <code translate="no">{alert.code}</code> : null}
+                    <time dateTime={alert.ts} translate="no">
+                      {alert.ts}
+                    </time>
+                    {alert.task ? (
+                      <span translate="no">{alert.task}</span>
+                    ) : null}
+                    {alert.worker_id ? (
+                      <code translate="no">{alert.worker_id}</code>
+                    ) : null}
                   </div>
-                  <p className="sup-alert-summary">
-                    <CoreText text={alert.summary} />
+                  <div className="sup-alert-controls">
+                    {alert.worker_id ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleInspect(alert.worker_id!)}
+                      >
+                        {t("Inspect")}
+                      </button>
+                    ) : null}
+                    {alert.acked ? (
+                      <span className="sup-badge" data-tone="muted" data-alert-acked={alert.seq}>
+                        {t("Acknowledged")}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        data-ack-alert={alert.seq}
+                        disabled={acking}
+                        onClick={() => void handleAckAlert(alert.seq)}
+                      >
+                        {acking ? t("Acknowledging…") : t("Acknowledge")}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <p className="sup-alert-summary">
+                  <CoreText text={alert.summary} />
+                </p>
+                {alert.recommended_action ? (
+                  <p className="sup-alert-action">
+                    <CoreText text={alert.recommended_action} />
                   </p>
-                  {alert.recommended_action ? (
-                    <p className="sup-alert-action">
-                      <CoreText text={alert.recommended_action} />
-                    </p>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
-        )}
+                ) : null}
+              </li>
+            );
+          };
+          return (
+            <>
+              {unackedAlerts.length === 0 ? (
+                <p className="sup-empty" data-supervisor-unacked-empty="">
+                  {t("No unacknowledged watchdog alerts.")}
+                </p>
+              ) : (
+                <ul className="sup-alerts" data-supervisor-alert-list="">
+                  {unackedAlerts.map(renderAlertCard)}
+                </ul>
+              )}
+              {ackedAlerts.length > 0 ? (
+                <details className="sup-acked-alerts" data-supervisor-acked-alerts="">
+                  <summary className="sup-acked-summary">
+                    {t("Acknowledged alerts ({count})", { count: ackedAlerts.length })}
+                  </summary>
+                  <ul className="sup-alerts" data-supervisor-acked-list="">
+                    {ackedAlerts.map(renderAlertCard)}
+                  </ul>
+                </details>
+              ) : null}
+            </>
+          );
+        })()}
       </section>
 
       <dialog
