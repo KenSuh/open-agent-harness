@@ -535,3 +535,28 @@
   color: var(--muted);
   font-size: 13.5px;
 }
+
+.sup-acked-alerts {
+  margin-top: 8px;
+}
+
+.sup-acked-summary {
+  cursor: pointer;
+  display: list-item;
+  width: fit-content;
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  user-select: none;
+}
+
+.sup-acked-summary:hover {
+  color: var(--text);
+  background: var(--surface);
+}
+
+.sup-acked-alerts[open] .sup-acked-summary {
+  margin-bottom: 10px;
+}

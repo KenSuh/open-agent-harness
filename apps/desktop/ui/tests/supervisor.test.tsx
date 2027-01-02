@@ -599,4 +599,36 @@ describe("SupervisorView", () => {
     const drawer = host.querySelector('[data-supervisor-drawer="wrk_lease_1"]');
     expect(drawer?.textContent).toContain("—");
   });
+
+  it("collapses acknowledged watchdog alerts by default and shows only unacknowledged alerts at top level", async () => {
+    const ackedAlert = sampleAlert({ seq: 11, acked: true, summary: "Old expired lease" });
+    const unackedAlert = sampleAlert({ seq: 12, acked: false, summary: "Active scope violation" });
+    const mock = createMockSupervisor(runningStatus([], [unackedAlert, ackedAlert]));
+
+    const host = await mount(
+      <I18nProvider locale="ko">
+        <SupervisorView transport={mock.transport} />
+      </I18nProvider>,
+    );
+    await flush();
+
+    // Unacknowledged alert is visible in the main list.
+    const mainList = host.querySelector('[data-supervisor-alert-list]')!;
+    expect(mainList.querySelector('[data-alert-seq="12"]')).not.toBeNull();
+    expect(mainList.querySelector('[data-alert-seq="11"]')).toBeNull();
+
+    // Acknowledged alert is collapsed inside <details data-supervisor-acked-alerts> by default.
+    const details = host.querySelector<HTMLDetailsElement>('[data-supervisor-acked-alerts]')!;
+    expect(details.open).toBe(false);
+    expect(details.querySelector("summary")?.textContent).toContain("확인된 과거 알림 (1건)");
+    expect(details.querySelector('[data-alert-seq="11"]')).not.toBeNull();
+
+    // Acknowledge the remaining alert -> unacknowledged empty note appears, both sit in collapsed details.
+    await click(host.querySelector<HTMLElement>('[data-ack-alert="12"]')!);
+    await flush();
+    expect(host.querySelector('[data-supervisor-unacked-empty]')?.textContent).toContain(
+      "미확인 워치독 알림이 없습니다.",
+    );
+    expect(details.querySelector("summary")?.textContent).toContain("확인된 과거 알림 (2건)");
+  });
 });

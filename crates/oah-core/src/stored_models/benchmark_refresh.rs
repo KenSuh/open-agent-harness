@@ -166,6 +166,10 @@ static CLAUDE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\Aclaude-(?<family>[a-z]{2,16})-(?<major>[0-9]+)(?:-(?<minor>[0-9]+))?")
         .expect("Artificial Analysis Claude slug")
 });
+static GROK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\Agrok-(?<major>[0-9]{1,3})(?:-(?<minor>[0-9]{1,3}))?(?:-(?<variant>beta|fast|mini))?(?:-(?<effort>max|xhigh|high|reasoning))?\z")
+        .expect("Artificial Analysis Grok slug")
+});
 
 type Indexes = [Option<f64>; 2];
 
@@ -176,6 +180,7 @@ fn aa_scores(body: &[u8]) -> Result<BTreeMap<String, Tasks>, &'static str> {
         .ok_or("sent a reply oah cannot read")?;
     let mut codex = BTreeMap::<String, (u8, Indexes)>::new();
     let mut claude = BTreeMap::<String, Indexes>::new();
+    let mut grok = BTreeMap::<String, (u8, Indexes)>::new();
     for row in rows {
         let Some(slug) = row["slug"].as_str() else {
             continue;
@@ -239,6 +244,31 @@ fn aa_scores(body: &[u8]) -> Result<BTreeMap<String, Tasks>, &'static str> {
                     }
                 }
             }
+            Some("xai") => {
+                let Some(parts) = GROK.captures(slug) else {
+                    continue;
+                };
+                let rank = match parts.name("effort").map(|effort| effort.as_str()) {
+                    Some("max") => 0,
+                    Some("xhigh") => 1,
+                    Some("high") => 2,
+                    Some("reasoning") => 3,
+                    None => 4,
+                    _ => continue,
+                };
+                let major = &parts["major"];
+                let minor = parts
+                    .name("minor")
+                    .map_or_else(String::new, |part| format!(".{}", decimal(part.as_str())));
+                let variant = parts
+                    .name("variant")
+                    .map_or_else(String::new, |part| format!("-{}", part.as_str()));
+                let id = format!("grok-{}{minor}{variant}", decimal(major));
+                let previous = grok.entry(id).or_insert((rank, indexes));
+                if rank < previous.0 {
+                    *previous = (rank, indexes);
+                }
+            }
             _ => {}
         }
     }
@@ -246,8 +276,12 @@ fn aa_scores(body: &[u8]) -> Result<BTreeMap<String, Tasks>, &'static str> {
         .into_iter()
         .map(|(name, (_, indexes))| (name, indexes))
         .collect();
+    let grok: BTreeMap<_, _> = grok
+        .into_iter()
+        .map(|(name, (_, indexes))| (name, indexes))
+        .collect();
     let mut scores = BTreeMap::new();
-    for rows in [claude, codex] {
+    for rows in [claude, codex, grok] {
         let index = usize::from(rows.values().any(|scores| scores[0].is_none()));
         scores.extend(rows.into_iter().filter_map(|(name, indexes)| {
             Some((

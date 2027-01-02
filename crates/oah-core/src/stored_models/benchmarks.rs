@@ -238,10 +238,11 @@ static STAMP: LazyLock<Regex> = LazyLock::new(|| {
         .expect("fetch time regex")
 });
 static EPOCH_ID: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\A(?:gpt-[0-9.]+-[a-z]+|claude-[a-z]+-[0-9-]+)\z").expect("Epoch model regex")
+    Regex::new(r"\A(?:gpt-[0-9.]+-[a-z]+|claude-[a-z]+-[0-9-]+|grok-[0-9]+(?:\.[0-9]+)?(?:-(?:beta|fast|mini))?)\z")
+        .expect("Epoch model regex")
 });
 static AA_ID: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\A(?:gpt-[0-9]{1,3}(?:\.[0-9]{1,3})?-[a-z]{2,16}|claude-[a-z]{2,16}-[0-9]{1,3}(?:-[0-9]{1,3})?)\z")
+    Regex::new(r"\A(?:gpt-[0-9]{1,3}(?:\.[0-9]{1,3})?-[a-z]{2,16}|claude-[a-z]{2,16}-[0-9]{1,3}(?:-[0-9]{1,3})?|grok-[0-9]{1,3}(?:\.[0-9]{1,3})?(?:-(?:beta|fast|mini))?)\z")
         .expect("Artificial Analysis model regex")
 });
 

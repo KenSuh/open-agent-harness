@@ -131,7 +131,7 @@ export const syntheticAgents: Record<SyntheticAgent, AgentStatusDto> = {
     source: "~/.grok/bin/grok",
     sign_in: "signed-out",
     login_hint: { text: "grok login", is_command: true },
-    install_url: "https://docs.x.ai/docs/grok-cli",
+    install_url: "https://docs.grok.com/build/overview",
     can_take_section: true,
     capabilities: { ...NOT_CERTIFIED, detect: "verified" },
     problem: null,

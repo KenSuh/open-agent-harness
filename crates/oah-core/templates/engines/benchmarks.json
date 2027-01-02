@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "source": "Epoch AI",
-  "date": "2026-12-25",
+  "date": "2027-01-02",
   "license": "CC BY 4.0",
   "url": "https://epoch.ai/benchmarks/use-this-data",
-  "credit": "Epoch AI, 'Capabilities & benchmarking'. Published online at epoch.ai. Retrieved from 'https://epoch.ai/benchmarks/use-this-data'. Accessed 25 Dec 2026.",
+  "credit": "Epoch AI, 'Capabilities & benchmarking'. Published online at epoch.ai. Retrieved from 'https://epoch.ai/benchmarks/use-this-data'. Accessed 2 Jan 2027.",
   "scores": {
     "claude-fable-5": {
       "Chess Puzzles": 0.47,
@@ -214,6 +214,30 @@
       "Furniture Assembly": 0.8916666666666667,
       "Mystery Game Puzzles": 0.97,
       "OTIS Mock AIME 2024-2025": 1.0
+    },
+    "grok-4.5": {
+      "Chess Puzzles": 0.35,
+      "FrontierMath-Tier-4-v2-Private": 0.24390243902439024,
+      "FrontierMath-Tiers-1-3-v2-Private": 0.5719298245614035,
+      "Furniture Assembly": 0.225,
+      "OTIS Mock AIME 2024-2025": 0.9777777777777777
+    },
+    "grok-4.6": {
+      "Chess Puzzles": 0.33,
+      "EBR-bench": 0.30476190476190473,
+      "FrontierMath-Tier-4-v2-Private": 0.3170731707317073,
+      "FrontierMath-Tiers-1-3-v2-Private": 0.6596491228070176,
+      "Furniture Assembly": 0.4,
+      "Mystery Game Puzzles": 0.34,
+      "OTIS Mock AIME 2024-2025": 0.9916666666666667
+    },
+    "grok-4.7": {
+      "Chess Puzzles": 0.41,
+      "FrontierMath-Tier-4-v2-Private": 0.17073170731707318,
+      "FrontierMath-Tiers-1-3-v2-Private": 0.5298245614035088,
+      "Furniture Assembly": 0.20833333333333334,
+      "Mystery Game Puzzles": 0.29,
+      "OTIS Mock AIME 2024-2025": 0.9805555555555555
     }
   }
 }

@@ -325,13 +325,13 @@ impl EngineExecutionAdapter for BuiltinEngineAdapter {
                 env.insert(String::from("OAH_CURSOR_EFFORT"), effective_effort.clone());
             }
             EngineId::Grok => {
-                args.push(String::from("--non-interactive"));
                 args.push(String::from("--effort"));
                 args.push(effective_effort.clone());
                 if let Some(ref model) = req.model {
                     args.push(String::from("--model"));
                     args.push(model.clone());
                 }
+                args.push(String::from("-p"));
                 args.push(prompt);
                 env.insert(String::from("OAH_GROK_EFFORT"), effective_effort.clone());
             }

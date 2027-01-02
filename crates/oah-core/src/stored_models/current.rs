@@ -653,24 +653,16 @@ pub(super) fn live_agent_entry(
             };
             let output = run_probe(resolution.clone(), &["models"])?;
             let help_efforts = run_probe(resolution, &["--help"])
-                .map(|text| parse_effort_flag_choices(&text, "--effort"))
-                .unwrap_or_default();
-            let mut seen = BTreeSet::new();
-            let models: Vec<Model> = output
-                .lines()
-                .filter_map(|line| {
-                    let trimmed = line.trim();
-                    let (recommended, rest) = if let Some(rest) = trimmed.strip_prefix("* ") {
-                        (true, rest)
+                .map(|text| {
+                    let from_reasoning = parse_effort_flag_choices(&text, "--reasoning-effort");
+                    if !from_reasoning.is_empty() {
+                        from_reasoning
                     } else {
-                        (false, trimmed.strip_prefix("- ")?)
-                    };
-                    let id = rest.split_whitespace().next()?;
-                    (!id.is_empty() && seen.insert(id.to_owned())).then(|| {
-                        Model::live_listed(id.to_owned(), help_efforts.clone(), recommended)
-                    })
+                        parse_effort_flag_choices(&text, "--effort")
+                    }
                 })
-                .collect();
+                .unwrap_or_default();
+            let models = parse_grok_live_models(&output, &help_efforts);
             ("grok models", models)
         }
         AgentFamily::Claude | AgentFamily::Codex => return None,
@@ -685,6 +677,53 @@ pub(super) fn live_agent_entry(
         source: source.to_owned(),
         models,
     })
+}
+
+fn parse_grok_live_models(output: &str, help_efforts: &[String]) -> Vec<Model> {
+    crate::agents::grok::parse_available_models(output)
+        .into_iter()
+        .map(|(id, recommended)| grok_model_with_documented_specs(&id, recommended, help_efforts))
+        .collect()
+}
+
+/// Attaches verified xAI documented capabilities and literal supported reasoning effort levels
+/// for known official Grok models (`docs.x.ai`, checked 2027-01-02). Unknown future model IDs
+/// fall back conservatively to `help_efforts` with `None` capabilities (fail-closed).
+fn grok_model_with_documented_specs(id: &str, recommended: bool, help_efforts: &[String]) -> Model {
+    let mut model = Model::live_listed(id.to_owned(), help_efforts.to_vec(), recommended);
+    match id {
+        "grok-5-beta" | "grok-5" => {
+            model.efforts = vec!["low".into(), "medium".into(), "high".into(), "max".into()];
+            model.supports_tools = Some(true);
+            model.supports_vision = Some(true);
+            model.supports_structured_output = Some(true);
+            model.context_window = Some(576_000);
+            model.max_output_tokens = Some(128_000);
+            model.shared_context_window = Some(true);
+            model.input_cost_per_mtok = Some(2.0);
+            model.output_cost_per_mtok = Some(6.0);
+        }
+        "grok-4.7" | "grok-4.6" => {
+            model.efforts = vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()];
+            model.supports_tools = Some(true);
+            model.supports_vision = Some(true);
+            model.supports_structured_output = Some(true);
+            model.context_window = Some(500_000);
+            model.max_output_tokens = Some(128_000);
+            model.shared_context_window = Some(true);
+        }
+        "grok-4.5" => {
+            model.efforts = vec!["low".into(), "medium".into(), "high".into()];
+            model.supports_tools = Some(true);
+            model.supports_vision = Some(true);
+            model.supports_structured_output = Some(true);
+            model.context_window = Some(500_000);
+            model.max_output_tokens = Some(128_000);
+            model.shared_context_window = Some(true);
+        }
+        _ => {}
+    }
+    model
 }
 
 fn effort_suffix_for_model(id: &str) -> Option<&'static str> {
@@ -764,5 +803,35 @@ mod live_agent_tests {
             parse_effort_flag_choices(claude_help, "--effort"),
             vec!["low", "medium", "high", "xhigh", "max"]
         );
+    }
+
+    #[test]
+    fn grok_live_models_populates_documented_grok_5_and_4x_specs_fail_closed() {
+        let output = "\x1b[1mDefault model:\x1b[0m grok-5-beta\n\n\x1b[32mAvailable models:\x1b[0m\n  * \x1b[36mgrok-5-beta\x1b[0m (default)\n  - grok-4.6\n  - grok-4.5\n  • grok-99-unknown\n  - Run grok login\n";
+        let models = parse_grok_live_models(output, &[]);
+        assert_eq!(models.len(), 4);
+
+        let g5 = models.iter().find(|m| m.name == "grok-5-beta").unwrap();
+        assert!(g5.default);
+        assert_eq!(g5.efforts, vec!["low", "medium", "high", "max"]);
+        assert_eq!(g5.context_window, Some(576_000));
+        assert_eq!(g5.max_output_tokens, Some(128_000));
+        assert_eq!(g5.supports_tools, Some(true));
+        assert_eq!(g5.supports_vision, Some(true));
+        assert_eq!(g5.supports_structured_output, Some(true));
+        assert_eq!(g5.input_cost_per_mtok, Some(2.0));
+        assert_eq!(g5.output_cost_per_mtok, Some(6.0));
+
+        let g46 = models.iter().find(|m| m.name == "grok-4.6").unwrap();
+        assert_eq!(g46.efforts, vec!["low", "medium", "high", "xhigh"]);
+        assert_eq!(g46.context_window, Some(500_000));
+
+        let g45 = models.iter().find(|m| m.name == "grok-4.5").unwrap();
+        assert_eq!(g45.efforts, vec!["low", "medium", "high"]);
+
+        let unknown = models.iter().find(|m| m.name == "grok-99-unknown").unwrap();
+        assert!(unknown.efforts.is_empty());
+        assert_eq!(unknown.context_window, None);
+        assert_eq!(unknown.supports_tools, None);
     }
 }

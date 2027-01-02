@@ -2132,6 +2132,8 @@ export const ko = {
   "Watchdog alerts": "워치독 알림",
   "{count} unacknowledged": "미확인 {count}건",
   "No watchdog alerts.": "워치독 알림이 없습니다.",
+  "No unacknowledged watchdog alerts.": "미확인 워치독 알림이 없습니다.",
+  "Acknowledged alerts ({count})": "확인된 과거 알림 ({count}건)",
   "Acknowledge": "확인",
   "Acknowledging…": "확인 처리 중…",
   "Acknowledged": "확인됨",

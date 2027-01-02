@@ -255,6 +255,18 @@ fn supervisor_engine_adapter_matrix_all_builtins_and_custom_clamp_effort_and_avo
                         "{alias}: expected --effort high in {:?}",
                         spec.args
                     );
+                    if expected_id == EngineId::Grok {
+                        assert!(
+                            spec.args.iter().any(|a| a == "-p"),
+                            "grok: expected headless -p flag in {:?}",
+                            spec.args
+                        );
+                        assert!(
+                            !spec.args.iter().any(|a| a == "--non-interactive"),
+                            "grok: must not pass unsupported --non-interactive flag in {:?}",
+                            spec.args
+                        );
+                    }
                 }
                 EngineId::Codex => {
                     assert!(

@@ -24,6 +24,10 @@ fn epoch() -> String {
     }
     csv.push_str("gpt-6-luna_max,2026-12-01T01:00:00+00:00,Success,0.2,Mystery Game Puzzles\r\n");
     csv.push_str("gpt-6-luna_max,2026-12-01T00:30:00,Success,0.7,Mystery Game Puzzles\r\n");
+    csv.push_str("grok-4.6_high,2026-12-01T00:00:00Z,Success,0.31,Chess Puzzles\r\n");
+    csv.push_str("grok-4.6_xhigh,2026-12-01T00:00:00Z,Success,0.33,Chess Puzzles\r\n");
+    csv.push_str("grok-4.5.1_high,2026-12-01T00:00:00Z,Success,0.44,Chess Puzzles\r\n");
+    csv.push_str("grok-5-beta_max,2027-01-01T00:00:00Z,Success,0.88,Chess Puzzles\r\n");
     csv
 }
 
@@ -37,6 +41,12 @@ fn aa() -> Vec<u8> {
         ("anthropic", "claude-opus-5-20260102", None, 87),
         ("anthropic", "claude-haiku-5", Some(31), 27),
         ("anthropic", "claude-unknown-5", Some(99), 99),
+        ("xai", "grok-4-5", Some(40), 42),
+        ("xai", "grok-4-5-reasoning", Some(48), 50),
+        ("xai", "grok-4-5-high", Some(53), 55),
+        ("xai", "grok-4-6-high", Some(55), 58),
+        ("xai", "grok-4-6-xhigh", Some(62), 64),
+        ("xai", "grok-5-beta-max", Some(89), 91),
     ]
     .map(|(creator, slug, coding, intelligence)| {
         json!({
@@ -90,9 +100,15 @@ fn stores_only_validated_scores_and_reuses_good_fresh_sources() {
     assert!(reread.notices.is_empty());
     let score = reread.epoch.as_ref().unwrap();
     assert_eq!(score.scores["gpt-6-luna"]["Mystery Game Puzzles"], 0.2);
+    assert_eq!(score.scores["grok-4.6"]["Chess Puzzles"], 0.33);
+    assert_eq!(score.scores["grok-5-beta"]["Chess Puzzles"], 0.88);
+    assert!(!score.scores.contains_key("grok-4.5.1"));
     let aa = reread.aa.as_ref().unwrap();
     assert_eq!(aa.scores["gpt-6-luna"]["Coding Index"], 0.2);
     assert_eq!(aa.scores["claude-opus-5"]["Intelligence Index"], 0.87);
+    assert_eq!(aa.scores["grok-4.5"]["Coding Index"], 0.53);
+    assert_eq!(aa.scores["grok-4.6"]["Coding Index"], 0.62);
+    assert_eq!(aa.scores["grok-5-beta"]["Coding Index"], 0.89);
     assert!(!aa.scores.contains_key("claude-unknown-5"));
     assert!(
         !fs::read_to_string(dir.join(Source::Aa.filename()))
