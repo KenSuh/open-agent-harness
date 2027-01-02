@@ -30,15 +30,9 @@ fn failed(why: String) -> String {
 /// Grok accepts `_max`, `_xhigh`, and `_high` because Epoch AI evaluates Grok 4.5–4.7 at
 /// `_high` / `_xhigh` and Grok 5+ at `_max` / `_high`.
 fn scored_model(text: &str) -> Option<(&str, u8)> {
-    let (id, rank) = if let Some(id) = text.strip_suffix("_max") {
-        (id, 0)
-    } else if let Some(id) = text.strip_suffix("_xhigh") {
-        (id, 1)
-    } else if let Some(id) = text.strip_suffix("_high") {
-        (id, 2)
-    } else {
-        return None;
-    };
+    let (id, rank) = [("_max", 0), ("_xhigh", 1), ("_high", 2)]
+        .into_iter()
+        .find_map(|(suffix, rank)| text.strip_suffix(suffix).map(|id| (id, rank)))?;
     let gpt = rank == 0
         && id
             .strip_prefix("gpt-")
