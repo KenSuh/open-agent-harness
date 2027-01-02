@@ -55,6 +55,7 @@ const TRAP_DEDUP_WINDOW: Duration = Duration::from_secs(10);
 pub enum WatchdogCommand {
     Heartbeat {
         note: Option<String>,
+        lease_id: Option<String>,
         lease_expires_at: Option<String>,
         reply: oneshot::Sender<String>,
     },
@@ -484,7 +485,7 @@ pub async fn run_managed_worker_watchdog(
             }
             maybe_cmd = cmd_rx.recv() => {
                 match maybe_cmd {
-                    Some(WatchdogCommand::Heartbeat { note, lease_expires_at, reply }) => {
+                    Some(WatchdogCommand::Heartbeat { note, lease_id, lease_expires_at, reply }) => {
                         let now = now_rfc3339();
                         {
                             let mut guard = ctx.state.lock().expect("state store lock");
@@ -493,11 +494,14 @@ pub async fn run_managed_worker_watchdog(
                                 if let Some(n) = note {
                                     worker.last_note = Some(redact_secrets(&n));
                                 }
+                                if let Some(ref lid) = lease_id {
+                                    worker.lease_id = Some(lid.clone());
+                                }
                                 if let Some(ref exp) = lease_expires_at {
                                     worker.lease_expires_at = Some(exp.clone());
                                 }
                                 if matches!(worker.health, WorkerHealth::StallWarn | WorkerHealth::Stalled)
-                                    || (lease_expires_at.is_some()
+                                    || ((lease_expires_at.is_some() || lease_id.is_some())
                                         && expired_lease
                                         && worker.health == WorkerHealth::Alert)
                                 {
@@ -976,7 +980,7 @@ pub async fn run_external_worker_watchdog(
         tokio::select! {
             maybe_cmd = cmd_rx.recv() => {
                 match maybe_cmd {
-                    Some(WatchdogCommand::Heartbeat { note, lease_expires_at, reply }) => {
+                    Some(WatchdogCommand::Heartbeat { note, lease_id, lease_expires_at, reply }) => {
                         let now = now_rfc3339();
                         {
                             let mut guard = ctx.state.lock().expect("state store lock");
@@ -985,11 +989,14 @@ pub async fn run_external_worker_watchdog(
                                 if let Some(n) = note {
                                     worker.last_note = Some(redact_secrets(&n));
                                 }
+                                if let Some(ref lid) = lease_id {
+                                    worker.lease_id = Some(lid.clone());
+                                }
                                 if let Some(ref exp) = lease_expires_at {
                                     worker.lease_expires_at = Some(exp.clone());
                                 }
                                 if matches!(worker.health, WorkerHealth::StallWarn | WorkerHealth::Stalled)
-                                    || (lease_expires_at.is_some()
+                                    || ((lease_expires_at.is_some() || lease_id.is_some())
                                         && expired_lease
                                         && worker.health == WorkerHealth::Alert)
                                 {

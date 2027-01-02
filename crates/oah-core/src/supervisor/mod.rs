@@ -19,6 +19,7 @@ use crate::error::{Coded, ErrorDto, codes, hint_for};
 use crate::fsx::FsxError;
 use crate::paths::{Env, PathsError};
 use config::EffectiveSupervisorConfig;
+pub use daemon::is_unresponsive_daemon_error;
 use daemon::{ServeOptions, connect_authenticated, ensure_started_async, ping_once, request_once};
 use ipc::{IO_TIMEOUT, read_reply, write_request};
 use protocol::{
@@ -128,6 +129,10 @@ impl SupervisorError {
         Self::new(codes::SUP_IPC_UNAUTHENTICATED, detail)
     }
 
+    pub fn ipc_overloaded(detail: impl Into<String>) -> Self {
+        Self::new(codes::SUP_IPC_OVERLOADED, detail)
+    }
+
     pub fn invalid_request(detail: impl Into<String>) -> Self {
         Self::new(codes::SUP_INVALID_REQUEST, detail)
     }
@@ -162,6 +167,7 @@ fn known_code(raw: &str) -> &'static str {
         codes::SUP_DISABLED => codes::SUP_DISABLED,
         codes::SUP_START_FAILED => codes::SUP_START_FAILED,
         codes::SUP_IPC_UNAUTHENTICATED => codes::SUP_IPC_UNAUTHENTICATED,
+        codes::SUP_IPC_OVERLOADED => codes::SUP_IPC_OVERLOADED,
         codes::SUP_VERSION_DRIFT => codes::SUP_VERSION_DRIFT,
         codes::SUP_WORKERS_ACTIVE => codes::SUP_WORKERS_ACTIVE,
         codes::SUP_WORKER_NOT_FOUND => codes::SUP_WORKER_NOT_FOUND,
@@ -285,7 +291,11 @@ pub fn status_if_running(
             Ok(_) => Err(SupervisorError::io(io::Error::other(
                 "unexpected status reply",
             ))),
-            Err(err) if err.code() == codes::SUP_IO => Ok(None),
+            Err(err)
+                if err.code() == codes::SUP_IO && !daemon::is_unresponsive_daemon_error(&err) =>
+            {
+                Ok(None)
+            }
             Err(err) => Err(err),
         }
     })
@@ -614,7 +624,7 @@ pub fn stop_daemon(
         options.isolated,
     )?;
     build_runtime()?.block_on(async {
-        match request_once(
+        let stop_res = match request_once(
             &cfg.instance_key,
             env,
             RequestOp::Stop(StopParams {
@@ -626,12 +636,23 @@ pub fn stop_daemon(
         )
         .await
         {
-            Ok(ResponsePayload::Stopped(res)) => Ok(Some(res)),
+            Ok(ResponsePayload::Stopped(res)) => Ok(res),
             Ok(ResponsePayload::Error(err)) => Err(SupervisorError::from_ipc(err)),
             Ok(_) => Err(SupervisorError::io(io::Error::other(
                 "unexpected stop reply",
             ))),
-            Err(err) if err.code() == codes::SUP_IO => Ok(None),
+            Err(err) => Err(err),
+        };
+        match stop_res {
+            Ok(res) => Ok(Some(res)),
+            Err(err) if force && daemon::is_unresponsive_daemon_error(&err) => {
+                daemon::force_terminate_unresponsive_daemon(&cfg, env).await
+            }
+            Err(err)
+                if err.code() == codes::SUP_IO && !daemon::is_unresponsive_daemon_error(&err) =>
+            {
+                Ok(None)
+            }
             Err(err) => Err(err),
         }
     })

@@ -16,7 +16,7 @@ use std::process::ExitCode;
 use std::sync::LazyLock;
 
 const KINDS: &str =
-    "stop, session-start, impact-hint, pre-commit, post-commit, post-merge, pre-push";
+    "stop, session-start, impact-hint, pre-commit, post-commit, post-merge, pre-push, usage-track";
 
 fn usage(install: bool) -> &'static str {
     if install {
@@ -36,7 +36,7 @@ pub(super) fn help(install: bool) -> ExitCode {
         io::stdout(),
         &format!(
             "{}\n\n\
-            positional arguments:\n  kind        one or more of: stop, session-start, impact-hint, pre-commit,\n              post-commit, post-merge, pre-push\n\n\
+            positional arguments:\n  kind        one or more of: stop, session-start, impact-hint, pre-commit,\n              post-commit, post-merge, pre-push, usage-track\n\n\
             options:\n  -h, --help  show this help message and exit\n  --dry-run   show the change without writing it\n  --shared    use .claude/settings.json (committed) instead of\n              .claude/settings.local.json\n{force}",
             usage(install),
         ),
@@ -167,15 +167,15 @@ fn run(options: Options, kinds: &[&str]) -> Result<(), StatusError> {
                 "OAH_HOOK_UNAVAILABLE: this oah does not provide `oah hook {kind}` yet, so the hook would fail; update oah and try again"
             )));
         }
-        let event = hook.claude().map(|(event, _)| event);
-        let path = if event.is_some() {
+        let claude = hook.claude();
+        let path = if claude.is_some() {
             settings::path(&root, options.shared)
         } else {
             hook_path(&env, &root, kind)?
         };
-        let plan = |inspect_settings_backup| match (event, options.install) {
-            (Some(event), true) => settings::install(&path, kind, event),
-            (Some(event), false) => {
+        let plan = |inspect_settings_backup| match (claude, options.install) {
+            (Some((event, matcher)), true) => settings::install(&path, kind, event, matcher),
+            (Some((event, _)), false) => {
                 settings::uninstall(&path, kind, event, inspect_settings_backup)
             }
             (None, _) => git_change(&path, kind, &options),
@@ -200,7 +200,7 @@ fn run(options: Options, kinds: &[&str]) -> Result<(), StatusError> {
                 FileLock::acquire(&lock_target, LockOptions::default()).map_err(fsx_error)?;
             change = plan(true)?;
             preview = change.diff(&path, &display_root);
-            change.write(&path, kind, event.is_none())?;
+            change.write(&path, kind, claude.is_none())?;
             lock.release().map_err(fsx_error)?;
         } else {
             preview = change.diff(&path, &display_root);

@@ -124,16 +124,18 @@ fn mapping(
         if fields.contains_key(key) {
             return Err(format!("{at}: duplicate key '{key}'"));
         }
-        let rest = &parts[2];
+        let rest = strip(&parts[2]);
+        let allow_colon = key == "description";
         *index += 1;
         let value = match rest {
             "|" | "|-" | "|+" | ">" | ">-" | ">+" => {
                 Value::String(block(lines, index, width, rest))
             }
             "" => {
-                let next = lines[*index..]
-                    .iter()
-                    .position(|line| !strip(line).is_empty());
+                let next = lines[*index..].iter().position(|line| {
+                    let clean = strip(line);
+                    !clean.is_empty() && !clean.starts_with('#')
+                });
                 match next
                     .map(|offset| *index + offset)
                     .filter(|&i| indent(lines[i]) > width)
@@ -141,20 +143,147 @@ fn mapping(
                     Some(child) => {
                         *index = child;
                         let child_width = indent(lines[child]);
-                        if lines[child].trim_start().starts_with("- ") {
+                        let child_clean = strip(lines[child]);
+                        if child_clean == "-" || child_clean.starts_with("- ") {
                             sequence(lines, index, child_width, path)?
-                        } else {
+                        } else if !allow_colon && KEY.is_match(child_clean) {
                             Value::Object(mapping(lines, index, child_width, path, depth + 1)?)
+                        } else {
+                            let folded = plain_multiline(lines, index, width, None);
+                            scalar(&folded, &at, allow_colon)?
                         }
                     }
                     None => Value::String(String::new()),
                 }
             }
-            _ => scalar(rest, &at)?,
+            comment if comment.starts_with('#') => {
+                let next = lines[*index..].iter().position(|line| {
+                    let clean = strip(line);
+                    !clean.is_empty() && !clean.starts_with('#')
+                });
+                match next
+                    .map(|offset| *index + offset)
+                    .filter(|&i| indent(lines[i]) > width)
+                {
+                    Some(child) => {
+                        *index = child;
+                        let child_width = indent(lines[child]);
+                        let child_clean = strip(lines[child]);
+                        if child_clean == "-" || child_clean.starts_with("- ") {
+                            sequence(lines, index, child_width, path)?
+                        } else if !allow_colon && KEY.is_match(child_clean) {
+                            Value::Object(mapping(lines, index, child_width, path, depth + 1)?)
+                        } else {
+                            let folded = plain_multiline(lines, index, width, None);
+                            scalar(&folded, &at, allow_colon)?
+                        }
+                    }
+                    None => Value::Null,
+                }
+            }
+            _ => {
+                let has_continuation = !rest.starts_with(['"', '\''])
+                    && has_indented_continuation(lines, *index, width);
+                if has_continuation {
+                    let folded = plain_multiline(lines, index, width, Some(rest));
+                    scalar(&folded, &at, allow_colon)?
+                } else {
+                    scalar(rest, &at, allow_colon)?
+                }
+            }
         };
         fields.insert(key.into(), value);
     }
     Ok(fields)
+}
+
+fn strip_inline_comment(raw: &str) -> &str {
+    strip(
+        COMMENT
+            .find(raw)
+            .map_or(raw, |comment| &raw[..comment.start()]),
+    )
+}
+
+fn has_indented_continuation(lines: &[&str], start: usize, parent_width: usize) -> bool {
+    lines[start..]
+        .iter()
+        .find(|line| {
+            let clean = strip(line);
+            !clean.is_empty() && !clean.starts_with('#')
+        })
+        .is_some_and(|line| indent(line) > parent_width)
+}
+
+fn plain_multiline(
+    lines: &[&str],
+    index: &mut usize,
+    parent_width: usize,
+    first_line: Option<&str>,
+) -> String {
+    let mut parts: Vec<Option<&str>> = Vec::new();
+    if let Some(first) = first_line {
+        let trimmed = strip_inline_comment(first);
+        if !trimmed.is_empty() && !trimmed.starts_with('#') {
+            parts.push(Some(trimmed));
+        }
+    }
+    let start = *index;
+    let mut last_consumed = start;
+    let mut cursor = start;
+    while let Some(&line) = lines.get(cursor) {
+        let clean = strip(line);
+        if clean.is_empty() {
+            cursor += 1;
+            continue;
+        }
+        if indent(line) > parent_width {
+            cursor += 1;
+            last_consumed = cursor;
+            continue;
+        }
+        break;
+    }
+    *index = last_consumed;
+    for &line in &lines[start..last_consumed] {
+        let clean = strip(line);
+        if clean.is_empty() {
+            parts.push(None);
+        } else if clean.starts_with('#') {
+            continue;
+        } else {
+            let stripped = strip_inline_comment(clean);
+            if !stripped.is_empty() {
+                parts.push(Some(stripped));
+            }
+        }
+    }
+
+    let mut out = String::new();
+    let mut pending_blanks = 0usize;
+    for part in parts {
+        match part {
+            None => {
+                if !out.is_empty() {
+                    pending_blanks += 1;
+                }
+            }
+            Some(text) => {
+                if !out.is_empty() {
+                    if pending_blanks > 0 {
+                        for _ in 0..pending_blanks {
+                            out.push('\n');
+                        }
+                    } else {
+                        out.push(' ');
+                    }
+                }
+                pending_blanks = 0;
+                out.push_str(text);
+            }
+        }
+    }
+    out
 }
 
 fn sequence(lines: &[&str], index: &mut usize, width: usize, path: &str) -> Result<Value, String> {
@@ -172,7 +301,7 @@ fn sequence(lines: &[&str], index: &mut usize, width: usize, path: &str) -> Resu
         if indent(line) != width || !(clean == "-" || clean.starts_with("- ")) {
             return Err(format!("{at}: expected '- item'"));
         }
-        values.push(scalar(&clean[1..], &at)?);
+        values.push(scalar(&clean[1..], &at, false)?);
         *index += 1;
     }
     Ok(Value::Array(values))
@@ -220,7 +349,7 @@ fn block(lines: &[&str], index: &mut usize, parent: usize, style: &str) -> Strin
     value
 }
 
-fn scalar(raw: &str, at: &str) -> Result<Value, String> {
+fn scalar(raw: &str, at: &str, allow_unquoted_colon: bool) -> Result<Value, String> {
     let raw = strip(raw);
     if raw.starts_with('"') {
         if raw.len() < 2 || !raw.ends_with('"') {
@@ -244,7 +373,9 @@ fn scalar(raw: &str, at: &str) -> Result<Value, String> {
     if raw.starts_with('#') || matches!(raw, "null" | "Null" | "NULL" | "~") {
         return Ok(Value::Null);
     }
-    if raw.starts_with(|ch| "[{&*!?%@`|>".contains(ch)) || COLON.is_match(raw) {
+    if raw.starts_with(|ch| "[{&*!?%@`|>".contains(ch))
+        || (!allow_unquoted_colon && COLON.is_match(raw))
+    {
         return Err(format!(
             "{at}: unsupported YAML value; use a quoted string or supported block"
         ));
@@ -271,4 +402,89 @@ fn scalar(raw: &str, at: &str) -> Result<Value, String> {
         }
     }
     Ok(Value::String(raw.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_indented_plain_multiline_description_after_empty_key() {
+        let doc = "\
+---
+name: vercel-composition-patterns
+description:
+  React composition patterns that scale. Use when refactoring components
+  with boolean prop proliferation into compound components.
+license: MIT
+metadata:
+  version: 1.0.0
+---
+# Body
+";
+        let meta = metadata(doc, "vercel-composition-patterns/SKILL.md").unwrap();
+        assert_eq!(meta.name, "vercel-composition-patterns");
+        assert_eq!(meta.license.as_deref(), Some("MIT"));
+        assert_eq!(meta.version.as_deref(), Some("1.0.0"));
+    }
+
+    #[test]
+    fn accepts_indented_plain_multiline_description_starting_on_same_line() {
+        let doc = "\
+---
+name: vercel-react-native-skills
+description: React Native and Expo best practices
+  for building performant mobile apps.
+---
+";
+        let meta = metadata(doc, "vercel-react-native-skills/SKILL.md").unwrap();
+        assert_eq!(meta.name, "vercel-react-native-skills");
+    }
+
+    #[test]
+    fn accepts_unquoted_colon_inside_description() {
+        let doc = "\
+---
+name: cinematic-video-prompt
+description: Generate cinematic video prompts. Use when: user asks for Sora, Veo, or Runway prompts.
+---
+";
+        let meta = metadata(doc, "cinematic-video-prompt/SKILL.md").unwrap();
+        assert_eq!(meta.name, "cinematic-video-prompt");
+    }
+
+    #[test]
+    fn still_rejects_unsafe_yaml_constructs_and_nested_colon_in_other_fields() {
+        let flow = "---\nname: bad-skill\ndescription: [a, b]\n---\n";
+        assert!(metadata(flow, "bad/SKILL.md").is_err());
+
+        let alias = "---\nname: bad-skill\ndescription: *anchor\n---\n";
+        assert!(metadata(alias, "bad/SKILL.md").is_err());
+
+        let colon_in_license = "---\nname: bad-skill\ndescription: ok\nlicense: foo: bar\n---\n";
+        assert!(metadata(colon_in_license, "bad/SKILL.md").is_err());
+
+        let multiline_colon_in_license =
+            "---\nname: bad-skill\ndescription: ok\nlicense: foo: bar\n  baz\n---\n";
+        assert!(metadata(multiline_colon_in_license, "bad/SKILL.md").is_err());
+    }
+
+    #[test]
+    fn handles_comments_inside_nested_mappings_and_multiline_descriptions() {
+        let doc = "\
+---
+name: commented-skill
+description: # header comment
+  First line of description # trailing comment
+  # middle comment line
+  second line of description.
+metadata:
+  # nested mapping comment
+  version: 2.3.4
+---
+";
+        let meta = metadata(doc, "commented-skill/SKILL.md").unwrap();
+        assert_eq!(meta.name, "commented-skill");
+        assert_eq!(meta.version.as_deref(), Some("2.3.4"));
+    }
 }

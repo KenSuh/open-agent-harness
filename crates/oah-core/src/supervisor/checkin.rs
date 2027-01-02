@@ -258,6 +258,7 @@ pub fn heartbeat(
         HeartbeatParams {
             worker_id: worker_id.clone(),
             note: note.clone(),
+            lease_id: None,
             lease_expires_at: None,
         },
         options,
@@ -646,6 +647,7 @@ pub fn sync_lease_session(
             HeartbeatParams {
                 worker_id: existing.worker_id.clone(),
                 note: Some(String::from("Lease active.")),
+                lease_id: (!lease.lease_id.is_empty()).then(|| lease.lease_id.clone()),
                 lease_expires_at: (!lease.expires_at.is_empty()).then(|| lease.expires_at.clone()),
             },
             &opts,
@@ -1029,26 +1031,41 @@ pub async fn reconcile_project_leases_async(
         .filter(|l| !l.stale && (l.worktree.trim().is_empty() || Path::new(&l.worktree).is_dir()))
         .collect();
 
-    // 1. First retire any lease-backed external workers whose `(task, lease_id)` is completely
-    //    absent from disk (finished, released, auto-released on merge, or replaced by a newer
-    //    lease), or whose worktree directory no longer exists on disk.
+    // 1. First retire any active external workers whose bound lease disappeared from disk:
+    //    - Lease-synced placeholders: retire if their `(task, lease_id)` is absent or their
+    //      worktree directory no longer exists on disk.
+    //    - Explicit external workers (`oah checkin`) bound to a `lease_id`: retire if NO lease
+    //      (active or stale) for `worker.task` remains in `.git/oah/leases.json` (i.e. `oah finish`
+    //      or `oah release` cleared it while the daemon was unreachable).
     //    Note: expired (`stale == true`) leases that are STILL present on disk are NOT
     //    auto-completed as `Succeeded` so their `LeaseExpired` / `Alert` state stays visible.
     let mut retired_worker_ids = std::collections::BTreeSet::new();
     for worker in &snapshot.workers {
-        if !worker.state.is_active() || !is_lease_synced_summary(worker) {
+        if !worker.state.is_active() || worker.origin != WorkerOrigin::External {
             continue;
         }
-        let matching_lease = leases.iter().find(|l| {
-            l.task == worker.task
-                && worker
-                    .lease_id
-                    .as_deref()
-                    .is_none_or(|id| l.lease_id.is_empty() || l.lease_id == id)
-        });
-        let missing_worktree = matching_lease.is_some_and(|l| {
-            !l.stale && !l.worktree.trim().is_empty() && !Path::new(&l.worktree).is_dir()
-        });
+        let is_lease_synced = is_lease_synced_summary(worker);
+        if !is_lease_synced && worker.lease_id.is_none() {
+            continue;
+        }
+        let matching_lease = if is_lease_synced {
+            leases.iter().find(|l| {
+                l.task == worker.task
+                    && worker
+                        .lease_id
+                        .as_deref()
+                        .is_none_or(|id| l.lease_id.is_empty() || l.lease_id == id)
+            })
+        } else {
+            // Explicit external worker bound to a lease: keep alive if ANY lease for `worker.task`
+            // (same id, replacement id, or expired stale lease) is still present on disk.
+            // Step 2 re-binds it to a newer active lease if the lease_id changed.
+            leases.iter().find(|l| l.task == worker.task)
+        };
+        let missing_worktree = is_lease_synced
+            && matching_lease.is_some_and(|l| {
+                !l.stale && !l.worktree.trim().is_empty() && !Path::new(&l.worktree).is_dir()
+            });
         if matching_lease.is_none() || missing_worktree {
             let summary = if let Some(reason) = landed_reasons.get(&worker.task) {
                 format!(
@@ -1090,17 +1107,27 @@ pub async fn reconcile_project_leases_async(
                 && !retired_worker_ids.contains(&w.worker_id)
                 && w.task == lease.task
         }) {
-            if is_lease_synced_summary(existing)
-                && !lease.expires_at.is_empty()
-                && existing.lease_expires_at.as_deref() != Some(lease.expires_at.as_str())
+            let lease_id_changed = !lease.lease_id.is_empty()
+                && existing.lease_id.as_deref() != Some(lease.lease_id.as_str());
+            let expiry_changed = !lease.expires_at.is_empty()
+                && existing.lease_expires_at.as_deref() != Some(lease.expires_at.as_str());
+            let needs_alert_clear = existing.health == super::protocol::WorkerHealth::Alert;
+            if existing.origin == WorkerOrigin::External
+                && (lease_id_changed || expiry_changed || needs_alert_clear)
             {
                 let _ = request_once(
                     &cfg.instance_key,
                     env,
                     RequestOp::Heartbeat(HeartbeatParams {
                         worker_id: existing.worker_id.clone(),
-                        note: Some(String::from("Lease expiration updated.")),
-                        lease_expires_at: Some(lease.expires_at.clone()),
+                        note: Some(if lease_id_changed {
+                            String::from("Bound to active lease.")
+                        } else {
+                            String::from("Lease expiration updated.")
+                        }),
+                        lease_id: (!lease.lease_id.is_empty()).then(|| lease.lease_id.clone()),
+                        lease_expires_at: (!lease.expires_at.is_empty())
+                            .then(|| lease.expires_at.clone()),
                     }),
                     IO_TIMEOUT,
                 )

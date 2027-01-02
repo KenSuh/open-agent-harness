@@ -15,10 +15,11 @@ pub enum HookKind {
     PostCommit,
     PostMerge,
     PrePush,
+    UsageTrack,
 }
 
 impl HookKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Stop,
         Self::SessionStart,
         Self::ImpactHint,
@@ -26,6 +27,7 @@ impl HookKind {
         Self::PostCommit,
         Self::PostMerge,
         Self::PrePush,
+        Self::UsageTrack,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -37,6 +39,7 @@ impl HookKind {
             Self::PostCommit => "post-commit",
             Self::PostMerge => "post-merge",
             Self::PrePush => "pre-push",
+            Self::UsageTrack => "usage-track",
         }
     }
 
@@ -49,6 +52,7 @@ impl HookKind {
             Self::Stop => Some(("Stop", None)),
             Self::SessionStart => Some(("SessionStart", None)),
             Self::ImpactHint => Some(("PreToolUse", Some("Edit|MultiEdit|Write|NotebookEdit"))),
+            Self::UsageTrack => Some(("PostToolUse", Some("Read|Skill|mcp__.*"))),
             _ => None,
         }
     }

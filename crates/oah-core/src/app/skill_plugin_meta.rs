@@ -249,6 +249,8 @@ pub fn extract_plugin_summary(
 
 /// Lists all persisted custom labels and usage telemetry entries from `$OAH_HOME/skill-plugin-meta.json`.
 pub fn skill_plugin_meta_list(ctx: &Ctx<'_>, _req: Empty) -> Result<SkillPluginMetaListDto, Error> {
+    let project_root = ctx.session.project().map(|open| open.project.root);
+    super::skill_usage_sync::sync_local_session_usage(ctx.env, project_root.as_deref());
     let doc = load_strict(ctx.env)?;
     let items = doc
         .items
@@ -502,6 +504,36 @@ pub(crate) fn record_selected_reviews(env: &Env, project_root: &Path, review_ids
             }
         }
     }
+}
+
+/// Atomically applies a batch of observed `(meta_key, kind, count_delta, last_used_at)`
+/// increments under `$OAH_HOME/skill-plugin-meta.json` using a single non-waiting lock attempt.
+/// Returns `true` only when the batch was durably persisted (or empty), so callers can avoid
+/// advancing incremental scan cursors on lock contention or I/O errors.
+pub(crate) fn record_usage_batch(
+    env: &Env,
+    updates: &[(String, ItemMetaKind, u64, String)],
+) -> bool {
+    if updates.is_empty() {
+        return true;
+    }
+    with_locked_doc(env, BEST_EFFORT_LOCK_OPTIONS, |doc| {
+        for (raw_key, kind, delta, ts) in updates {
+            if *delta == 0 {
+                continue;
+            }
+            let Ok(key) = validate_key(raw_key, *kind) else {
+                continue;
+            };
+            let entry = doc.items.entry(key).or_default();
+            entry.kind = Some(*kind);
+            entry.usage.count = entry.usage.count.saturating_add(*delta);
+            entry.usage.last_used_at =
+                Some(merge_last_used_at(entry.usage.last_used_at.as_deref(), ts));
+        }
+        Ok(())
+    })
+    .is_ok()
 }
 
 /// Loads persisted metadata for read-only inventory enrichment (never fails inventory reads).

@@ -52,6 +52,11 @@ const START_LOCK_WAIT: Duration = Duration::from_secs(20);
 const START_LOCK_POLL_SLICE: Duration = Duration::from_millis(100);
 const STOP_REPLY_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 const UPGRADE_DRAIN_WAIT: Duration = Duration::from_secs(3);
+const UNRESPONSIVE_PROBE_WAIT: Duration = Duration::from_millis(1500);
+const FORCE_TERM_GRACE: Duration = Duration::from_secs(2);
+const FORCE_KILL_GRACE: Duration = Duration::from_secs(1);
+const OVERLOAD_REJECT_LIMIT: usize = 16;
+const OVERLOAD_REJECT_TIMEOUT: Duration = Duration::from_secs(2);
 const EVENT_BROADCAST_CAPACITY: usize = 1024;
 const MAX_WAIT_EVENTS_SECS: u64 = 120;
 const KILL_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -271,8 +276,36 @@ pub async fn ensure_started_async(
             true
         }
         Err(_) => {
-            // Another daemon process already holds `daemon.lock` and is binding its socket.
-            false
+            // Another daemon process already holds `daemon.lock`. Wait briefly in case it is
+            // still starting up; if it stays wedged (overloaded/EOF/timeout) with an existing
+            // `daemon.json`, terminate and replace it on explicit/desktop recovery paths.
+            let probe_deadline = Instant::now() + UNRESPONSIVE_PROBE_WAIT;
+            let mut last_probe_err: Option<SupervisorError> = None;
+            while Instant::now() < probe_deadline {
+                match ping_once(&cfg.instance_key, env, FAST_PING_TIMEOUT).await {
+                    Ok(mut info) => {
+                        if !daemon_matches(&info, expected_sha()) {
+                            info.version_drift = true;
+                        }
+                        return Ok(info);
+                    }
+                    Err(err) => {
+                        last_probe_err = Some(err);
+                    }
+                }
+                time::sleep(Duration::from_millis(100)).await;
+            }
+            if last_probe_err
+                .as_ref()
+                .is_some_and(is_unresponsive_daemon_error)
+                && read_daemon_metadata(&state_paths.daemon_json).is_some()
+                && (reason.is_explicit() || matches!(reason, StartReason::DesktopLaunch))
+            {
+                let _ = force_terminate_unresponsive_daemon(&cfg, env).await?;
+                true
+            } else {
+                false
+            }
         }
     };
 
@@ -324,6 +357,201 @@ async fn wait_for_daemon_exit(key: &str, env: &Env, limit: Duration) {
             return;
         }
         time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Returns true when an IPC failure matches an overloaded or wedged daemon (never a socket
+/// permission/ownership security refusal or a clean stopped-daemon `ConnectionRefused`/`NotFound`).
+pub fn is_unresponsive_daemon_error(err: &SupervisorError) -> bool {
+    if err.code() == codes::SUP_IPC_OVERLOADED {
+        return true;
+    }
+    let lower = err.message().to_ascii_lowercase();
+    if err.code() == codes::SUP_IO {
+        return lower.contains("timeout")
+            || lower.contains("timed out")
+            || lower.contains("unexpected end of file")
+            || lower.contains("early eof")
+            || lower.contains("broken pipe")
+            || lower.contains("connection reset");
+    }
+    if err.code() == codes::SUP_IPC_UNAUTHENTICATED {
+        return lower.contains("unexpected end of file")
+            || lower.contains("early eof")
+            || lower.contains("broken pipe")
+            || lower.contains("connection reset");
+    }
+    false
+}
+
+/// Force-terminates a wedged Supervisor daemon that still holds `daemon.lock` when normal IPC
+/// fails (e.g. FD exhaustion on an older daemon or connection-limit overload). Verifies PID and
+/// `pid_started_at` identity before signalling so unrelated processes are never touched.
+pub(crate) async fn force_terminate_unresponsive_daemon(
+    cfg: &EffectiveSupervisorConfig,
+    env: &Env,
+) -> Result<Option<StopResult>, SupervisorError> {
+    let state_paths = StatePaths::new(cfg.state_dir.clone());
+    let lock_target = state_paths.daemon_lock_target.clone();
+    let probe = tokio::task::spawn_blocking(move || {
+        FileLock::acquire(
+            &lock_target,
+            LockOptions {
+                wait: Duration::ZERO,
+                poll: Duration::from_millis(10),
+            },
+        )
+    })
+    .await
+    .map_err(|err| SupervisorError::start_failed(format!("daemon lock probe failed: {err}")))?;
+
+    if let Ok(lock) = probe {
+        let _ = fs::remove_file(&state_paths.daemon_json);
+        ipc::remove_stale_endpoint_if_owned(&cfg.instance_key, env).map_err(|err| {
+            if err.kind() == io::ErrorKind::PermissionDenied {
+                SupervisorError::ipc_unauthenticated(err.to_string())
+            } else {
+                SupervisorError::io(err)
+            }
+        })?;
+        drop(lock);
+        return Ok(None);
+    }
+
+    let Some(meta) = read_daemon_metadata(&state_paths.daemon_json) else {
+        return Err(SupervisorError::start_failed(
+            "Supervisor daemon holds daemon.lock without readable daemon.json; cannot force-stop safely",
+        ));
+    };
+    if meta.pid == 0 || meta.pid == std::process::id() {
+        return Err(SupervisorError::start_failed(
+            "Refusing to force-terminate invalid or current-process Supervisor PID",
+        ));
+    }
+
+    if meta.pid_started_at == 0 {
+        return Err(SupervisorError::start_failed(format!(
+            "Supervisor daemon.json for PID {} is missing pid_started_at; refusing to signal without PID-reuse verification",
+            meta.pid
+        )));
+    }
+    if !ipc::is_current_user_process(meta.pid) {
+        return Err(SupervisorError::ipc_unauthenticated(format!(
+            "Refusing to signal PID {}: process is not owned by the current user",
+            meta.pid
+        )));
+    }
+    let Some(identity) = ipc::process_identity(meta.pid) else {
+        return Err(SupervisorError::start_failed(format!(
+            "Could not verify process identity for unresponsive Supervisor PID {}",
+            meta.pid
+        )));
+    };
+    if identity.started_at != meta.pid_started_at {
+        return Err(SupervisorError::start_failed(format!(
+            "PID {} no longer matches recorded Supervisor start time; refusing to signal reused PID",
+            meta.pid
+        )));
+    }
+
+    terminate_verified_daemon_pid(meta.pid, meta.pid_started_at).await?;
+
+    // Wait briefly for the terminated process to release `daemon.lock`, then clean stale metadata/socket.
+    let cleanup_target = state_paths.daemon_lock_target.clone();
+    let cleanup_lock = tokio::task::spawn_blocking(move || {
+        FileLock::acquire(
+            &cleanup_target,
+            LockOptions {
+                wait: Duration::from_secs(1),
+                poll: Duration::from_millis(25),
+            },
+        )
+    })
+    .await
+    .map_err(|err| SupervisorError::start_failed(format!("daemon lock cleanup failed: {err}")))?;
+
+    if let Ok(lock) = cleanup_lock {
+        let _ = fs::remove_file(&state_paths.daemon_json);
+        ipc::remove_stale_endpoint_if_owned(&cfg.instance_key, env).map_err(|err| {
+            if err.kind() == io::ErrorKind::PermissionDenied {
+                SupervisorError::ipc_unauthenticated(err.to_string())
+            } else {
+                SupervisorError::io(err)
+            }
+        })?;
+        drop(lock);
+    }
+
+    Ok(Some(StopResult {
+        draining: true,
+        active_workers: 0,
+    }))
+}
+
+async fn terminate_verified_daemon_pid(pid: u32, started_at: u64) -> Result<(), SupervisorError> {
+    #[cfg(unix)]
+    {
+        use rustix::process::{Pid, Signal, kill_process};
+        let raw = i32::try_from(pid)
+            .map_err(|_| SupervisorError::start_failed(format!("invalid Supervisor PID {pid}")))?;
+        let Some(target) = Pid::from_raw(raw) else {
+            return Err(SupervisorError::start_failed(format!(
+                "invalid Supervisor PID {pid}"
+            )));
+        };
+        let _ = kill_process(target, Signal::TERM);
+        let grace_deadline = Instant::now() + FORCE_TERM_GRACE;
+        while Instant::now() < grace_deadline {
+            if !ipc::is_process_alive(pid, started_at) {
+                return Ok(());
+            }
+            time::sleep(Duration::from_millis(50)).await;
+        }
+        if ipc::is_process_alive(pid, started_at) {
+            let _ = kill_process(target, Signal::KILL);
+            let kill_deadline = Instant::now() + FORCE_KILL_GRACE;
+            while Instant::now() < kill_deadline {
+                if !ipc::is_process_alive(pid, started_at) {
+                    return Ok(());
+                }
+                time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+        if ipc::is_process_alive(pid, started_at) {
+            return Err(SupervisorError::start_failed(format!(
+                "Unresponsive Supervisor PID {pid} did not exit after SIGKILL"
+            )));
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_TERMINATE, TerminateProcess,
+        };
+        // SAFETY: `OpenProcess` takes scalar values and returns null on failure.
+        let raw = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+        if !raw.is_null() {
+            // SAFETY: `raw` is a valid owned process handle returned by `OpenProcess`.
+            let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+            // SAFETY: `handle` has `PROCESS_TERMINATE` permission for the verified daemon PID.
+            let _ = unsafe { TerminateProcess(handle.as_raw_handle(), 1) };
+        }
+        let deadline = Instant::now() + FORCE_TERM_GRACE;
+        while Instant::now() < deadline {
+            if !ipc::is_process_alive(pid, started_at) {
+                return Ok(());
+            }
+            time::sleep(Duration::from_millis(50)).await;
+        }
+        if ipc::is_process_alive(pid, started_at) {
+            return Err(SupervisorError::start_failed(format!(
+                "Unresponsive Supervisor PID {pid} did not exit after TerminateProcess"
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -1011,6 +1239,17 @@ pub async fn serve(
     cfg: EffectiveSupervisorConfig,
     options: ServeOptions,
 ) -> Result<(), SupervisorError> {
+    serve_with_max_connections(env, cfg, options, MAX_IPC_CONNECTIONS).await
+}
+
+/// Runs the Supervisor daemon loop with an explicit concurrent IPC connection cap (used by tests
+/// to deterministically exercise connection-limit handling and FD cleanup without opening 65 sockets).
+pub async fn serve_with_max_connections(
+    env: &Env,
+    cfg: EffectiveSupervisorConfig,
+    options: ServeOptions,
+    max_connections: usize,
+) -> Result<(), SupervisorError> {
     #[cfg(unix)]
     if !options.foreground && rustix::process::getpgrp() != rustix::process::getpid() {
         let _ = rustix::process::setsid();
@@ -1128,7 +1367,9 @@ pub async fn serve(
 
     let mut external_shutdown = options.shutdown_rx;
     let mut internal_shutdown_open = true;
-    let conn_semaphore = Arc::new(Semaphore::new(MAX_IPC_CONNECTIONS));
+    let max_connections = max_connections.max(1);
+    let conn_semaphore = Arc::new(Semaphore::new(max_connections));
+    let overload_semaphore = Arc::new(Semaphore::new(OVERLOAD_REJECT_LIMIT));
 
     // Idle auto-shutdown sleep (armed only when idle_shutdown > 0 and runtime.is_idle()).
     let idle_enabled = !runtime.idle_shutdown.is_zero();
@@ -1158,6 +1399,11 @@ pub async fn serve(
                         tokio::spawn(async move {
                             let _permit = permit;
                             handle_connection(stream, rt).await;
+                        });
+                    } else if let Ok(reject_permit) = overload_semaphore.clone().try_acquire_owned() {
+                        tokio::spawn(async move {
+                            let _permit = reject_permit;
+                            reject_overloaded_connection(stream, max_connections).await;
                         });
                     }
                 }
@@ -1309,6 +1555,30 @@ async fn drain_workers_on_shutdown(runtime: &Arc<DaemonRuntime>) {
     }
 }
 
+async fn reject_overloaded_connection(mut stream: IpcServer, max_connections: usize) {
+    let auth_result = time::timeout(OVERLOAD_REJECT_TIMEOUT, async {
+        let (peer, proof) = ipc::authenticate_client_initial(&mut stream).await?;
+        let req: IpcRequest = read_request(&mut stream).await?;
+        ipc::reverify_client_after_frame(&stream, &peer, proof).await?;
+        Ok::<_, io::Error>(req)
+    })
+    .await;
+
+    let Ok(Ok(req)) = auth_result else {
+        return;
+    };
+
+    let resp = IpcResponse::err(
+        req.request_id,
+        codes::SUP_IPC_OVERLOADED,
+        format!(
+            "Supervisor daemon reached its concurrent IPC connection limit ({max_connections})."
+        ),
+        crate::error::hint_for(codes::SUP_IPC_OVERLOADED).map(ToOwned::to_owned),
+    );
+    let _ = time::timeout(OVERLOAD_REJECT_TIMEOUT, write_reply(&mut stream, &resp)).await;
+}
+
 async fn handle_connection(mut stream: IpcServer, runtime: Arc<DaemonRuntime>) {
     // 1. Mutual peer authentication + initial frame read + post-frame PID-reuse re-check (§10.1, §10.3 #3).
     let auth_result = time::timeout(IO_TIMEOUT, async {
@@ -1338,7 +1608,7 @@ async fn handle_connection(mut stream: IpcServer, runtime: Arc<DaemonRuntime>) {
 
     match req.op {
         RequestOp::Subscribe(params) => {
-            handle_subscribe(&mut stream, req.request_id, params, runtime).await;
+            handle_subscribe(stream, req.request_id, params, runtime).await;
         }
         op => {
             let (response, trigger_shutdown) = dispatch_request(req.request_id, op, &runtime).await;
@@ -1356,8 +1626,18 @@ async fn handle_connection(mut stream: IpcServer, runtime: Arc<DaemonRuntime>) {
     }
 }
 
+async fn write_stream_frame<W>(writer: &mut W, frame: &IpcResponse) -> bool
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    matches!(
+        time::timeout(IO_TIMEOUT, write_reply(writer, frame)).await,
+        Ok(Ok(()))
+    )
+}
+
 async fn handle_subscribe(
-    stream: &mut IpcServer,
+    stream: IpcServer,
     request_id: u64,
     params: SubscribeParams,
     runtime: Arc<DaemonRuntime>,
@@ -1366,6 +1646,7 @@ async fn handle_subscribe(
         Arc::clone(&runtime.subscribers),
         Arc::clone(&runtime.activity_notify),
     );
+    let (mut reader, mut writer) = tokio::io::split(stream);
     let mut rx = runtime.events_tx.subscribe();
     let mut shutdown_rx = runtime.shutdown_tx.subscribe();
 
@@ -1386,10 +1667,7 @@ async fn handle_subscribe(
             request_id,
             ResponsePayload::StreamItem(StreamItem::Event(ev)),
         );
-        if time::timeout(IO_TIMEOUT, write_reply(stream, &frame))
-            .await
-            .is_err()
-        {
+        if !write_stream_frame(&mut writer, &frame).await {
             return;
         }
     }
@@ -1401,15 +1679,21 @@ async fn handle_subscribe(
                 reason: String::from("daemon draining"),
             }),
         );
-        let _ = time::timeout(IO_TIMEOUT, write_reply(stream, &frame)).await;
+        let _ = write_stream_frame(&mut writer, &frame).await;
         return;
     }
 
     let mut keepalive = time::interval(STREAM_KEEPALIVE_INTERVAL);
     keepalive.tick().await; // consume immediate first tick
+    let mut peer_buf = [0u8; 64];
 
     loop {
         tokio::select! {
+            // Detect peer EOF / disconnect immediately so subscriber FDs and semaphore permits
+            // are reclaimed without waiting for the next event or keepalive tick.
+            _ = reader.read(&mut peer_buf) => {
+                return;
+            }
             received = rx.recv() => {
                 match received {
                     Ok(ev) => {
@@ -1421,7 +1705,7 @@ async fn handle_subscribe(
                             request_id,
                             ResponsePayload::StreamItem(StreamItem::Event(ev)),
                         );
-                        if time::timeout(IO_TIMEOUT, write_reply(stream, &frame)).await.is_err() {
+                        if !write_stream_frame(&mut writer, &frame).await {
                             return;
                         }
                     }
@@ -1437,7 +1721,7 @@ async fn handle_subscribe(
                         last_seq,
                     }),
                 );
-                if time::timeout(IO_TIMEOUT, write_reply(stream, &frame)).await.is_err() {
+                if !write_stream_frame(&mut writer, &frame).await {
                     return;
                 }
             }
@@ -1449,7 +1733,7 @@ async fn handle_subscribe(
                             reason: String::from("daemon draining"),
                         }),
                     );
-                    let _ = time::timeout(IO_TIMEOUT, write_reply(stream, &frame)).await;
+                    let _ = write_stream_frame(&mut writer, &frame).await;
                     return;
                 }
             }
@@ -1916,6 +2200,7 @@ async fn handle_heartbeat(
     if tx
         .send(WatchdogCommand::Heartbeat {
             note: params.note.as_deref().map(redact_secrets),
+            lease_id: params.lease_id,
             lease_expires_at: params.lease_expires_at,
             reply: reply_tx,
         })
@@ -2676,6 +2961,7 @@ mod tests {
             HeartbeatParams {
                 worker_id: "wrk_closed".into(),
                 note: Some("still here".into()),
+                lease_id: None,
                 lease_expires_at: None,
             },
             &runtime,

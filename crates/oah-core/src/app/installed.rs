@@ -106,7 +106,7 @@ pub fn skills_installed(ctx: &Ctx<'_>, _req: Empty) -> Result<Vec<InstalledSkill
 }
 
 fn skill_usage_observable(engine: AgentId) -> bool {
-    matches!(engine, Claude | Codex)
+    matches!(engine, Claude | Codex | Antigravity)
 }
 
 /// Lists local project and user skills enriched with 1-line role summaries, custom color labels,
@@ -115,6 +115,11 @@ pub fn skills_installed_enriched(
     ctx: &Ctx<'_>,
     _req: Empty,
 ) -> Result<Vec<EnrichedInstalledSkillDto>, Error> {
+    let project_root = {
+        let slot = lock(&ctx.session.project);
+        slot.held.as_ref().map(|h| h.opened.project.root.clone())
+    };
+    super::skill_usage_sync::sync_local_session_usage(ctx.env, project_root.as_deref());
     let slot = lock(&ctx.session.project);
     let rows = scan(ctx, slot.held.as_ref())?;
     let meta = lookup_table(ctx.env);

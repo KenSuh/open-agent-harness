@@ -47,6 +47,18 @@ fn scalar(text: &str) -> String {
     text.to_owned()
 }
 
+fn looks_like_yaml_key(line: &str) -> bool {
+    let Some((key, rest)) = line.split_once(':') else {
+        return false;
+    };
+    let key = key.trim_end();
+    !key.is_empty()
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        && (rest.is_empty() || rest.starts_with([' ', '\t']))
+}
+
 /// Reads top-level scalar fields in first-insertion order. Repeated keys keep their last value.
 pub fn parse_frontmatter(text: &str) -> Vec<(String, String)> {
     let normalized = text
@@ -94,7 +106,28 @@ pub fn parse_frontmatter(text: &str) -> Vec<(String, String)> {
                 .filter(|line| !line.is_empty())
                 .collect::<Vec<_>>()
                 .join(" "),
-            None => String::new(),
+            None => {
+                let first_non_empty = continuation
+                    .iter()
+                    .copied()
+                    .find(|line| !line.is_empty() && !line.starts_with('#'));
+                let is_nested_structure = first_non_empty.is_some_and(|line| {
+                    line == "-"
+                        || line.starts_with("- ")
+                        || (key != "description" && looks_like_yaml_key(line))
+                });
+                if is_nested_structure || first_non_empty.is_none() {
+                    String::new()
+                } else {
+                    scalar(
+                        &continuation
+                            .into_iter()
+                            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    )
+                }
+            }
             _ => scalar(
                 &std::iter::once(value)
                     .chain(continuation.into_iter().filter(|line| !line.is_empty()))

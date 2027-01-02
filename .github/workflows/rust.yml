@@ -430,7 +430,7 @@ jobs:
           mnt="$RUNNER_TEMP/oah-dmg"
           mkdir "$mnt"
           hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$mnt" "$dmg"
-          trap 'hdiutil detach "$mnt"' EXIT
+          trap 'hdiutil detach "$mnt" || hdiutil detach -force "$mnt" || true' EXIT
           for file in "$mnt"/OAH.app/Contents/MacOS/*; do [ "$(lipo -archs "$file")" = arm64 ]; done
           codesign --verify --deep --strict --verbose=2 "$mnt/OAH.app"
           node apps/desktop/scripts/smoke-start.mjs --native-release --app "$mnt/OAH.app"

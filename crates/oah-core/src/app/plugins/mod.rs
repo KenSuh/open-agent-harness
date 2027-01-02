@@ -213,6 +213,8 @@ fn list(
         Read::Catalog => filtered_entries.take(RESULT_LIMIT).collect(),
     };
     if view == Read::Installed {
+        let project_root = session.project().map(|open| open.project.root);
+        super::skill_usage_sync::sync_local_session_usage(session.env(), project_root.as_deref());
         let table = lookup_table(session.env());
         for entry in &mut filtered_entries {
             let plugin = &mut entry.row;
