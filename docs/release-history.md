@@ -4,6 +4,11 @@
 
 [README and current downloads](../README.md) · [Full release index on GitHub Releases](https://github.com/KenSuh/open-agent-harness/releases)
 
+## Grok 5 support, Grok CLI headless fix, benchmarks, and Supervisor alert collapse in v1.9.10
+
+- Added full **Grok 5 (`grok-5-beta` / `grok-5`)** support across Grok CLI live model discovery (unified ANSI-stripping `Available models:` parser and verified documented specs: `low`/`medium`/`high`/`max`, 576k context, 128k default output, tools/vision/structured output, $2/$6 list price), Epoch AI & Artificial Analysis (`xai`) benchmark ingestion, `2027-01-02` packaged Epoch AI snapshot with `grok-4.5`/`grok-4.6`/`grok-4.7`, live-only Grok generation superseding, headless `-p` (`--single`) spawn fix, and updated Grok CLI docs URL (`https://docs.grok.com/build/overview`).
+- Added a default-collapsed disclosure toggle for acknowledged historical alerts in Desktop **Supervisor** so unacknowledged watchdog alerts stay focused at the top (EN/KO). [Full v1.9.10 release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.10)
+
 ## Expired merged-lease cleanup and one-click Working release in v1.9.9
 
 - Extended automatic merged-branch lease cleanup (`reconcile_project_leases_async`) to also auto-release already-expired (`stale == true`) linked-worktree leases whose feature branch is strictly proven merged into the integration branch (`main`/`master`/`trunk`/`develop`/`origin/HEAD`), while keeping unmerged expired leases visible as expired, and ran reconciliation on Desktop project restore/switch with live `WorkingView` refresh via `onSupervisorChanged`.

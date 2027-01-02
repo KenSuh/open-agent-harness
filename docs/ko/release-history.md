@@ -4,6 +4,11 @@
 
 [README 및 최신 버전 다운로드](../../README.ko.md) · [GitHub Releases에서 전체 버전 보기](https://github.com/KenSuh/open-agent-harness/releases)
 
+## v1.9.10 Grok 5 지원, Grok CLI 헤드리스 실행 수정, 벤치마크 연동 및 알림 접기
+
+- **Grok 5 (`grok-5-beta` / `grok-5`)** 전면 지원: ANSI 이스케이프를 제거하는 공용 `Available models:` 파서와 xAI 공식 스펙(`low`/`medium`/`high`/`max`, 576k 컨텍스트, 128k 기본 출력, 도구·비전·구조화 출력, $2/$6 리스트 가격), Epoch AI 및 Artificial Analysis(`xai`) 벤치마크 수집, `2027-01-02` 내장 Epoch AI 스냅샷(`grok-4.5`/`4.6`/`4.7` 반영), 정상 모델 기준 Grok 세대 우선 선택, Grok CLI 헤드리스 `-p`(`--single`) 스폰 수정 및 공식 설치 문서 URL(`https://docs.grok.com/build/overview`) 갱신을 반영했습니다.
+- 데스크톱 **슈퍼바이저** 워치독 알림에서 미확인 알림만 상단에 기본 표시하고 확인된 과거 알림은 기본 접힘 토글로 정리했습니다(한/영). [v1.9.10 전체 릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.10)
+
 ## v1.9.9 만료된 머지 완료 리스 자동 정리 및 작업 중 원클릭 리스 해제
 
 - 이미 만료(`stale == true`)된 연결 워크트리 리스라도 브랜치가 통합 브랜치(`main`/`master`/`trunk`/`develop`/`origin/HEAD`)에 머지 완료된 것이 엄격히 증명되면 자동 해제하도록 확장하고(미머지 만료 리스는 만료 경고 유지), 데스크톱 프로젝트 복원·전환 시 자동 동기화와 `WorkingView`의 `onSupervisorChanged` 실시간 갱신을 연동했습니다.
