@@ -54,6 +54,7 @@ const STOP_REPLY_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 const UPGRADE_DRAIN_WAIT: Duration = Duration::from_secs(3);
 const UNRESPONSIVE_PROBE_WAIT: Duration = Duration::from_millis(1500);
 const FORCE_TERM_GRACE: Duration = Duration::from_secs(2);
+#[cfg(unix)]
 const FORCE_KILL_GRACE: Duration = Duration::from_secs(1);
 const OVERLOAD_REJECT_LIMIT: usize = 16;
 const OVERLOAD_REJECT_TIMEOUT: Duration = Duration::from_secs(2);
