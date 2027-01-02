@@ -264,6 +264,10 @@ pub fn is_process_alive(pid: u32, expected_started_at: u64) -> bool {
     expected_started_at == 0 || id.started_at == expected_started_at
 }
 
+pub fn is_current_user_process(pid: u32) -> bool {
+    pid > 0 && crate::fsx::process_uses_current_user(pid).unwrap_or(false)
+}
+
 pub fn process_identity(pid: u32) -> Option<PeerIdentity> {
     // SAFETY: `OpenProcess` takes scalar values and returns null on failure.
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };

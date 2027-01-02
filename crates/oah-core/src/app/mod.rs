@@ -27,6 +27,7 @@ mod settings;
 mod skill_apply;
 mod skill_discovery;
 pub(crate) mod skill_plugin_meta;
+pub mod skill_usage_sync;
 mod starter_skills;
 pub mod sync;
 mod trending;

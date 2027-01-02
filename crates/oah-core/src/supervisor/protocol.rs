@@ -148,6 +148,8 @@ pub struct HeartbeatParams {
     pub worker_id: String,
     #[serde(default)]
     pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_id: Option<String>,
     #[serde(default)]
     pub lease_expires_at: Option<String>,
 }

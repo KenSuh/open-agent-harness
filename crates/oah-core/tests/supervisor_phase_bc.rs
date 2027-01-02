@@ -1508,3 +1508,212 @@ fn supervisor_grok_and_cursor_reuse_verified_core_discovery() {
     assert!(sup_cursor_ide.executable.is_none());
     assert!(!sup_cursor_ide.can_managed_spawn());
 }
+
+#[tokio::test]
+async fn external_worker_rebinds_new_lease_and_retires_when_leases_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let home = dir.path().join("home");
+    let bin_dir = dir.path().join("bin");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&bin_dir).unwrap();
+    let env = test_env(&repo, &home, &bin_dir);
+
+    // 1. Start isolated Supervisor daemon for this project.
+    let cfg = EffectiveSupervisorConfig::resolve(&env, Some(&repo), false, true).unwrap();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let env_d = env.clone();
+    let cfg_d = cfg.clone();
+    let daemon_handle = tokio::spawn(async move {
+        let _ = daemon::serve(
+            &env_d,
+            cfg_d,
+            ServeOptions {
+                idle_shutdown_override: Some(Duration::ZERO),
+                binary_sha256_override: None,
+                foreground: true,
+                shutdown_rx: Some(shutdown_rx),
+                ready_tx: Some(Arc::new(std::sync::Mutex::new(Some(ready_tx)))),
+            },
+        )
+        .await;
+    });
+    tokio::time::timeout(Duration::from_secs(5), ready_rx)
+        .await
+        .expect("daemon ready timeout")
+        .expect("daemon ready channel");
+
+    let project_id = oah_core::supervisor::checkin::resolve_project_id(&env, &repo);
+    let opts = ClientOptions {
+        project_root: Some(repo.clone()),
+        isolated: true,
+        ..Default::default()
+    };
+
+    // 2. Check in an explicit external worker bound to an already-expired lease ID (`lease_old`).
+    let expired_ts = "2020-01-01T00:00:00Z".to_string();
+    let checked_in = match daemon::request_once(
+        &cfg.instance_key,
+        &env,
+        oah_core::supervisor::protocol::RequestOp::Checkin(
+            oah_core::supervisor::protocol::CheckinParams {
+                project_id: project_id.clone(),
+                task: "sync-task".into(),
+                engine: "codex".into(),
+                role: "implementation".into(),
+                multiplexer: "terminal".into(),
+                external_id: None,
+                pid: std::process::id(),
+                pid_started_at: None,
+                cwd: repo.display().to_string(),
+                worktree: Some(repo.display().to_string()),
+                scope: vec!["src".into()],
+                lease_id: Some("lease_old_expired".into()),
+                lease_expires_at: Some(expired_ts),
+                bundle_digest: None,
+                effort: Some("high".into()),
+                stall_warn_secs: Some(600),
+                stall_timeout_secs: Some(1200),
+            },
+        ),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap()
+    {
+        oah_core::supervisor::protocol::ResponsePayload::CheckedIn(w) => w,
+        other => panic!("expected CheckedIn, got {other:?}"),
+    };
+
+    // Wait briefly for the expired lease timer to trip `WorkerHealth::Alert`.
+    let mut alerted = false;
+    for _ in 0..30 {
+        if let Ok(oah_core::supervisor::protocol::ResponsePayload::Status(snap)) =
+            daemon::request_once(
+                &cfg.instance_key,
+                &env,
+                oah_core::supervisor::protocol::RequestOp::Status(
+                    oah_core::supervisor::protocol::StatusParams {
+                        project_id: project_id.clone(),
+                        include_tail_lines: Some(0),
+                    },
+                ),
+                Duration::from_secs(5),
+            )
+            .await
+            && snap.workers.iter().any(|w| {
+                w.worker_id == checked_in.worker_id
+                    && w.health == oah_core::supervisor::protocol::WorkerHealth::Alert
+            })
+        {
+            alerted = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        alerted,
+        "external worker should enter Alert when old lease expires"
+    );
+
+    // 3. Issue a fresh active lease on the same task and reconcile: the existing external worker
+    //    must re-bind to the new lease_id and clear Alert -> Healthy.
+    let scope = [String::from("src")];
+    start_lease(
+        &env,
+        LeaseStart {
+            task: "sync-task",
+            agent: "codex",
+            note: "rebind test",
+            ttl_hours: 1.0,
+            scope: &scope,
+            gates: &[],
+            packet: None,
+            draft_revision: None,
+            draft_digest: None,
+            draft_reason: None,
+            json: false,
+        },
+    )
+    .unwrap();
+    let active_leases = oah_core::supervisor::inject::load_active_leases(&env, &repo).unwrap();
+    let new_lease_id = active_leases
+        .iter()
+        .find(|l| l.task == "sync-task" && !l.stale)
+        .expect("fresh active lease on disk")
+        .lease_id
+        .clone();
+
+    oah_core::supervisor::checkin::reconcile_project_leases_async(&env, &repo, &opts)
+        .await
+        .unwrap();
+
+    let snap_after_rebind = match daemon::request_once(
+        &cfg.instance_key,
+        &env,
+        oah_core::supervisor::protocol::RequestOp::Status(
+            oah_core::supervisor::protocol::StatusParams {
+                project_id: project_id.clone(),
+                include_tail_lines: Some(0),
+            },
+        ),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap()
+    {
+        oah_core::supervisor::protocol::ResponsePayload::Status(snap) => snap,
+        other => panic!("expected Status, got {other:?}"),
+    };
+    let rebound = snap_after_rebind
+        .workers
+        .iter()
+        .find(|w| w.worker_id == checked_in.worker_id)
+        .expect("worker still present");
+    assert_eq!(rebound.lease_id.as_deref(), Some(new_lease_id.as_str()));
+    assert_eq!(
+        rebound.health,
+        oah_core::supervisor::protocol::WorkerHealth::Healthy
+    );
+
+    // 4. Release the lease on disk (without notifying daemon directly) and reconcile:
+    //    with `.git/oah/leases.json` empty, the lease-bound external worker must auto-complete
+    //    instead of lingering in `running` / `Alert`.
+    oah_core::lease_document::release_lease(&env, "sync-task", "codex", "done", false).unwrap();
+    oah_core::supervisor::checkin::reconcile_project_leases_async(&env, &repo, &opts)
+        .await
+        .unwrap();
+
+    let snap_after_release = match daemon::request_once(
+        &cfg.instance_key,
+        &env,
+        oah_core::supervisor::protocol::RequestOp::Status(
+            oah_core::supervisor::protocol::StatusParams {
+                project_id: project_id.clone(),
+                include_tail_lines: Some(0),
+            },
+        ),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap()
+    {
+        oah_core::supervisor::protocol::ResponsePayload::Status(snap) => snap,
+        other => panic!("expected Status, got {other:?}"),
+    };
+    let finished = snap_after_release
+        .workers
+        .iter()
+        .find(|w| w.worker_id == checked_in.worker_id)
+        .expect("completed worker still recorded");
+    assert_eq!(
+        finished.state,
+        oah_core::supervisor::protocol::WorkerState::Succeeded
+    );
+
+    let _ = shutdown_tx.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(5), daemon_handle).await;
+}

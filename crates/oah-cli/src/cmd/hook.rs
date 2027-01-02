@@ -21,7 +21,8 @@ positional arguments:
 
 options:
   -h, --help  show this help message and exit";
-const KNOWN: &str = "post-commit, post-merge, pre-commit, pre-push, session-start, stop";
+const KNOWN: &str =
+    "post-commit, post-merge, pre-commit, pre-push, session-start, stop, usage-track";
 
 pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
     let args = if matches!(args, [separator, ..] if separator == "--") {
@@ -94,6 +95,7 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
             return Some(run_impact(name));
         }
         Some("session-start") => return Some(run_session_start()),
+        Some("usage-track") => return Some(run_usage_track()),
         Some("pre-commit") => return Some(run_pre_commit()),
         Some("pre-push") => {
             let mut remote = args.next();
@@ -212,6 +214,22 @@ fn run_pre_commit() -> ExitCode {
         ),
     );
     ExitCode::FAILURE
+}
+
+fn run_usage_track() -> ExitCode {
+    let stdin = io::stdin();
+    if stdin.is_terminal() {
+        return ExitCode::SUCCESS;
+    }
+    let mut bytes = Vec::new();
+    let _ = stdin.lock().take(2 * 1024 * 1024).read_to_end(&mut bytes);
+    if !bytes.is_empty()
+        && let Ok(payload) = std::str::from_utf8(&bytes)
+        && let Ok(env) = Env::from_process()
+    {
+        oah_core::app::skill_usage_sync::record_claude_post_tool_use(&env, payload);
+    }
+    ExitCode::SUCCESS
 }
 
 fn run_session_start() -> ExitCode {

@@ -74,7 +74,12 @@ pub(super) fn load(path: &Path) -> Result<Option<(String, Document)>, StatusErro
     Ok(Some((text, doc)))
 }
 
-pub(super) fn install(path: &Path, kind: &str, event: &str) -> Result<Change, StatusError> {
+pub(super) fn install(
+    path: &Path,
+    kind: &str,
+    event: &str,
+    matcher: Option<&str>,
+) -> Result<Change, StatusError> {
     let (before, mut data) = match load(path)? {
         Some((before, data)) => (Some(before), data),
         None => (None, json::parse("{}").expect("empty settings object")),
@@ -82,7 +87,7 @@ pub(super) fn install(path: &Path, kind: &str, event: &str) -> Result<Change, St
     if claude_installed(&data, kind, event) {
         return Ok(Change::unchanged());
     }
-    let group = claude_group(kind, None);
+    let group = claude_group(kind, matcher);
     data.append_entry(&["hooks", event], &group)
         .expect("validated settings accept a command group");
     let after = render(path, &data, &HashSet::new(), before.as_deref())?;

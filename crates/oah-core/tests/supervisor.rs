@@ -701,6 +701,7 @@ async fn supervisor_watchdog_delivers_stall_stderr_trap_exit_and_lease_expiry_ev
         RequestOp::Heartbeat(HeartbeatParams {
             worker_id: stalled_worker.worker_id.clone(),
             note: Some("alive".into()),
+            lease_id: None,
             lease_expires_at: None,
         }),
         IO_TIMEOUT,
@@ -947,6 +948,7 @@ async fn supervisor_watchdog_keeps_stall_lease_and_heartbeat_active_after_pipe_e
         RequestOp::Heartbeat(HeartbeatParams {
             worker_id: worker.worker_id.clone(),
             note: Some("alive-after-pipe-eof".into()),
+            lease_id: None,
             lease_expires_at: Some(renewed_exp.clone()),
         }),
         IO_TIMEOUT,
@@ -2053,4 +2055,133 @@ fn supervisor_stop_delivers_draining_true_before_single_thread_exit() {
             .expect("daemon did not exit after Stop")
             .unwrap();
     });
+}
+
+#[tokio::test]
+async fn subscribe_disconnect_reclaims_permits_and_overload_returns_typed_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let (env, _home) = test_env(dir.path());
+    let cfg = EffectiveSupervisorConfig::resolve(&env, Some(dir.path()), false, true).unwrap();
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let (ready_tx, ready_rx) = oneshot::channel();
+    let serve_opts = ServeOptions {
+        idle_shutdown_override: Some(Duration::ZERO),
+        binary_sha256_override: Some("overload-test-sha".into()),
+        foreground: true,
+        shutdown_rx: Some(shutdown_rx),
+        ready_tx: Some(Arc::new(Mutex::new(Some(ready_tx)))),
+    };
+    let env_s = env.clone();
+    let cfg_s = cfg.clone();
+    let daemon_handle = tokio::spawn(async move {
+        daemon::serve_with_max_connections(&env_s, cfg_s, serve_opts, 3)
+            .await
+            .unwrap();
+    });
+    let _info = time::timeout(Duration::from_secs(5), ready_rx)
+        .await
+        .expect("daemon ready timeout")
+        .expect("daemon ready channel");
+
+    // 1. Repeatedly subscribe and drop far beyond the connection limit (3) to verify
+    //    disconnected subscriber sockets immediately reclaim FDs and Semaphore permits.
+    for i in 0..20u64 {
+        let mut sub = daemon::connect_authenticated(&cfg.instance_key, &env, IO_TIMEOUT)
+            .await
+            .unwrap_or_else(|e| panic!("subscribe connect #{i} failed: {e}"));
+        let req = oah_core::supervisor::protocol::IpcRequest::new(
+            i + 1,
+            RequestOp::Subscribe(oah_core::supervisor::protocol::SubscribeParams {
+                since_seq: Some(0),
+                ..Default::default()
+            }),
+        );
+        oah_core::supervisor::ipc::write_request(&mut sub, &req)
+            .await
+            .unwrap();
+        // Read initial DaemonStarted backlog event, then drop the socket abruptly.
+        let _frame: oah_core::supervisor::protocol::IpcResponse =
+            time::timeout(IO_TIMEOUT, oah_core::supervisor::ipc::read_reply(&mut sub))
+                .await
+                .unwrap()
+                .unwrap();
+        drop(sub);
+    }
+
+    // Ping must succeed promptly after 20 abrupt subscriber disconnects and observe all 20
+    // subscribers fully reclaimed (`active_subscribers == 0`), far below the 30s keepalive interval.
+    let mut all_reclaimed = false;
+    for _ in 0..40 {
+        if let Ok(info) = ping_once(&cfg.instance_key, &env, IO_TIMEOUT).await
+            && info.active_subscribers == 0
+        {
+            all_reclaimed = true;
+            break;
+        }
+        time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        all_reclaimed,
+        "all 20 disconnected subscribers must be reclaimed promptly"
+    );
+
+    // 2. Hold all 3 connection permits with active subscribers; a 4th request must receive
+    //    `OAH_SUP_IPC_OVERLOADED` instead of `OAH_SUP_IPC_UNAUTHENTICATED: unexpected end of file`.
+    let mut held = Vec::new();
+    for i in 0..3u64 {
+        let mut sub = daemon::connect_authenticated(&cfg.instance_key, &env, IO_TIMEOUT)
+            .await
+            .unwrap();
+        let req = oah_core::supervisor::protocol::IpcRequest::new(
+            100 + i,
+            RequestOp::Subscribe(oah_core::supervisor::protocol::SubscribeParams {
+                since_seq: Some(0),
+                ..Default::default()
+            }),
+        );
+        oah_core::supervisor::ipc::write_request(&mut sub, &req)
+            .await
+            .unwrap();
+        let frame: oah_core::supervisor::protocol::IpcResponse =
+            time::timeout(IO_TIMEOUT, oah_core::supervisor::ipc::read_reply(&mut sub))
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(
+            matches!(frame.payload, ResponsePayload::StreamItem(_)),
+            "expected StreamItem for held subscriber #{i}, got: {:?}",
+            frame.payload
+        );
+        held.push(sub);
+    }
+
+    let overloaded = ping_once(&cfg.instance_key, &env, IO_TIMEOUT)
+        .await
+        .expect_err("4th connection beyond cap must be rejected");
+    assert_eq!(
+        overloaded.code(),
+        codes::SUP_IPC_OVERLOADED,
+        "expected OAH_SUP_IPC_OVERLOADED, got: {overloaded}"
+    );
+
+    // 3. Dropping the 3 held subscribers must release permits immediately (< 1s, not 30s keepalive).
+    drop(held);
+    let mut recovered = false;
+    for _ in 0..20 {
+        if ping_once(&cfg.instance_key, &env, IO_TIMEOUT).await.is_ok() {
+            recovered = true;
+            break;
+        }
+        time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        recovered,
+        "daemon must immediately reclaim permits after held subscribers drop"
+    );
+
+    let _ = shutdown_tx.send(true);
+    time::timeout(Duration::from_secs(5), daemon_handle)
+        .await
+        .expect("daemon shutdown timeout")
+        .unwrap();
 }

@@ -69,6 +69,8 @@ pub mod codes {
     pub const SUP_START_FAILED: &str = "OAH_SUP_START_FAILED";
     /// Local Supervisor IPC peer failed UID/SID/PID/socket-ownership verification.
     pub const SUP_IPC_UNAUTHENTICATED: &str = "OAH_SUP_IPC_UNAUTHENTICATED";
+    /// Supervisor daemon reached its concurrent IPC connection limit.
+    pub const SUP_IPC_OVERLOADED: &str = "OAH_SUP_IPC_OVERLOADED";
     /// Running Supervisor daemon version differs from CLI binary while workers are still active.
     pub const SUP_VERSION_DRIFT: &str = "OAH_SUP_VERSION_DRIFT";
     /// `oah supervisor stop` refused because managed workers are active (use `--force`).
@@ -306,6 +308,9 @@ pub fn hint_for(code: &str) -> Option<&'static str> {
         }
         codes::SUP_IPC_UNAUTHENTICATED => {
             "Ensure the Supervisor socket/pipe and daemon are owned by the current user with private permissions."
+        }
+        codes::SUP_IPC_OVERLOADED => {
+            "The Supervisor daemon reached its concurrent IPC connection limit. Wait briefly or run `oah supervisor stop --force` to restart it."
         }
         codes::SUP_VERSION_DRIFT => {
             "Wait for active workers to finish or run `oah supervisor stop --force` to restart the daemon on the current binary."

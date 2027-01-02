@@ -24,6 +24,18 @@ pub struct Frontmatter {
     pub allowed_tools: Option<Vec<String>>,
 }
 
+fn looks_like_yaml_key(line: &str) -> bool {
+    let Some((key, rest)) = line.split_once(':') else {
+        return false;
+    };
+    let key = key.trim_end();
+    !key.is_empty()
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        && (rest.is_empty() || rest.starts_with([' ', '\t']))
+}
+
 /// The top-level string fields of a `---` front matter block; empty when there is none.
 pub fn parse_frontmatter(text: &str) -> BTreeMap<String, String> {
     let text = text
@@ -77,7 +89,27 @@ pub fn parse_frontmatter(text: &str) -> BTreeMap<String, String> {
                     .join(" ")
             }
         } else if value.is_empty() {
-            String::new()
+            let first_non_empty = continuation
+                .iter()
+                .map(|line| strip(line))
+                .find(|line| !line.is_empty() && !line.starts_with('#'));
+            let is_nested_structure = first_non_empty.is_some_and(|line| {
+                line == "-"
+                    || line.starts_with("- ")
+                    || (key != "description" && looks_like_yaml_key(line))
+            });
+            if is_nested_structure || first_non_empty.is_none() {
+                String::new()
+            } else {
+                scalar(
+                    &continuation
+                        .iter()
+                        .map(|line| strip(line))
+                        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                )
+            }
         } else {
             let mut parts = vec![value];
             parts.extend(

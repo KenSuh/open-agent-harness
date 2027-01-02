@@ -300,6 +300,45 @@ pub fn is_process_alive(pid: u32, expected_started_at: u64) -> bool {
     expected_started_at == 0 || id.started_at == expected_started_at
 }
 
+/// Verifies that `pid` currently runs under `geteuid()` so force-recovery can never signal a
+/// foreign user's process.
+pub fn is_current_user_process(pid: u32) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::mem::MaybeUninit;
+        let Ok(pid_i32) = i32::try_from(pid) else {
+            return false;
+        };
+        let mut info = MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+        let size = size_of::<libc::proc_bsdinfo>() as i32;
+        // SAFETY: `info` is a writable proc_bsdinfo buffer matching `size`.
+        let bytes = unsafe {
+            libc::proc_pidinfo(
+                pid_i32,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                info.as_mut_ptr().cast(),
+                size,
+            )
+        };
+        if bytes != size {
+            return false;
+        }
+        // SAFETY: `proc_pidinfo` initialized the full `proc_bsdinfo`.
+        let info = unsafe { info.assume_init() };
+        info.pbi_uid == current_uid()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        fs::metadata(format!("/proc/{pid}")).is_ok_and(|meta| meta.uid() == current_uid())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 // ---------------------------------------------------------------------------
 // macOS peer authentication (LOCAL_PEERUUID + exclusive CLOEXEC connected FD)
 // ---------------------------------------------------------------------------

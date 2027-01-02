@@ -375,6 +375,7 @@ fn notify_supervisor_gates_check(
             oah_core::supervisor::protocol::HeartbeatParams {
                 worker_id: wid.clone(),
                 note: Some(summary.clone()),
+                lease_id: None,
                 lease_expires_at: None,
             },
             &opts,

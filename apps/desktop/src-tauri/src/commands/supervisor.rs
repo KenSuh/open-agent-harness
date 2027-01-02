@@ -228,6 +228,10 @@ fn effective_project_id(
         .or(requested)
 }
 
+fn is_recoverable_unresponsive_error(err: &SupervisorError) -> bool {
+    supervisor::is_unresponsive_daemon_error(err)
+}
+
 fn query_status(
     env: &Env,
     project_root: Option<PathBuf>,
@@ -258,12 +262,52 @@ fn query_status(
         let _ = supervisor::checkin::reconcile_project_leases(env, root, &options);
     }
 
-    match supervisor::status_if_running(
+    let status_result = match supervisor::status_if_running(
         env,
         resolved_project_id.clone(),
         include_tail_lines,
         &options,
     ) {
+        Err(err) if options.daemon_bin.is_some() && is_recoverable_unresponsive_error(&err) => {
+            // Automatically recover an overloaded or wedged Supervisor daemon once so Desktop
+            // never gets permanently stuck on `OAH_SUP_IPC_OVERLOADED` / handshake EOF.
+            cancel_event_forwarder();
+            let _ = supervisor::stop_daemon(
+                env,
+                true,
+                false,
+                Some("desktop_recover_unresponsive".into()),
+                &options,
+            );
+            if cfg.user.auto_start {
+                if supervisor::ensure_started_with(env, StartReason::DesktopLaunch, &options)
+                    .is_ok()
+                {
+                    if let Some(ref root) = project_root {
+                        let _ = supervisor::checkin::reconcile_project_leases(env, root, &options);
+                    }
+                    supervisor::status_if_running(
+                        env,
+                        resolved_project_id.clone(),
+                        include_tail_lines,
+                        &options,
+                    )
+                } else {
+                    Err(err)
+                }
+            } else {
+                supervisor::status_if_running(
+                    env,
+                    resolved_project_id.clone(),
+                    include_tail_lines,
+                    &options,
+                )
+            }
+        }
+        other => other,
+    };
+
+    match status_result {
         Ok(Some(snapshot)) => Ok(SupervisorStatusDto {
             state: SupervisorDaemonState::Running,
             disabled_code: None,

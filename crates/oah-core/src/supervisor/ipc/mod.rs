@@ -40,8 +40,8 @@ pub struct PeerIdentity {
 pub use platform::{
     ClientProof, IpcClient, IpcListener, IpcServer, authenticate_client_initial,
     authenticate_server, connect, current_process_identity, endpoint_display, is_busy_error,
-    is_missing_error, is_process_alive, process_identity, remove_stale_endpoint_if_owned,
-    reverify_client_after_frame,
+    is_current_user_process, is_missing_error, is_process_alive, process_identity,
+    remove_stale_endpoint_if_owned, reverify_client_after_frame,
 };
 
 pub fn endpoint_for(key: &str, env: &Env) -> String {

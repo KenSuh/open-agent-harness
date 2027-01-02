@@ -93,6 +93,7 @@ fn hooks_status_classifies_local_shared_and_git_hooks_without_writes() {
             "post-commit    absent    custom hooks/post-commit",
             "post-merge     absent    custom hooks/post-merge",
             "pre-push       absent    custom hooks/pre-push",
+            "usage-track    absent    .claude/settings.local.json",
         ]
     );
     let out = fixture.run(&nested, &["hooks", "status", "--shared"]);
@@ -197,4 +198,60 @@ fn hooks_status_refuses_malformed_settings_and_help_is_registered() {
             assert!(!text(&help.stdout).replace("\r\n", "").contains('\n'));
         }
     }
+}
+
+#[test]
+fn usage_track_hook_installs_post_tool_use_matcher_and_records_skill_usage() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let fixture = Fixture::new();
+    let repo = fixture.temp.path();
+    let home = repo.join("home");
+    let oah_home = home.join(".oah");
+    let skill_dir = home.join(".claude/skills/demo-skill");
+    fs::create_dir_all(&skill_dir).unwrap();
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: demo-skill\ndescription: demo\n---\n",
+    )
+    .unwrap();
+
+    let installed = fixture.run(repo, &["hooks", "install", "usage-track"]);
+    assert!(installed.status.success(), "{installed:?}");
+    let settings_text = fs::read_to_string(repo.join(".claude/settings.local.json")).unwrap();
+    assert!(settings_text.contains("\"PostToolUse\""));
+    assert!(settings_text.contains("\"matcher\": \"Read|Skill|mcp__.*\""));
+    assert!(settings_text.contains("\"command\": \"oah hook usage-track\""));
+
+    let payload = serde_json::json!({
+        "tool_name": "Read",
+        "tool_input": { "file_path": skill_dir.join("SKILL.md") },
+        "cwd": repo,
+    })
+    .to_string();
+
+    let mut child = fixture
+        .command(env!("CARGO_BIN_EXE_oah"))
+        .current_dir(repo)
+        .env("OAH_HOME", &oah_home)
+        .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
+        .args(["hook", "usage-track"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(payload.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+
+    let meta_path = oah_home.join("skill-plugin-meta.json");
+    let meta_text = fs::read_to_string(&meta_path).expect("skill-plugin-meta.json created");
+    assert!(meta_text.contains("\"count\": 1"), "meta: {meta_text}");
 }
