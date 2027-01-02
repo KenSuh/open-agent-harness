@@ -4,6 +4,11 @@
 
 [README 및 최신 버전 다운로드](../../README.ko.md) · [GitHub Releases에서 전체 버전 보기](https://github.com/KenSuh/open-agent-harness/releases)
 
+## v1.9.11 슈퍼바이저 IPC FD 누수 수정, 외부 워커 리스 동기화, 스킬·플러그인 사용량 자동 집계 및 YAML 파서 개선
+
+- 슈퍼바이저 데몬 `handle_subscribe`의 소켓 FD·세마포어 누수(`OAH_SUP_IPC_UNAUTHENTICATED: unexpected end of file`)를 수정하고 `tokio::io::split` 기반 피어 EOF 즉시 회수를 적용했습니다. 동시 연결 한도 초과 시 상호 인증을 유지한 채 `OAH_SUP_IPC_OVERLOADED`를 반환하며, `oah supervisor stop --force`·`ensure_started_async`·데스크톱 **슈퍼바이저**에서 PID 시작 시각·소유자 검증을 거쳐 먹통 데몬을 안전하게 강제 복구·재시작합니다.
+- 외부 워커(`origin: external`)가 새 리스로 재바인딩(`HeartbeatParams.lease_id`)되어 만료 `Alert`를 해소하고 `.git/oah/leases.json`이 비워졌을 때 자동 완료되도록 동기화했습니다. 또한 `oah hooks install usage-track`(Claude Code `PostToolUse` 훅)과 Claude Code·Codex·Antigravity 유계 증분 세션 로그 스캐너(해시 `tool_use_id` 중복 제거)로 `skill-plugin-meta.json` 사용량을 자동 집계하며, `SKILL.md` YAML 프론트매터 파서가 들여쓰기 멀티라인 스칼라와 `description:` 내 비따옴표 콜론(`:`)을 허용하도록 개선했습니다. [v1.9.11 전체 릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.11)
+
 ## v1.9.10 Grok 5 지원, Grok CLI 헤드리스 실행 수정, 벤치마크 연동 및 알림 접기
 
 - **Grok 5 (`grok-5-beta` / `grok-5`)** 전면 지원: ANSI 이스케이프를 제거하는 공용 `Available models:` 파서와 xAI 공식 스펙(`low`/`medium`/`high`/`max`, 576k 컨텍스트, 128k 기본 출력, 도구·비전·구조화 출력, $2/$6 리스트 가격), Epoch AI 및 Artificial Analysis(`xai`) 벤치마크 수집, `2027-01-02` 내장 Epoch AI 스냅샷(`grok-4.5`/`4.6`/`4.7` 반영), 정상 모델 기준 Grok 세대 우선 선택, Grok CLI 헤드리스 `-p`(`--single`) 스폰 수정 및 공식 설치 문서 URL(`https://docs.grok.com/build/overview`) 갱신을 반영했습니다.

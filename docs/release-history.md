@@ -4,6 +4,11 @@
 
 [README and current downloads](../README.md) · [Full release index on GitHub Releases](https://github.com/KenSuh/open-agent-harness/releases)
 
+## Supervisor IPC FD-leak fix, external lease sync, auto skill usage tracking, and YAML frontmatter parser in v1.9.11
+
+- Fixed a Supervisor daemon Unix socket / semaphore permit leak in `handle_subscribe` (`OAH_SUP_IPC_UNAUTHENTICATED: unexpected end of file` after 64 disconnected subscribers), added immediate peer-EOF reclamation via `tokio::io::split`, returned typed `OAH_SUP_IPC_OVERLOADED` when at connection capacity (preserving mutual peer auth), and enabled safe PID-verified force recovery in `oah supervisor stop --force`, `ensure_started_async`, and Desktop **Supervisor**.
+- Synced external workers (`origin: external`) with lease re-issuance and cleanup (`HeartbeatParams.lease_id` re-binding + expired-lease `Alert` recovery, and automatic completion when `.git/oah/leases.json` no longer has the task's lease), added automatic skill/plugin usage tracking via Claude Code `PostToolUse` (`oah hooks install usage-track`) plus a bounded incremental session log scanner for Claude Code, Codex, and Antigravity (deduplicated via hashed `tool_use_id`), and relaxed the `SKILL.md` YAML frontmatter parser for indented plain multiline scalars and unquoted colons in `description:`. [Full v1.9.11 release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.9.11)
+
 ## Grok 5 support, Grok CLI headless fix, benchmarks, and Supervisor alert collapse in v1.9.10
 
 - Added full **Grok 5 (`grok-5-beta` / `grok-5`)** support across Grok CLI live model discovery (unified ANSI-stripping `Available models:` parser and verified documented specs: `low`/`medium`/`high`/`max`, 576k context, 128k default output, tools/vision/structured output, $2/$6 list price), Epoch AI & Artificial Analysis (`xai`) benchmark ingestion, `2027-01-02` packaged Epoch AI snapshot with `grok-4.5`/`grok-4.6`/`grok-4.7`, live-only Grok generation superseding, headless `-p` (`--single`) spawn fix, and updated Grok CLI docs URL (`https://docs.grok.com/build/overview`).
